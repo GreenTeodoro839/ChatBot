@@ -18,6 +18,12 @@ export type ToolContext = {
 /** 输出增量。现有的两个工具都不产生增量，保留给以后带输出的工具。 */
 export type ToolUpdate = (output: string) => void
 
+/** 工具层面的致命错误：这一轮要直接结束，不再把结果交给模型。 */
+export type ToolFatalError = {
+  kind: 'search_unavailable'
+  message: string
+}
+
 export type ToolOutcome = {
   status: ToolStatus
   /** 追加到上下文、给模型看的文本 */
@@ -28,6 +34,8 @@ export type ToolOutcome = {
   sources: SearchSource[] | null
   /** 只有 web_fetch 带 */
   pages: FetchedPage[] | null
+  /** 搜索密钥无效或余额不足时，收尾当前工具后结束这一轮 */
+  fatal?: ToolFatalError
 }
 
 export type ChatTool = {

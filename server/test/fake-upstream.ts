@@ -202,6 +202,116 @@ export const replyWithError = (res: ServerResponse, status: number, message: str
   res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message } }))
 }
 
+export type ToolCallReply = {
+  id: string
+  name: string
+  input: unknown
+  /** input_json_delta 拆成几段，默认 2 */
+  parts?: number
+}
+
+export type ToolReplyOptions = {
+  model: string
+  toolCalls: ToolCallReply[]
+  text?: string
+  thinking?: string
+  signature?: string
+  inputTokens?: number
+  outputTokens?: number
+  stopReason?: 'tool_use' | 'end_turn' | 'max_tokens'
+}
+
+/** 回放一条带工具调用的回复：思考块（可选）、正文（可选）、tool_use 块。 */
+export const replyWithToolUse = async (
+  res: ServerResponse,
+  options: ToolReplyOptions
+): Promise<void> => {
+  res.writeHead(200, SSE_HEADERS)
+  res.flushHeaders()
+  startMessage(res, options.model, options.inputTokens, options.outputTokens)
+  let index = 0
+  if (options.thinking !== undefined) {
+    writeEvent(res, 'content_block_start', {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'thinking', thinking: '', signature: '' },
+    })
+    for (const chunk of splitText(options.thinking)) {
+      writeEvent(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'thinking_delta', thinking: chunk },
+      })
+    }
+    if (options.signature) {
+      writeEvent(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'signature_delta', signature: options.signature },
+      })
+    }
+    writeEvent(res, 'content_block_stop', { type: 'content_block_stop', index })
+    index += 1
+  }
+  if (options.text !== undefined && options.text !== '') {
+    writeEvent(res, 'content_block_start', {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'text', text: '' },
+    })
+    for (const chunk of splitText(options.text)) {
+      writeEvent(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'text_delta', text: chunk },
+      })
+    }
+    writeEvent(res, 'content_block_stop', { type: 'content_block_stop', index })
+    index += 1
+  }
+  for (const call of options.toolCalls) {
+    writeEvent(res, 'content_block_start', {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'tool_use', id: call.id, name: call.name, input: {} },
+    })
+    for (const chunk of splitText(JSON.stringify(call.input), call.parts)) {
+      writeEvent(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'input_json_delta', partial_json: chunk },
+      })
+    }
+    writeEvent(res, 'content_block_stop', { type: 'content_block_stop', index })
+    index += 1
+  }
+  writeEvent(res, 'message_delta', {
+    type: 'message_delta',
+    delta: { stop_reason: options.stopReason ?? 'tool_use', stop_sequence: null },
+    usage: { output_tokens: options.outputTokens ?? 5 },
+  })
+  writeEvent(res, 'message_stop', { type: 'message_stop' })
+  res.end()
+}
+
+/** 请求体里最后一条 tool_use 的工具名，用来区分工具循环的第二步。 */
+export const lastToolName = (body: Record<string, unknown>): string | undefined => {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index] as Record<string, unknown>
+    if (!Array.isArray(message.content)) {
+      continue
+    }
+    for (let blockIndex = message.content.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const block = message.content[blockIndex] as Record<string, unknown>
+      if (block.type === 'tool_use' && typeof block.name === 'string') {
+        return block.name
+      }
+    }
+  }
+  return undefined
+}
+
 /** 从请求体里取最后一条用户消息的文字。 */
 export const lastUserText = (body: Record<string, unknown>): string => {
   const messages = Array.isArray(body.messages) ? body.messages : []

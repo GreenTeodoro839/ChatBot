@@ -280,6 +280,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         if (outcome.type === 'aborted' || controller.signal.aborted) {
           return
         }
+        if (outcome.type === 'search_unavailable') {
+          await emit({
+            type: 'error',
+            kind: 'search_unavailable',
+            message: outcome.message,
+          })
+          return
+        }
         if (outcome.type === 'error') {
           const classified = classifyChatError(outcome.message, model, registry.apiKeys)
           logger.error(`chat failed: ${classified.kind}: ${classified.message}`)

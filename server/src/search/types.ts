@@ -34,3 +34,21 @@ export type SearchAdapter = {
 export class SearchTimeoutError extends Error {
   override name = 'SearchTimeoutError'
 }
+
+/** 搜索服务返回非 2xx。401、402 是密钥层面的问题，循环会直接结束这一轮。 */
+export class SearchRequestError extends Error {
+  override name = 'SearchRequestError'
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** 去掉 #fragment。搜索结果的网址普遍带 #1、#2，同一页面会重复出现。 */
+export const normalizeUrl = (value: string): string => {
+  const url = new URL(value)
+  url.hash = ''
+  return url.toString()
+}

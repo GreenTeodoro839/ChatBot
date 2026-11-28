@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { after, before, test } from 'node:test'
 import { createDeepSeekSearch, isHttpUrl } from '../src/search/deepseek.ts'
-import { SearchTimeoutError } from '../src/search/types.ts'
+import { normalizeUrl, SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
 import { startFakeUpstream, type FakeUpstream } from './fake-upstream.ts'
 
 /** 搜索适配器：用本地假服务模拟 DeepSeek 的搜索和读网页接口。 */
@@ -31,6 +31,11 @@ before(async () => {
         res.end(json({ error: { message: 'invalid key', type: 'auth', code: '401' } }))
         return
       }
+      if (query === 'quota') {
+        res.writeHead(402, { 'content-type': 'application/json' })
+        res.end(json({ error: { message: 'insufficient balance' } }))
+        return
+      }
       if (query === 'slow') {
         await new Promise((resolve) => setTimeout(resolve, 300))
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -43,7 +48,7 @@ before(async () => {
           results: [
             {
               title: '第一条',
-              url: 'https://example.com/a',
+              url: 'https://example.com/a#1',
               snippet: '摘要一',
               summary: '详细摘要一',
               site_name: 'Example',
@@ -52,6 +57,12 @@ before(async () => {
               rerank_score: 0.9,
               authority: 1,
               content: '正文一',
+            },
+            {
+              title: '同一个页面',
+              url: 'https://example.com/a#2',
+              snippet: '重复',
+              summary: null,
             },
             {
               title: '第二条',
@@ -99,7 +110,7 @@ after(async () => {
   await upstream.close()
 })
 
-test('搜索：请求头和请求体正确，正常响应映射成结果', async () => {
+test('搜索：请求头和请求体正确，网址去掉片段并去重', async () => {
   const results = await search.search('最新消息', { count: 5 })
   const request = upstream.requests.filter((item) => item.path === '/v1/tools/search').at(-1)
   assert.ok(request)
@@ -107,7 +118,7 @@ test('搜索：请求头和请求体正确，正常响应映射成结果', async
   assert.equal(request.headers['content-type'], 'application/json')
   assert.deepEqual(request.body, { query: '最新消息', count: 5 })
 
-  // 只有 http 和 https 的结果保留
+  // 只保留 http 和 https；#1、#2 去掉后重复的只留第一条
   assert.equal(results.length, 2)
   assert.deepEqual(results[0], {
     url: 'https://example.com/a',
@@ -135,8 +146,19 @@ test('搜索：不传 count 时默认 10，空结果返回空数组', async () =
   assert.deepEqual(request?.body, { query: 'empty', count: 10 })
 })
 
-test('搜索：错误体里的说明会带上', async () => {
-  await assert.rejects(search.search('fail'), /搜索失败（401）：invalid key/)
+test('搜索：错误体里的说明会带上，错误对象带状态码', async () => {
+  await assert.rejects(search.search('fail'), (error: unknown) => {
+    assert.ok(error instanceof SearchRequestError)
+    assert.equal(error.status, 401)
+    assert.match(error.message, /搜索服务返回 401（密钥无效）：invalid key/)
+    return true
+  })
+  await assert.rejects(search.search('quota'), (error: unknown) => {
+    assert.ok(error instanceof SearchRequestError)
+    assert.equal(error.status, 402)
+    assert.match(error.message, /余额不足/)
+    return true
+  })
 })
 
 test('搜索：响应格式不对时报错', async () => {
@@ -179,9 +201,9 @@ test('读网页：请求体是网址，返回标题和正文', async () => {
   assert.deepEqual(page, { title: '读到的标题', content: '# 正文\n\n内容' })
 })
 
-test('读网页：403 和 404 有单独的说明', async () => {
-  await assert.rejects(search.fetch('https://example.com/blocked'), /被安全策略拦截/)
-  await assert.rejects(search.fetch('https://example.com/missing'), /取不到正文/)
+test('读网页：403 和 404 不区分，都算读不到正文', async () => {
+  await assert.rejects(search.fetch('https://example.com/blocked'), /读不到这个网页的正文/)
+  await assert.rejects(search.fetch('https://example.com/missing'), /读不到这个网页的正文/)
 })
 
 test('读网页：非 http 和 https 的网址直接拒绝', async () => {
@@ -204,4 +226,10 @@ test('isHttpUrl 只认 http 和 https', () => {
   assert.equal(isHttpUrl('ftp://example.com'), false)
   assert.equal(isHttpUrl('javascript:alert(1)'), false)
   assert.equal(isHttpUrl('not a url'), false)
+})
+
+test('normalizeUrl 去掉 #fragment，保留查询参数', () => {
+  assert.equal(normalizeUrl('https://example.com/a#1'), 'https://example.com/a')
+  assert.equal(normalizeUrl('https://example.com/a?q=1#part'), 'https://example.com/a?q=1')
+  assert.equal(normalizeUrl('https://example.com/a'), 'https://example.com/a')
 })

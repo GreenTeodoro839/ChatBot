@@ -4,7 +4,7 @@ import type { ToolCall } from '@earendil-works/pi-ai'
 import { createTools } from '../src/tools/index.ts'
 import type { ToolContext } from '../src/tools/index.ts'
 import { webFetchTool, webSearchTool } from '../src/tools/web.ts'
-import { SearchTimeoutError, type SearchAdapter, type SearchItem } from '../src/search/types.ts'
+import { SearchRequestError, SearchTimeoutError, type SearchAdapter, type SearchItem } from '../src/search/types.ts'
 
 /** 工具本体：结果格式、来源编号、失败时的状态。 */
 
@@ -99,7 +99,7 @@ test('web_search：按顺序编号，格式和字段正确', async () => {
   ])
 })
 
-test('web_search：摘要超过 800 字会截断，同一个网址只编一次', async () => {
+test('web_search：摘要超过 800 字会截断并标记，同一个网址只编一次', async () => {
   const long = '字'.repeat(900)
   const ctx = context(
     adapter({
@@ -113,6 +113,7 @@ test('web_search：摘要超过 800 字会截断，同一个网址只编一次',
   assert.equal(outcome.status, 'done')
   assert.equal(outcome.content.includes('字'.repeat(800)), true)
   assert.equal(outcome.content.includes('字'.repeat(801)), false)
+  assert.equal(outcome.content.includes('（内容已截断）'), true)
   // 两条结果都拿到编号 1
   assert.equal(outcome.content.startsWith('[1] 标题 A'), true)
   assert.equal(outcome.content.includes('\n\n[1] 标题 A'), true)
@@ -130,25 +131,47 @@ test('web_search：没有结果时 sources 为空数组，不编号', async () =
 test('web_search：搜索失败和超时给出 error、timeout，sources 为空', async () => {
   const failed = await webSearchTool.execute(
     call('web_search', { query: 'q' }),
-    context(adapter({ search: async () => Promise.reject(new Error('搜索失败（500）：boom')) })),
+    context(adapter({ search: async () => Promise.reject(new Error('搜索服务返回 500（服务端错误）：boom')) })),
     () => {}
   )
   assert.equal(failed.status, 'error')
   assert.deepEqual(failed.sources, [])
-  assert.equal(failed.content, '搜索失败（500）：boom')
+  assert.equal(failed.content, 'web_search 失败：搜索服务返回 500（服务端错误）：boom')
   assert.equal(failed.output, failed.content)
 
   const timedOut = await webSearchTool.execute(
     call('web_search', { query: 'q' }),
-    context(adapter({ search: async () => Promise.reject(new SearchTimeoutError('搜索超时')) })),
+    context(adapter({ search: async () => Promise.reject(new SearchTimeoutError('搜索服务超时：60 秒内没有响应')) })),
     () => {}
   )
   assert.equal(timedOut.status, 'timeout')
   assert.deepEqual(timedOut.sources, [])
-  assert.equal(timedOut.content, '搜索超时')
+  assert.equal(timedOut.content, 'web_search 失败：搜索服务超时：60 秒内没有响应')
 })
 
-test('web_fetch：按请求的网址原样编号，返回标题和正文', async () => {
+test('搜索密钥无效或余额不足：工具收尾后带 fatal，交给循环结束这一轮', async () => {
+  for (const status of [401, 402]) {
+    const outcome = await webSearchTool.execute(
+      call('web_search', { query: 'q' }),
+      context(
+        adapter({
+          search: async () =>
+            Promise.reject(new SearchRequestError(`搜索服务返回 ${status}（密钥无效）`, status)),
+        })
+      ),
+      () => {}
+    )
+    assert.equal(outcome.status, 'error')
+    assert.deepEqual(outcome.sources, [])
+    assert.deepEqual(outcome.fatal, {
+      kind: 'search_unavailable',
+      message: `web_search 失败：搜索服务返回 ${status}（密钥无效）`,
+    })
+    assert.equal(outcome.output, outcome.fatal?.message)
+  }
+})
+
+test('web_fetch：按去掉片段的网址编号，返回标题和正文', async () => {
   let requested = ''
   const ctx = context(
     adapter({
@@ -159,21 +182,24 @@ test('web_fetch：按请求的网址原样编号，返回标题和正文', async
     })
   )
   const outcome = await webFetchTool.execute(
-    call('web_fetch', { url: 'https://example.com/x?b=2&a=1' }),
+    call('web_fetch', { url: 'https://example.com/x?b=2&a=1#part' }),
     ctx,
     () => {}
   )
+  // 发给适配器和登记来源都用去掉 #fragment 的网址
   assert.equal(requested, 'https://example.com/x?b=2&a=1')
   assert.equal(outcome.status, 'done')
   assert.equal(outcome.sources, null)
-  assert.deepEqual(outcome.pages, [{ url: 'https://example.com/x?b=2&a=1', title: '页面标题' }])
+  assert.deepEqual(outcome.pages, [
+    { url: 'https://example.com/x?b=2&a=1', title: '页面标题' },
+  ])
   assert.equal(
     outcome.content,
     '[1] 页面标题\n    https://example.com/x?b=2&a=1\n\n# 正文\n\n内容'
   )
 })
 
-test('web_fetch：正文截到约 16 KB，失败时 pages 为空', async () => {
+test('web_fetch：正文截到约 16 KB 并标记，失败时 pages 为空', async () => {
   const ctx = context(adapter({ fetch: async () => ({ title: 'T', content: 'a'.repeat(20_000) }) }))
   const outcome = await webFetchTool.execute(
     call('web_fetch', { url: 'https://example.com/big' }),
@@ -183,15 +209,17 @@ test('web_fetch：正文截到约 16 KB，失败时 pages 为空', async () => {
   assert.equal(outcome.status, 'done')
   const body = outcome.content.split('\n\n')[1] ?? ''
   assert.equal(body.length, 16 * 1024)
+  assert.match(outcome.content, /（内容已截断）$/)
 
   const failed = await webFetchTool.execute(
     call('web_fetch', { url: 'https://example.com/x' }),
-    context(adapter({ fetch: async () => Promise.reject(new Error('读取网页失败：取不到正文')) })),
+    context(adapter({ fetch: async () => Promise.reject(new Error('读不到这个网页的正文')) })),
     () => {}
   )
   assert.equal(failed.status, 'error')
   assert.deepEqual(failed.pages, [])
   assert.equal(failed.sources, null)
+  assert.equal(failed.output, 'web_fetch 失败：读不到这个网页的正文')
 
   const badUrl = await webFetchTool.execute(
     call('web_fetch', { url: 'file:///etc/passwd' }),

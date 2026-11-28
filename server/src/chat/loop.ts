@@ -50,6 +50,8 @@ export type LoopOptions = {
 export type LoopOutcome =
   | { type: 'done'; stopReason: LoopStopReason; replay: ReplayItem[]; usage: Usage }
   | { type: 'error'; message: AssistantMessage }
+  /** 搜索密钥无效或余额不足，这一轮直接结束 */
+  | { type: 'search_unavailable'; message: string }
   | { type: 'aborted' }
   | { type: 'idle' }
 
@@ -258,6 +260,10 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       })
       if (loop.signal.aborted) {
         return { type: 'aborted' }
+      }
+      // 密钥层面的问题交给上层发 error，不再把结果交给模型
+      if (result.fatal) {
+        return { type: 'search_unavailable', message: result.fatal.message }
       }
       appendToolResult(call, result)
     }

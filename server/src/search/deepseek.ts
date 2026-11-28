@@ -1,5 +1,7 @@
 import { isRecord } from '../values.ts'
 import {
+  normalizeUrl,
+  SearchRequestError,
   SearchTimeoutError,
   type FetchedPageContent,
   type RequestOptions,
@@ -24,14 +26,26 @@ export type DeepSeekSearchOptions = {
 }
 
 /** 服务返回了非 2xx，带上状态码，读网页的 403、404 据此给出更具体的说明。 */
-class SearchHttpError extends Error {
-  override name = 'SearchHttpError'
-  status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
+const statusLabel = (status: number): string => {
+  if (status === 400) {
+    return '请求不合法'
   }
+  if (status === 401) {
+    return '密钥无效'
+  }
+  if (status === 402) {
+    return '余额不足'
+  }
+  if (status === 403 || status === 404) {
+    return '读不到'
+  }
+  if (status === 429) {
+    return '限流'
+  }
+  if (status >= 500) {
+    return '服务端错误'
+  }
+  return '请求失败'
 }
 
 const secondsOf = (ms: number): string => {
@@ -83,14 +97,21 @@ const parseSearchResults = (value: unknown): SearchItem[] => {
     throw new Error('搜索服务的响应格式不对')
   }
   const items: SearchItem[] = []
+  const seen = new Set<string>()
   for (const raw of value.results) {
     if (!isRecord(raw)) {
       continue
     }
-    const url = textOf(raw.url)
-    if (!isHttpUrl(url)) {
+    const rawUrl = textOf(raw.url)
+    if (!isHttpUrl(rawUrl)) {
       continue
     }
+    // 去掉 #fragment 之后重复的网址只保留第一条
+    const url = normalizeUrl(rawUrl)
+    if (seen.has(url)) {
+      continue
+    }
+    seen.add(url)
     items.push({
       url,
       title: textOf(raw.title),
@@ -143,17 +164,20 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
       if (timeout.aborted) {
         throw new SearchTimeoutError(`${label}超时：${secondsOf(timeoutMs)} 秒内没有响应`)
       }
-      throw new Error(`${label}失败：无法连接搜索服务（${reasonOf(error)}）`)
+      throw new Error(`无法连接${label}（${reasonOf(error)}）`)
     }
     if (!response.ok) {
       const detail = await errorDetail(response)
       const suffix = detail === '' ? '' : `：${detail}`
-      throw new SearchHttpError(`${label}失败（${response.status}）${suffix}`, response.status)
+      throw new SearchRequestError(
+        `${label}返回 ${response.status}（${statusLabel(response.status)}）${suffix}`,
+        response.status
+      )
     }
     try {
       return (await response.json()) as unknown
     } catch {
-      throw new Error(`${label}失败：搜索服务返回的不是合法 JSON`)
+      throw new Error(`${label}返回的不是合法 JSON`)
     }
   }
 
@@ -167,7 +191,12 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
         MAX_SEARCH_COUNT,
         Math.max(1, Math.floor(searchOptions.count ?? DEFAULT_SEARCH_COUNT))
       )
-      const value = await post('/v1/tools/search', { query, count }, '搜索', searchOptions.signal)
+      const value = await post(
+        '/v1/tools/search',
+        { query, count },
+        '搜索服务',
+        searchOptions.signal
+      )
       return parseSearchResults(value)
     },
 
@@ -179,11 +208,9 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
         const value = await post('/v1/tools/fetch', { url }, '读取网页', fetchOptions.signal)
         return parseFetchedPage(value)
       } catch (error) {
-        if (error instanceof SearchHttpError && error.status === 403) {
-          throw new Error('读取网页失败：被安全策略拦截')
-        }
-        if (error instanceof SearchHttpError && error.status === 404) {
-          throw new Error('读取网页失败：取不到正文')
+        // 403 和 404 不区分：对用户都是读不到正文
+        if (error instanceof SearchRequestError && (error.status === 403 || error.status === 404)) {
+          throw new Error('读不到这个网页的正文')
         }
         throw error
       }

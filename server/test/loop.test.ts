@@ -11,7 +11,7 @@ import type { ChatEvent, ReplayItem } from '../../shared/protocol.ts'
 import { runChatLoop, type LoopOptions } from '../src/chat/loop.ts'
 import type { ModelStream, StreamCall } from '../src/chat/stream.ts'
 import type { SearchAdapter, SearchItem } from '../src/search/types.ts'
-import { SearchTimeoutError } from '../src/search/types.ts'
+import { SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
 import { createTools } from '../src/tools/index.ts'
 
 /** 带工具调用的一轮：事件顺序、编号、回放、错误路径。 */
@@ -415,7 +415,7 @@ test('搜索失败：tool_end 是 error，结果是 isError，模型继续', asy
       call: script.call,
       emit,
       search: searchAdapter({
-        search: async () => Promise.reject(new Error('搜索失败（500）：boom')),
+        search: async () => Promise.reject(new Error('搜索服务返回 500（服务端错误）：boom')),
       }),
     })
   )
@@ -424,7 +424,7 @@ test('搜索失败：tool_end 是 error，结果是 isError，模型继续', asy
   if (end.type === 'tool_end') {
     assert.equal(end.status, 'error')
     assert.deepEqual(end.sources, [])
-    assert.equal(end.output, '搜索失败（500）：boom')
+    assert.equal(end.output, 'web_search 失败：搜索服务返回 500（服务端错误）：boom')
   }
   assert.equal(script.calls(), 2)
   assert.equal(outcome.type, 'done')
@@ -447,7 +447,7 @@ test('搜索超时：tool_end 是 timeout', async () => {
       call: script.call,
       emit,
       search: searchAdapter({
-        search: async () => Promise.reject(new SearchTimeoutError('搜索超时：60 秒内没有响应')),
+        search: async () => Promise.reject(new SearchTimeoutError('搜索服务超时：60 秒内没有响应')),
       }),
     })
   )
@@ -455,9 +455,41 @@ test('搜索超时：tool_end 是 timeout', async () => {
   assert.ok(end)
   if (end.type === 'tool_end') {
     assert.equal(end.status, 'timeout')
-    assert.match(end.output, /超时/)
+    assert.match(end.output, /web_search 失败：搜索服务超时/)
   }
   assert.equal(outcome.type, 'done')
+})
+
+test('搜索密钥无效：收尾 tool_end 后结束这一轮，不再调模型', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const script = scripted([{ message: first, events: toolEvents(0, call) }])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      search: searchAdapter({
+        search: async () =>
+          Promise.reject(new SearchRequestError('搜索服务返回 401（密钥无效）：invalid key', 401)),
+      }),
+    })
+  )
+  assert.equal(outcome.type, 'search_unavailable')
+  if (outcome.type === 'search_unavailable') {
+    assert.match(outcome.message, /web_search 失败：.*invalid key/)
+  }
+  assert.equal(script.calls(), 1)
+  const end = events.at(-1)
+  assert.equal(end?.type, 'tool_end')
+  if (end?.type === 'tool_end') {
+    assert.equal(end.status, 'error')
+    assert.match(end.output, /密钥无效/)
+  }
+  assert.equal(
+    events.some((event_) => ['done', 'error', 'text_start'].includes(event_.type)),
+    false
+  )
 })
 
 test('工具执行途中停止：流直接结束，不补 tool_end，没有 done', async () => {
@@ -579,7 +611,7 @@ test('工具结果里的密钥会被抹掉', async () => {
   const end = events.find((event_) => event_.type === 'tool_end')
   assert.ok(end)
   if (end.type === 'tool_end') {
-    assert.equal(end.output, '失败 ***')
+    assert.equal(end.output, 'web_search 失败：失败 ***')
   }
 })
 

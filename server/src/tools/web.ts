@@ -1,6 +1,11 @@
 import type { SearchSource } from '../../../shared/protocol.ts'
 import { isHttpUrl } from '../search/deepseek.ts'
-import { SearchTimeoutError, type SearchItem } from '../search/types.ts'
+import {
+  normalizeUrl,
+  SearchRequestError,
+  SearchTimeoutError,
+  type SearchItem,
+} from '../search/types.ts'
 import type { ChatTool, ToolContext, ToolOutcome } from './index.ts'
 
 /** 联网工具：web_search 搜索、web_fetch 读网页正文。 */
@@ -17,6 +22,14 @@ const truncateCharacters = (text: string, max: number): string => {
   return characters.length > max ? characters.slice(0, max).join('') : text
 }
 
+/** 截断时告诉模型内容没读完。 */
+const truncateCharactersWithMarker = (text: string, max: number): string => {
+  const characters = [...text]
+  return characters.length > max
+    ? `${characters.slice(0, max).join('')}（内容已截断）`
+    : text
+}
+
 const truncateBytes = (text: string, maxBytes: number): string => {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
     return text
@@ -31,7 +44,7 @@ const truncateBytes = (text: string, maxBytes: number): string => {
     used += size
     parts.push(character)
   }
-  return parts.join('')
+  return `${parts.join('')}\n\n（内容已截断）`
 }
 
 const failure = (
@@ -40,7 +53,8 @@ const failure = (
   message: string,
   ctx: ToolContext
 ): ToolOutcome => {
-  const text = truncateCharacters(ctx.redact(message).trim() || '工具执行失败', MAX_ERROR_CHARS)
+  const detail = message.trim() || '未知错误'
+  const text = truncateCharacters(ctx.redact(`${tool} 失败：${detail}`), MAX_ERROR_CHARS)
   return {
     status,
     content: text,
@@ -48,6 +62,22 @@ const failure = (
     sources: tool === 'web_search' ? [] : null,
     pages: tool === 'web_fetch' ? [] : null,
   }
+}
+
+/** 密钥无效或余额不足：收尾当前工具后结束这一轮，不交给模型重试。 */
+const authFailure = (
+  tool: string,
+  error: unknown,
+  ctx: ToolContext
+): ToolOutcome | undefined => {
+  if (
+    error instanceof SearchRequestError &&
+    (error.status === 401 || error.status === 402)
+  ) {
+    const outcome = failure(tool, 'error', error.message, ctx)
+    return { ...outcome, fatal: { kind: 'search_unavailable', message: outcome.output } }
+  }
+  return undefined
 }
 
 const toSource = (item: SearchItem): SearchSource => ({
@@ -95,7 +125,10 @@ export const webSearchTool: ChatTool = {
       const text = results
         .map((item) => {
           const number = ctx.cite(item.url)
-          const summary = truncateCharacters(item.summary ?? item.snippet, MAX_SUMMARY_CHARS)
+          const summary = truncateCharactersWithMarker(
+            item.summary ?? item.snippet,
+            MAX_SUMMARY_CHARS
+          )
           const date = item.publishedAt === null ? '' : `（${item.publishedAt}）`
           const lines = [`[${number}] ${item.title || item.url}`, `    ${item.url}`]
           if (summary !== '' || date !== '') {
@@ -108,6 +141,10 @@ export const webSearchTool: ChatTool = {
     } catch (error) {
       if (ctx.signal.aborted) {
         throw error
+      }
+      const auth = authFailure('web_search', error, ctx)
+      if (auth) {
+        return auth
       }
       const status = error instanceof SearchTimeoutError ? 'timeout' : 'error'
       return failure('web_search', status, reasonOf(error), ctx)
@@ -134,10 +171,12 @@ export const webFetchTool: ChatTool = {
     if (!ctx.search) {
       return failure('web_fetch', 'error', '这一轮没有启用联网搜索', ctx)
     }
-    const url = typeof call.arguments.url === 'string' ? call.arguments.url : ''
-    if (!isHttpUrl(url)) {
+    const requested = typeof call.arguments.url === 'string' ? call.arguments.url : ''
+    if (!isHttpUrl(requested)) {
       return failure('web_fetch', 'error', '只支持 http 和 https 的网址', ctx)
     }
+    // 来源按去掉 #fragment 的网址登记
+    const url = normalizeUrl(requested)
     try {
       const page = await ctx.search.fetch(url, { signal: ctx.signal })
       const number = ctx.cite(url)
@@ -154,6 +193,10 @@ export const webFetchTool: ChatTool = {
     } catch (error) {
       if (ctx.signal.aborted) {
         throw error
+      }
+      const auth = authFailure('web_fetch', error, ctx)
+      if (auth) {
+        return auth
       }
       const status = error instanceof SearchTimeoutError ? 'timeout' : 'error'
       return failure('web_fetch', status, reasonOf(error), ctx)

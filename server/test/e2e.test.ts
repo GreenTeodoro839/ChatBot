@@ -12,15 +12,19 @@ import { loadConfig } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
+import { createDeepSeekSearch } from '../src/search/deepseek.ts'
 import {
+  lastToolName,
   lastUserText,
   replyWithError,
   replyWithText,
+  replyWithToolUse,
   sleep,
   startFakeUpstream,
   startMessage,
   writeEvent,
   type FakeUpstream,
+  type ToolCallReply,
 } from './fake-upstream.ts'
 
 /** 端到端：真实的服务 + 本地假上游（Anthropic Messages 的 SSE）。 */
@@ -28,11 +32,14 @@ import {
 type SlowConnection = { closed: boolean }
 
 let upstream: FakeUpstream
+let searchUpstream: FakeUpstream
 let server: Server
 let baseUrl: string
 let cookie: string
 let turns: TurnRegistry
 let workDir: string
+let noSearchServer: Server
+let noSearchBaseUrl: string
 const slowConnections: SlowConnection[] = []
 
 const quiet = createLogger(() => undefined)
@@ -97,17 +104,157 @@ before(async () => {
     }
 
     const thinking = body.thinking as { type?: string } | undefined
+    const thinkingEnabled = thinking?.type === 'enabled'
+    const toolStep = async (toolCalls: ToolCallReply[]): Promise<void> => {
+      await replyWithToolUse(res, {
+        model,
+        toolCalls,
+        text: '正在查找。',
+        inputTokens: 10,
+        outputTokens: 5,
+        ...(thinkingEnabled ? { thinking: '先查一下资料。', signature: 'sig-search' } : {}),
+      })
+    }
+    if (text === '联网问题') {
+      await toolStep([{ id: 'toolu_search_1', name: 'web_search', input: { query: '今天的头条' } }])
+      return
+    }
+    if (text === '读网页') {
+      await toolStep([
+        {
+          id: 'toolu_fetch_1',
+          name: 'web_fetch',
+          input: { url: 'https://example.com/page#part' },
+        },
+      ])
+      return
+    }
+    if (text === '搜索失败') {
+      await toolStep([{ id: 'toolu_fail_1', name: 'web_search', input: { query: 'fail' } }])
+      return
+    }
+    if (text === '搜索超时') {
+      await toolStep([{ id: 'toolu_slow_1', name: 'web_search', input: { query: 'slow' } }])
+      return
+    }
+    if (text === '搜索密钥失效') {
+      await toolStep([{ id: 'toolu_auth_1', name: 'web_search', input: { query: 'authfail' } }])
+      return
+    }
+    if (text === '两个搜索') {
+      await toolStep([
+        { id: 'toolu_multi_1', name: 'web_search', input: { query: '第一个' } },
+        { id: 'toolu_multi_2', name: 'web_search', input: { query: '第二个' } },
+      ])
+      return
+    }
+    if (text === '两步搜索') {
+      await toolStep([
+        { id: 'toolu_two_1', name: 'web_search', input: { query: '两步' } },
+      ])
+      return
+    }
+    if (text === '') {
+      // 工具循环的后续步骤：请求里只有 tool_result
+      if (
+        JSON.stringify(body).includes('toolu_two_1') &&
+        !JSON.stringify(body).includes('toolu_two_2')
+      ) {
+        await toolStep([
+          {
+            id: 'toolu_two_2',
+            name: 'web_fetch',
+            input: { url: 'https://example.com/page#part' },
+          },
+        ])
+        return
+      }
+      const tool = lastToolName(body)
+      if (tool === 'web_search' || tool === 'web_fetch') {
+        await replyWithText(res, {
+          model,
+          text: tool === 'web_search' ? '根据搜索结果，答案是 [citation:1]。' : '读完了，正文如下。',
+          inputTokens: 20,
+          outputTokens: 7,
+          parts: 1,
+        })
+        return
+      }
+    }
+
     await replyWithText(res, {
       model,
       text: '你好，我是助手。',
-      ...(thinking?.type === 'enabled' ? { thinking: '先想一想再回答。', signature: 'sig-1' } : {}),
+      ...(thinkingEnabled ? { thinking: '先想一想再回答。', signature: 'sig-1' } : {}),
       inputTokens: 10,
       outputTokens: 7,
     })
   })
 
+  searchUpstream = await startFakeUpstream(async ({ request, res }) => {
+    if (request.path === '/v1/tools/search') {
+      const query = typeof request.body.query === 'string' ? request.body.query : ''
+      if (query === 'fail') {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: '搜索服务暂时不可用' } }))
+        return
+      }
+      if (query === 'authfail') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'invalid key' } }))
+        return
+      }
+      if (query === 'slow') {
+        await sleep(400)
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: '结果一',
+              url: 'https://example.com/one#1',
+              snippet: '片段一',
+              summary: '摘要一',
+              site_name: 'Example',
+              site_icon: 'https://example.com/icon.png',
+              date: '2026-11-01',
+            },
+            {
+              title: '同一个页面',
+              url: 'https://example.com/one#2',
+              snippet: '重复',
+              summary: null,
+              site_name: null,
+              site_icon: null,
+              date: null,
+            },
+            {
+              title: '结果二',
+              url: 'https://example.org/two',
+              snippet: '片段二',
+              summary: null,
+              site_name: null,
+              site_icon: null,
+              date: null,
+            },
+          ],
+        })
+      )
+      return
+    }
+    if (request.path === '/v1/tools/fetch') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ title: '页面标题', content: '# 正文\n\n网页内容' }))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: 'unknown path' } }))
+  })
+
   workDir = mkdtempSync(path.join(tmpdir(), 'chatbot-e2e-'))
   writeFileSync(path.join(workDir, 'api.key'), 'e2e-api-key\n')
+  writeFileSync(path.join(workDir, 'search.key'), 'search-e2e-key\n')
   writeFileSync(
     path.join(workDir, 'config.yaml'),
     `
@@ -124,6 +271,8 @@ providers:
     models:
       - id: deepseek-flash
       - id: deepseek-v4-pro
+search:
+  apiKeyFile: ./search.key
 limits:
   idleMs: 1000
 `
@@ -131,10 +280,16 @@ limits:
   const config = await loadConfig(path.join(workDir, 'config.yaml'))
   const registry = await createModelRegistry(config)
   turns = createTurnRegistry()
+  const search = createDeepSeekSearch({
+    apiKey: 'search-e2e-key',
+    baseUrl: searchUpstream.url,
+    timeoutMs: 120,
+  })
   const app = createApp({
     config,
     registry,
     turns,
+    search,
     logger: quiet,
     staticRoot: null,
     heartbeatMs: 50,
@@ -156,6 +311,46 @@ limits:
   })
   assert.equal(login.status, 204)
   cookie = (login.headers.getSetCookie()[0] ?? '').split(';')[0]
+
+  // 第二个实例：没有配置搜索密钥
+  writeFileSync(
+    path.join(workDir, 'config-no-search.yaml'),
+    `
+listen: 127.0.0.1:0
+dataDir: ./data-no-search
+providers:
+  - id: deepseek
+    name: DeepSeek
+    api: anthropic-messages
+    baseUrl: ${upstream.url}
+    apiKeyFile: ./api.key
+    models:
+      - id: deepseek-flash
+`
+  )
+  const noSearchConfig = await loadConfig(path.join(workDir, 'config-no-search.yaml'))
+  const noSearchRegistry = await createModelRegistry(noSearchConfig)
+  const noSearchApp = createApp({
+    config: noSearchConfig,
+    registry: noSearchRegistry,
+    turns: createTurnRegistry(),
+    logger: quiet,
+    staticRoot: null,
+  })
+  noSearchServer = serve({
+    fetch: noSearchApp.fetch,
+    hostname: '127.0.0.1',
+    port: noSearchConfig.listen.port,
+  }) as Server
+  if (!noSearchServer.listening) {
+    await new Promise<void>((resolve) => {
+      noSearchServer.once('listening', () => resolve())
+    })
+  }
+  const noSearchAddress = noSearchServer.address()
+  const noSearchPort =
+    typeof noSearchAddress === 'object' && noSearchAddress !== null ? noSearchAddress.port : 0
+  noSearchBaseUrl = `http://127.0.0.1:${noSearchPort}`
 })
 
 after(async () => {
@@ -163,7 +358,12 @@ after(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve())
   })
+  noSearchServer.closeAllConnections()
+  await new Promise<void>((resolve) => {
+    noSearchServer.close(() => resolve())
+  })
   await upstream.close()
+  await searchUpstream.close()
   rmSync(workDir, { recursive: true, force: true })
 })
 
@@ -289,6 +489,11 @@ const waitFor = async (condition: () => boolean, timeoutMs = 3000): Promise<void
 
 const findRequest = (text: string): Record<string, unknown> | undefined =>
   upstream.requests.find((request) => lastUserText(request.body) === text)?.body
+
+const indexesOf = (events: ChatEvent[], type: ChatEvent['type']): number[] =>
+  events.flatMap((event) =>
+    event.type === type && 'index' in event ? [event.index] : []
+  )
 
 test('登录后聊天拿到完整事件序列，关着思考', async () => {
   const session = await openChat(chatRequest('你好'))
@@ -612,4 +817,351 @@ providers:
     false
   )
   await waitFor(() => slowConnections.filter((record) => record.closed).length > before)
+})
+
+test('开着联网：搜索工具的事件、来源、replay 和累计用量', async () => {
+  const models = await fetch(`${baseUrl}/api/models`, { headers: { cookie } })
+  const modelsBody = (await models.json()) as { web: { available: boolean } }
+  assert.deepEqual(modelsBody.web, { available: true })
+
+  const searchesBefore = searchUpstream.requests.length
+  const session = await openChat(
+    chatRequest('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
+  )
+  const events = await drain(session)
+
+  assert.equal(events[0].type, 'start')
+  assert.equal(events[1].type, 'title')
+  // 第一步：思考 0、正文 1、工具调用 2；第二步正文接着编号 3
+  assert.deepEqual(indexesOf(events, 'thinking_start'), [0])
+  assert.deepEqual(indexesOf(events, 'thinking_delta'), [0, 0])
+  assert.deepEqual(indexesOf(events, 'thinking_end'), [0])
+  assert.deepEqual(indexesOf(events, 'tool_start'), [2])
+  assert.deepEqual(indexesOf(events, 'tool_end'), [2])
+  const textIndexes = [...new Set(indexesOf(events, 'text_start'))]
+  assert.deepEqual(textIndexes, [1, 3])
+
+  const start = events.find((event) => event.type === 'tool_start')
+  assert.ok(start)
+  if (start.type === 'tool_start') {
+    assert.equal(start.toolCallId, 'toolu_search_1')
+    assert.equal(start.tool, 'web_search')
+    assert.deepEqual(start.input, { query: '今天的头条' })
+  }
+  const end = events.find((event) => event.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'done')
+    assert.equal(end.exitCode, null)
+    assert.equal(end.output, '')
+    assert.equal(end.pages, null)
+    assert.equal(end.sources?.length, 2)
+    assert.deepEqual(end.sources?.[0], {
+      url: 'https://example.com/one',
+      title: '结果一',
+      snippet: '片段一',
+      siteName: 'Example',
+      siteIcon: 'https://example.com/icon.png',
+      publishedAt: '2026-11-01',
+    })
+    assert.equal(end.sources?.[1].url, 'https://example.org/two')
+    assert.equal(end.sources?.[1].siteName, null)
+  }
+
+  const usage = events.find((event) => event.type === 'usage')
+  assert.ok(usage)
+  if (usage.type === 'usage') {
+    assert.equal(usage.input, 30)
+    assert.equal(usage.output, 12)
+  }
+
+  const done = events.at(-1)
+  assert.ok(done)
+  if (done.type !== 'done') {
+    return
+  }
+  assert.equal(done.stopReason, 'end_turn')
+  assert.equal(done.replay.length, 3)
+  const [first, toolResult, answer] = done.replay as Record<string, unknown>[]
+  assert.equal(first.role, 'assistant')
+  const content = first.content as Record<string, unknown>[]
+  const thinking = content.find((block) => block.type === 'thinking')
+  assert.equal(thinking?.thinkingSignature, 'sig-search')
+  const call = content.find((block) => block.type === 'toolCall')
+  assert.equal(call?.id, 'toolu_search_1')
+  assert.equal(toolResult.role, 'toolResult')
+  assert.equal(toolResult.toolName, 'web_search')
+  assert.equal(toolResult.isError, false)
+  const resultText = (toolResult.content as { text: string }[])[0].text
+  assert.match(resultText, /\[1\] 结果一/)
+  assert.match(resultText, /摘要一（2026-11-01）/)
+  assert.match(resultText, /\[2\] 结果二/)
+  assert.match(resultText, /片段二/)
+  assert.equal(answer.role, 'assistant')
+
+  const requests = searchUpstream.requests.slice(searchesBefore)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/v1/tools/search')
+  assert.equal(requests[0].headers.authorization, 'Bearer search-e2e-key')
+  assert.deepEqual(requests[0].body, { query: '今天的头条', count: 10 })
+})
+
+test('上一轮的 replay 原样带回上游：思考签名、工具调用和工具结果都在', async () => {
+  const first = await openChat(
+    chatRequest('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
+  )
+  const firstEvents = await drain(first)
+  const done = firstEvents.find((event) => event.type === 'done')
+  assert.ok(done)
+  if (done.type !== 'done') {
+    return
+  }
+  const text = firstEvents
+    .flatMap((event) =>
+      event.type === 'text_delta' && event.index === 3 ? [event.delta] : []
+    )
+    .join('')
+
+  const second = await openChat(
+    chatRequest('追问', {
+      reasoning: 'off',
+      tools: { web: true, sandbox: false },
+      history: [
+        {
+          user: { text: '联网问题', images: [], files: [] },
+          assistant: { replay: done.replay, text },
+        },
+      ],
+    })
+  )
+  await drain(second)
+
+  const request = upstream.requests
+    .filter((item) => lastUserText(item.body) === '追问')
+    .at(-1)?.body
+  assert.ok(request)
+  const messages = request.messages as Array<Record<string, unknown>>
+  assert.equal(messages.length, 5)
+  assert.deepEqual(
+    messages.map((item) => item.role),
+    ['user', 'assistant', 'user', 'assistant', 'user']
+  )
+  const raw = JSON.stringify(messages)
+  // 思考签名原样带回（Anthropic 请求体里字段叫 signature）
+  assert.match(raw, /"signature":"sig-search"/)
+  assert.match(raw, /"type":"tool_use"/)
+  assert.match(raw, /"id":"toolu_search_1"/)
+  assert.match(raw, /"type":"tool_result"/)
+  assert.match(raw, /"tool_use_id":"toolu_search_1"/)
+})
+
+test('关着联网时上游请求里没有 tools', async () => {
+  const session = await openChat(chatRequest('不用搜索'))
+  await drain(session)
+  const request = findRequest('不用搜索')
+  assert.ok(request)
+  assert.equal(request.tools, undefined)
+})
+
+test('没配搜索密钥：web.available 为 false，开着联网的请求报 search_unavailable', async () => {
+  const models = await fetch(`${noSearchBaseUrl}/api/models`)
+  const modelsBody = (await models.json()) as { web: { available: boolean } }
+  assert.deepEqual(modelsBody.web, { available: false })
+
+  const before = upstream.requests.length
+  const session = await openChat(
+    chatRequest('需要联网', { tools: { web: true, sandbox: false } }),
+    noSearchBaseUrl,
+    ''
+  )
+  const events = await drain(session)
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['start', 'title', 'error']
+  )
+  const error = events.at(-1)
+  if (error?.type === 'error') {
+    assert.equal(error.kind, 'search_unavailable')
+  }
+  assert.equal(upstream.requests.length, before)
+})
+
+test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续', async () => {
+  const session = await openChat(chatRequest('搜索失败', { tools: { web: true, sandbox: false } }))
+  const events = await drain(session)
+  const end = events.find((event) => event.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'error')
+    assert.deepEqual(end.sources, [])
+    assert.equal(end.pages, null)
+    assert.match(end.output, /web_search 失败：搜索服务返回 500（服务端错误）：搜索服务暂时不可用/)
+  }
+  assert.equal(events.some((event) => event.type === 'text_start'), true)
+  assert.equal(events.at(-1)?.type, 'done')
+
+  const second = upstream.requests.find(
+    (item) =>
+      JSON.stringify(item.body).includes('toolu_fail_1') &&
+      JSON.stringify(item.body).includes('tool_result')
+  )?.body
+  assert.ok(second)
+  assert.match(JSON.stringify(second.messages), /"is_error":true/)
+})
+
+test('搜索超时：tool_end 是 timeout，模型继续', async () => {
+  const session = await openChat(chatRequest('搜索超时', { tools: { web: true, sandbox: false } }))
+  const events = await drain(session)
+  const end = events.find((event) => event.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'timeout')
+    assert.deepEqual(end.sources, [])
+    assert.match(end.output, /超时/)
+    assert.ok(end.durationMs >= 100)
+  }
+  assert.equal(events.at(-1)?.type, 'done')
+})
+
+test('读网页：pages 用去掉片段的网址，sources 为 null', async () => {
+  const fetchesBefore = searchUpstream.requests.length
+  const session = await openChat(chatRequest('读网页', { tools: { web: true, sandbox: false } }))
+  const events = await drain(session)
+  const start = events.find((event) => event.type === 'tool_start')
+  assert.ok(start)
+  if (start.type === 'tool_start') {
+    assert.equal(start.tool, 'web_fetch')
+    // tool_start 里是模型给的原始网址
+    assert.deepEqual(start.input, { url: 'https://example.com/page#part' })
+  }
+  const end = events.find((event) => event.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'done')
+    assert.equal(end.sources, null)
+    // 来源登记用去掉 #fragment 的网址
+    assert.deepEqual(end.pages, [{ url: 'https://example.com/page', title: '页面标题' }])
+  }
+  const requests = searchUpstream.requests.slice(fetchesBefore)
+  assert.equal(requests[0].path, '/v1/tools/fetch')
+  assert.deepEqual(requests[0].body, { url: 'https://example.com/page' })
+  assert.equal(events.at(-1)?.type, 'done')
+})
+
+test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调模型', async () => {
+  const before = upstream.requests.length
+  const session = await openChat(
+    chatRequest('搜索密钥失效', { tools: { web: true, sandbox: false } })
+  )
+  const events = await drain(session)
+  assert.equal(events[0].type, 'start')
+  assert.equal(events[1].type, 'title')
+  const end = events.find((event) => event.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'error')
+    assert.match(end.output, /web_search 失败：搜索服务返回 401（密钥无效）：invalid key/)
+  }
+  const error = events.at(-1)
+  assert.equal(error?.type, 'error')
+  if (error?.type === 'error') {
+    assert.equal(error.kind, 'search_unavailable')
+    assert.match(error.message, /invalid key/)
+    assert.equal(error.message.includes('search-e2e-key'), false)
+  }
+  assert.equal(
+    events.some((event) => event.type === 'done'),
+    false
+  )
+  // 只调了一次模型，没有进入重试
+  assert.equal(upstream.requests.length, before + 1)
+})
+
+test('一次返回两个工具调用：正文在调用前，按顺序执行并各自带来源', async () => {
+  const session = await openChat(chatRequest('两个搜索', { tools: { web: true, sandbox: false } }))
+  const events = await drain(session)
+  const types = events.map((event) => event.type)
+  const textStart = types.indexOf('text_start')
+  const toolStart = types.indexOf('tool_start')
+  assert.ok(textStart >= 0 && textStart < toolStart)
+
+  const starts = events.filter((event) => event.type === 'tool_start')
+  assert.equal(starts.length, 2)
+  assert.deepEqual(
+    starts.map((event) => (event.type === 'tool_start' ? event.input : null)),
+    [{ query: '第一个' }, { query: '第二个' }]
+  )
+  // 正文 0，两个工具依次 1、2，第二步正文 3
+  assert.deepEqual(
+    starts.map((event) => (event.type === 'tool_start' ? event.index : -1)),
+    [1, 2]
+  )
+  const ends = events.filter((event) => event.type === 'tool_end')
+  assert.equal(ends.length, 2)
+  for (const end of ends) {
+    if (end.type === 'tool_end') {
+      assert.equal(end.status, 'done')
+      assert.equal(end.sources?.length, 2)
+    }
+  }
+
+  const done = events.at(-1)
+  assert.ok(done)
+  if (done.type !== 'done') {
+    return
+  }
+  assert.equal(done.replay.length, 4)
+  const results = done.replay.filter(
+    (item) => (item as Record<string, unknown>).role === 'toolResult'
+  ) as Record<string, unknown>[]
+  assert.equal(results.length, 2)
+  // 两个搜索命中的是同一批网址，编号沿用 1、2
+  for (const result of results) {
+    const text = (result.content as { text: string }[])[0].text
+    assert.match(text, /\[1\] 结果一/)
+    assert.match(text, /\[2\] 结果二/)
+  }
+})
+
+test('v4-pro 开思考多步：搜索后读网页，回放带思考块和签名，不报 400', async () => {
+  const session = await openChat(
+    chatRequest('两步搜索', {
+      model: { provider: 'deepseek', id: 'deepseek-v4-pro' },
+      reasoning: 'high',
+      tools: { web: true, sandbox: false },
+    })
+  )
+  const events = await drain(session)
+  const starts = events.filter((event) => event.type === 'tool_start')
+  assert.deepEqual(
+    starts.map((event) => (event.type === 'tool_start' ? event.tool : '')),
+    ['web_search', 'web_fetch']
+  )
+  const done = events.at(-1)
+  assert.ok(done)
+  if (done.type !== 'done') {
+    return
+  }
+  assert.equal(done.replay.length, 5)
+
+  // 最后一次上游请求以 toolResult 结尾，思考开着；最后一条 assistant 带 tool_use，
+  // 必须有同一个模型产出的 thinking 块，否则 Anthropic 兼容端点会 400。
+  const finalRequest = upstream.requests.find(
+    (item) =>
+      JSON.stringify(item.body).includes('toolu_two_2') &&
+      JSON.stringify(item.body).includes('tool_result')
+  )?.body
+  assert.ok(finalRequest)
+  assert.equal((finalRequest.thinking as { type?: string }).type, 'enabled')
+  const messages = finalRequest.messages as Array<Record<string, unknown>>
+  const assistants = messages.filter((item) => item.role === 'assistant')
+  const lastAssistant = assistants.at(-1)
+  assert.ok(lastAssistant)
+  const blocks = lastAssistant.content as Record<string, unknown>[]
+  const thinking = blocks.find((block) => block.type === 'thinking')
+  assert.equal(thinking?.signature, 'sig-search')
+  assert.equal(blocks.some((block) => block.type === 'tool_use' && block.id === 'toolu_two_2'), true)
+  const last = messages.at(-1)
+  assert.equal(last?.role, 'user')
+  assert.match(JSON.stringify(last), /tool_result/)
 })
