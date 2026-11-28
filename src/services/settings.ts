@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ModelRef } from '../../shared/protocol.js'
+import type { ModelRef, ReasoningLevel } from '../../shared/protocol.js'
 import type { TtsVoice } from './api/speech.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
@@ -8,7 +8,20 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：默认模型、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
+/** 可保存的思考档位；off 只表示关闭，不作为偏好保存 */
+export type ThinkingLevel = Exclude<ReasoningLevel, 'off'>
+
+/** 存储里的档位都要在这个列表内，用来丢弃损坏的值 */
+const THINKING_LEVELS: readonly ThinkingLevel[] = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/** 本机设置，存 localStorage：默认模型、语言、主题、位置、朗读音色、深度思考档位与智能搜索开关、侧边栏收起状态 */
 type Settings = {
   /** 上次选择的模型；不在模型列表里时回退到第一个可用模型 */
   defaultModel: ModelRef | null
@@ -17,6 +30,8 @@ type Settings = {
   location: UserLocation | null
   ttsVoice: TtsVoice
   thinking: boolean
+  /** 深度思考的档位偏好；当前模型不支持时回退到它的默认档位 */
+  thinkingLevel: ThinkingLevel
   search: boolean
   siderCollapsed: boolean
 }
@@ -28,6 +43,7 @@ const KEYS = {
   themePreference: 'chat-demo:theme-preference',
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
+  thinkingLevel: 'chat-demo:thinking-level',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
@@ -97,6 +113,12 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+/** 未保存过或值不认识时用 high，和大多数模型的默认档位一致 */
+const readThinkingLevel = (): ThinkingLevel => {
+  const saved = read(KEYS.thinkingLevel)
+  return THINKING_LEVELS.find((level) => level === saved) ?? 'high'
+}
+
 /** 只接受结构完整的 { provider, id }，损坏的内容按未选择处理。 */
 const readDefaultModel = (): ModelRef | null => {
   try {
@@ -122,6 +144,7 @@ export const useSettings = create<Settings>(() => ({
   themePreference: initialThemePreference(),
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
+  thinkingLevel: readThinkingLevel(),
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
@@ -155,6 +178,17 @@ export const setDefaultModel = (defaultModel: ModelRef | null) => {
 export const setThinking = (thinking: boolean) => {
   write(KEYS.thinking, String(thinking))
   useSettings.setState({ thinking })
+}
+
+/** 选择档位：具体档位同时打开思考，off 只关闭、保留原来的偏好 */
+export const chooseThinkingLevel = (level: ReasoningLevel) => {
+  if (level === 'off') {
+    setThinking(false)
+    return
+  }
+  write(KEYS.thinking, 'true')
+  write(KEYS.thinkingLevel, level)
+  useSettings.setState({ thinking: true, thinkingLevel: level })
 }
 
 export const setSearch = (search: boolean) => {

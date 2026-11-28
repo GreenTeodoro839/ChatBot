@@ -112,23 +112,36 @@ export type ThinkingLock = 'unsupported' | 'forced' | 'noModel' | null
 export type ThinkingState = {
   on: boolean
   locked: ThinkingLock
+  /** 生效的档位；关着时为 null */
+  level: Exclude<ReasoningLevel, 'off'> | null
   /** 请求里的 reasoning；关着时为 off */
   reasoning: ReasoningLevel
 }
 
-export const getThinkingState = (model: ModelInfo | null, preference: boolean): ThinkingState => {
+/**
+ * 深度思考的实际状态。preferredLevel 是保存的偏好，当前模型不支持时
+ * 回退到 levels[0]（后端按 high、medium、low 的优先顺序排好）。
+ */
+export const getThinkingState = (
+  model: ModelInfo | null,
+  preference: boolean,
+  preferredLevel?: Exclude<ReasoningLevel, 'off'>
+): ThinkingState => {
   if (!model) {
-    return { on: false, locked: 'noModel', reasoning: 'off' }
+    return { on: false, locked: 'noModel', level: null, reasoning: 'off' }
   }
   if (model.levels.length === 0) {
-    return { on: false, locked: 'unsupported', reasoning: 'off' }
+    return { on: false, locked: 'unsupported', level: null, reasoning: 'off' }
   }
+  const level =
+    preferredLevel && model.levels.includes(preferredLevel) ? preferredLevel : model.levels[0]
   if (!model.canDisable) {
-    return { on: true, locked: 'forced', reasoning: model.levels[0] }
+    return { on: true, locked: 'forced', level, reasoning: level }
   }
   return {
     on: preference,
     locked: null,
-    reasoning: preference ? model.levels[0] : 'off',
+    level: preference ? level : null,
+    reasoning: preference ? level : 'off',
   }
 }

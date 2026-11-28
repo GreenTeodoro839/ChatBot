@@ -234,14 +234,14 @@ export const bindChatPersistence = () => {
 
 /** 按当前模型和开关创建回复：思考能不能关、打开时用哪个档位由模型能力决定。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking, thinkingLevel, search } = useSettings.getState()
   const model = getSelectedModelInfo()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
     model: model ? { provider: model.provider, id: model.id } : null,
-    thinking: getThinkingState(model, thinking).on,
+    thinking: getThinkingState(model, thinking, thinkingLevel).on,
     search,
     replay: null,
     status: 'pending',
@@ -718,7 +718,11 @@ const buildRequest = (
     return null
   }
   const settings = useSettings.getState()
-  const reasoning: ReasoningLevel = getThinkingState(model, reply.thinking ?? false).reasoning
+  const reasoning: ReasoningLevel = getThinkingState(
+    model,
+    reply.thinking ?? false,
+    settings.thinkingLevel
+  ).reasoning
   return toRequestMessages(request.history, request.question, {
     sessionId,
     replyId: reply.id,
