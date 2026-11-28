@@ -9,3 +9,7 @@ build/
 .env.*
 !.env.example
 tmp/
+
+# chatbot: runtime data and local secrets
+data/
+server/config.local.yaml
