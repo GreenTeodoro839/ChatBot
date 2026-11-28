@@ -54,7 +54,7 @@ type ChatQuestion = {
 | `error`                                            | `kind`、`message`                                                         | 出错，流随即结束                                                                                |
 
 - `index` 在一轮之内连续递增。pi-ai 每次调模型给出的 `contentIndex` 都从 0 开始，后端要换算。
-- `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限，或者模型的输出被截断却带着工具调用时，后端最后再调一次模型，不带工具，让它直接给出结论。
+- `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限，或者模型的输出被截断却带着工具调用时，后端再调一次模型让它直接给出结论，说明写在工具结果里，工具定义不撤（原因见 [12-m2-tools-search.md](12-m2-tools-search.md) 的「联网关着时」）。
 - `done.files` 是本轮在工作区里新增或修改的文件，每项是 `{ path, size, mtime }`。
 - 用户点停止或断开连接时，后端中止这一轮，流直接结束，不发 `done`，前端把回复标成已停止。停止也可以走 `POST /api/chat/:turnId/stop`，因为反向代理不一定把浏览器的断开及时传到后端。
 - `error.kind` 有这几种：`model_not_found`、`provider_unconfigured`、`provider_auth`、`rate_limited`、`provider_error`、`network`、`context_overflow`、`bad_request`、`sandbox_unavailable`、`search_unavailable`、`internal`。
@@ -81,6 +81,8 @@ M2 起有联网的两个工具，细节见 [12-m2-tools-search.md](12-m2-tools-s
 - 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断，搜索摘要 800 字，网页正文约 16 KB。
 
 前端把它当作不透明数据存在 `AssistantMessage.replay` 上，下次请求原样带回。后端用它重建 `Context.messages`，签名不会丢，Anthropic、Gemini 这些要求回传思考签名的接口也能续上。前端不需要理解里面的内容。
+
+有一个例外：这一轮联网关着时，用过工具的历史轮次只用 `text` 重建，不回放工具块。所以 `ChatTurn.assistant.text` 不能省，要和回答的正文一致（不带 `[citation:N]`）。
 
 replay 里每个工具调用都必须有对应的结果，顺序和调用一致。这是各家接口的共同要求。
 
