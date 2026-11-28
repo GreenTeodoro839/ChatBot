@@ -11,7 +11,7 @@
 后端 server/（Node 26 原生运行 TypeScript，HTTP 框架用 Hono，不打包）
   ├ 模型层   @earendil-works/pi-ai
   ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答
-  ├ 工具     web_search / web_fetch（DeepSeek 接口）
+  ├ 工具     web_search / web_fetch（后端可选，见 15-web-backends.md）
   │          bash / list_dir / read_file / write_file（沙箱）
   │          remember（用户记忆）
   ├ 沙箱     每个对话一个容器，工作区在 data/users/<用户id>/workspaces/<会话id>/
@@ -39,11 +39,11 @@
 | `data/`                 | 运行数据，不进 git                                           |
 | `doc/`                  | 本文档                                                       |
 
-后端的依赖一共四个：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`。
+后端的依赖：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`，本地抓取网页另加 `turndown` 和 `@joplin/turndown-plugin-gfm`。
 
 ## 配置
 
-`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥的路径等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索密钥、沙箱参数、各类上限。
+`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥的路径等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索和读网页的后端及密钥、沙箱参数、各类上限。
 
 每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥只有两种给法：读文件（`apiKeyFile`）、读环境变量（`apiKeyEnv`），直接写密钥会报错。
 

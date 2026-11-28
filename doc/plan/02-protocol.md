@@ -78,7 +78,7 @@ M2 起有联网的两个工具，细节见 [12-m2-tools-search.md](12-m2-tools-s
 一轮正常结束时，后端把这一轮实际发给 pi-ai 的消息原样放进 `done.replay`。调过工具的一轮里，下面两类按顺序交替出现：
 
 - 模型的输出块：正文、带签名的思考块、工具调用（含签名）。
-- 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断，搜索摘要 800 字，网页正文约 16 KB。
+- 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断，搜索摘要 800 字，网页正文约 32 KB。
 
 前端把它当作不透明数据存在 `AssistantMessage.replay` 上，下次请求原样带回。后端用它重建 `Context.messages`，签名不会丢，Anthropic、Gemini 这些要求回传思考签名的接口也能续上。前端不需要理解里面的内容。
 

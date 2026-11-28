@@ -2,7 +2,7 @@
 
 目标：模型能调用搜索和读网页两个工具，界面沿用现有的搜索步骤条、来源面板和引用角标。带工具调用的历史能正确回放。
 
-动手前先读 [30-pi-ai.md](30-pi-ai.md) 的「工具调用」一节。
+动手前先读 [30-pi-ai.md](30-pi-ai.md) 的「工具调用」一节。本文写的是默认的后端，DeepSeek 的两个接口；搜索和读网页还能换成别的后端，见 [15-web-backends.md](15-web-backends.md)。
 
 ## 后端
 
@@ -11,7 +11,7 @@
   - 搜索是 `POST https://api.deepseek.com/v1/tools/search`，请求体 `{ query, count }`。`query` 是 1 到 128 个字符，`count` 是 1 到 50，默认取 10。可选字段 `ori_question`、`need_content` 不传。响应是 `{ results: [...] }`，每项有 `title`、`url`、`snippet`、`summary`、`site_name`、`site_icon`、`date`、`rerank_score`、`authority`、`content`，其中 `site_name`、`site_icon`、`date` 可能是 `null`，不传 `need_content` 时 `content` 是空字符串。
   - 实测 `summary` 有 1000 到 5000 字，`snippet` 也有到 788 字的，接口不做截断，给模型之前由我们截到 800 字。
   - 搜索结果的 `url` 大多带 `#1`、`#2` 这样的片段，同一个页面会出现多次。适配器输出时去掉片段，重复的网址只留第一条。
-  - 读网页是 `POST https://api.deepseek.com/v1/tools/fetch`，请求体 `{ url }`，响应 `{ title, content }`，`content` 是 Markdown，不保证是干净的正文。接口不做截断，实测大到 19 万字符，由我们截到约 16 KB 并注明已截断。耗时从 0.1 秒到 27 秒不等。
+  - 读网页是 `POST https://api.deepseek.com/v1/tools/fetch`，请求体 `{ url }`，响应 `{ title, content }`，`content` 是 Markdown，不保证是干净的正文。接口不做截断，实测大到 19 万字符，由我们截到约 32 KB 并注明已截断。耗时从 0.1 秒到 27 秒不等。
   - 读不到时是 404，PDF、维基百科、抽不出正文的页面都是；403 只在内网地址时出现。两者不区分，都算读不到。响应里没有重定向之后的最终地址，来源按请求的网址算。
   - 搜索和读网页都是每次成功的请求 ¥0.005，失败和空结果不计费。
 - `server/src/tools/index.ts`：工具注册。每个工具有 `name`、`description`、JSON Schema 形式的 `parameters`，以及 `execute(call, ctx, onUpdate)`。
@@ -73,10 +73,10 @@
 
 2026-11-28 完成。计划里没写细、实现时定下来的几点：
 
-- **配置**：`search:` 一节写 `apiKeyFile` 或 `apiKeyEnv`，写法和供应商的密钥一样。没写这一节或读不到密钥时，`web.available` 为 false。`limits.maxSteps` 默认 32。
+- **配置**：`search:` 一节写 `apiKeyFile` 或 `apiKeyEnv`，写法和供应商的密钥一样。没写这一节或读不到密钥时，`web.available` 为 false。`limits.maxSteps` 默认 32。选后端的写法见 [15-web-backends.md](15-web-backends.md)。
 - **引用**：两个模型各实测两次（只在系统提示词里说一次、每个工具结果末尾再带一句），编号全部正确，没有编造，引用落在句末、表格单元格里，没有进代码块。所以只在系统提示词里说一次。
 - **密钥层面的失败**：401、402 时先把正在执行的工具用 `tool_end` 收尾，再发 `search_unavailable` 的 `error`。接口在这两种错误的说明里带着打码的密钥，不往外传。其余失败（400、403、404、429、5xx、网络、超时）照旧是 `isError` 的工具结果，把接口的说明回给模型，让它自己改参数。
-- **输出被截断**：模型以 `length` 结束却带着工具调用时，不执行，补上错误结果，下一步不带工具再调一次，和步数上限的做法一样。这一次正常结束就按它的结束原因报，仍带着工具调用报 `max_tokens`。
+- **输出被截断**：模型以 `length` 结束却带着工具调用时，不执行，补上错误结果，下一步是最后一步，和步数上限的做法一样。这一次正常结束就按它的结束原因报，仍带着工具调用报 `max_tokens`。
 - **前端登记来源的网址**：`web_search` 用 `tool_end` 里 `sources[].url`，`web_fetch` 用 `pages[0].url`，都是后端去过片段的。失败或还在进行中的读网页没有 `pages`，只拿参数里的网址做显示。
 - **正文里的引用标记**：复制、朗读、请求里带的正文、导出的历史都不带 `[citation:N]`。流式输出时，结尾还没写完的半截标记不显示。思考块不带来源渲染，模型在思考里写的 `[citation:N]` 展示时也去掉，存储的内容和 replay 不变。
 - **搜索面板和底部汇总**只统计搜索结果，这是原有的规则。读网页带进来的新来源不在里面，只在「浏览 N 个页面」一行和角标的悬停卡片里能看到。

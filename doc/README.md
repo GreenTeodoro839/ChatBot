@@ -17,6 +17,7 @@
 | [plan/12-m2-tools-search.md](plan/12-m2-tools-search.md)   | M2 工具循环和联网搜索                              | 做 M2 时                         |
 | [plan/13-m3-sandbox-files.md](plan/13-m3-sandbox-files.md) | M3 沙箱和文件处理                                  | 做 M3 时                         |
 | [plan/14-m4-storage.md](plan/14-m4-storage.md)             | M4 聊天记录存到后端                                | 做 M4 时                         |
+| [plan/15-web-backends.md](plan/15-web-backends.md)         | 搜索和读网页的后端：DeepSeek、Anthropic 服务端搜索、本地抓取 | 改配置、换后端或改这块代码时 |
 | [plan/16-m5-memory.md](plan/16-m5-memory.md)               | M5 用户级记忆                                      | 做 M5 时                         |
 | [plan/17-m6-wrap-up.md](plan/17-m6-wrap-up.md)             | M6 收尾                                            | 做 M6 时                         |
 | [plan/20-verification.md](plan/20-verification.md)         | 整体验证清单                                       | 每个里程碑结束时，以及全部完成后 |
