@@ -33,7 +33,25 @@ type Translate = ReturnType<typeof useTranslate>
 const levelLabel = (t: Translate, level: ReasoningLevel): string =>
   level === 'off' ? t('thinkingLevelOff') : t(LEVEL_KEYS[level])
 
-/** 菜单里的选项：能关的话第一项是关闭，其余只列当前模型支持的档位 */
+/** 档位从低到高的顺序 */
+const LEVEL_ORDER: readonly ReasoningLevel[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/**
+ * 当前模型支持的档位，从低到高排。后端给的是偏好顺序（默认档位在前），
+ * 罗列出来不符合直觉，滑块更不能这么排。
+ */
+const ascendingLevels = (model: ModelInfo): Exclude<ReasoningLevel, 'off'>[] =>
+  [...model.levels].sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b))
+
+/** 菜单里的选项：能关的话第一项是关闭，其余只列当前模型支持的档位，从低到高 */
 const levelOptions = (t: Translate, model: ModelInfo, reasoning: ReasoningLevel): MenuOption[] => {
   const options: MenuOption[] = []
   if (model.canDisable) {
@@ -44,7 +62,7 @@ const levelOptions = (t: Translate, model: ModelInfo, reasoning: ReasoningLevel)
       onSelect: () => chooseThinkingLevel('off'),
     })
   }
-  for (const level of model.levels) {
+  for (const level of ascendingLevels(model)) {
     options.push({
       key: level,
       label: levelLabel(t, level),
@@ -167,7 +185,8 @@ const ThinkingSlider = ({
   )
   useDismiss(open, [anchorRef, floatingRef], () => setOpen(false))
 
-  const stops: ReasoningLevel[] = model.canDisable ? ['off', ...model.levels] : model.levels
+  const levels = ascendingLevels(model)
+  const stops: ReasoningLevel[] = model.canDisable ? ['off', ...levels] : levels
   const index = Math.max(0, stops.indexOf(state.reasoning))
   const offset = `${(index / (stops.length - 1)) * 100}%`
 
