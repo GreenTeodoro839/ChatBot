@@ -133,10 +133,10 @@ test('SSE 帧只有 data，没有 event 字段', () => {
 })
 
 test('系统提示词包含身份和 reminder', () => {
-  const prompt = buildSystemPrompt('今天是 2026-11-28')
-  assert.match(prompt, /AI 助手/)
-  assert.match(prompt, /今天是 2026-11-28/)
-  assert.equal(buildSystemPrompt('   ').includes('今天是'), false)
+  const prompt = buildSystemPrompt('DeepSeek V4.1 Flash', 'DeepSeek', '今天是 2026-11-28')
+  assert.match(prompt, /^你是 DeepSeek V4\.1 Flash，由 DeepSeek 提供，是一个乐于助人的 AI 助手。/)
+  assert.match(prompt, /\n今天是 2026-11-28$/)
+  assert.equal(buildSystemPrompt('M', 'P', '   ').includes('今天是'), false)
 })
 
 test('历史转换：replay 原样带上，不做改动', () => {

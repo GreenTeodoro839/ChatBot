@@ -12,9 +12,9 @@ const emptyUsage = (): Usage => ({
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 })
 
-/** 从简：一句身份，加上前端算好的 reminder。 */
-export const buildSystemPrompt = (reminder: string): string => {
-  const identity = '你是一个乐于助人的 AI 助手。'
+/** 从简：一句身份（模型名和提供方），加上前端算好的 reminder。 */
+export const buildSystemPrompt = (model: string, provider: string, reminder: string): string => {
+  const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const extra = reminder.trim()
   return extra ? `${identity}\n${extra}` : identity
 }
@@ -23,6 +23,8 @@ export type ContextInput = {
   history: ChatTurn[]
   question: ChatQuestion
   model: Model<Api>
+  /** 提供方在配置里的名字，缺省时用它的 id */
+  providerName?: string
   reminder: string
   now?: () => number
 }
@@ -59,5 +61,12 @@ export const buildContext = (input: ContextInput): Context => {
     }
   }
   messages.push({ role: 'user', content: input.question.text, timestamp: now() })
-  return { systemPrompt: buildSystemPrompt(input.reminder), messages }
+  return {
+    systemPrompt: buildSystemPrompt(
+      input.model.name,
+      input.providerName ?? input.model.provider,
+      input.reminder
+    ),
+    messages,
+  }
 }

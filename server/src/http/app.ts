@@ -219,6 +219,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           history: request.history,
           question: request.question,
           model,
+          providerName: provider.name,
           reminder: request.client.reminder,
           now,
         })
