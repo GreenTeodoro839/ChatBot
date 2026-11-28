@@ -21,31 +21,31 @@
 
 ## 目录布局
 
-| 路径 | 内容 |
-| --- | --- |
-| `src/` | 前端（React 18.3、zustand、rspack），在 chat-demo 基础上改造 |
-| `shared/protocol.ts` | 前后端共用的协议类型，只有类型 |
-| `server/` | 后端 |
-| `server/src/http/` | Hono 应用、请求体、静态文件、SSE |
-| `server/src/auth.ts` | 口令登录 |
-| `server/src/providers/` | 把配置里的供应商注册进 pi-ai |
-| `server/src/chat/` | 系统提示词、上下文构造、流式循环 |
-| `server/src/tools/` | 七个工具 |
-| `server/src/search/` | 搜索和读网页的适配器 |
-| `server/src/sandbox/` | Docker 容器管理 |
-| `server/src/storage/` | 会话、附件、导入、工作区 |
-| `server/src/memory/` | 用户记忆的存储、提取和注入 |
-| `sandbox/` | 沙箱镜像的 Dockerfile、入口脚本和 `tools.py` |
-| `data/` | 运行数据，不进 git |
-| `doc/` | 本文档 |
+| 路径                    | 内容                                                         |
+| ----------------------- | ------------------------------------------------------------ |
+| `src/`                  | 前端（React 18.3、zustand、rspack），在 chat-demo 基础上改造 |
+| `shared/protocol.ts`    | 前后端共用的协议类型，只有类型                               |
+| `server/`               | 后端                                                         |
+| `server/src/http/`      | Hono 应用、请求体、静态文件、SSE                             |
+| `server/src/auth.ts`    | 口令登录                                                     |
+| `server/src/providers/` | 把配置里的供应商注册进 pi-ai                                 |
+| `server/src/chat/`      | 系统提示词、上下文构造、流式循环                             |
+| `server/src/tools/`     | 七个工具                                                     |
+| `server/src/search/`    | 搜索和读网页的适配器                                         |
+| `server/src/sandbox/`   | Docker 容器管理                                              |
+| `server/src/storage/`   | 会话、附件、导入、工作区                                     |
+| `server/src/memory/`    | 用户记忆的存储、提取和注入                                   |
+| `sandbox/`              | 沙箱镜像的 Dockerfile、入口脚本和 `tools.py`                 |
+| `data/`                 | 运行数据，不进 git                                           |
+| `doc/`                  | 本文档                                                       |
 
 后端的依赖一共四个：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`。
 
 ## 配置
 
-`server/config.example.yaml` 是模板。`server/config.local.yaml` 放密钥，不进 git。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索密钥、沙箱参数、各类上限。
+`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥的路径等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索密钥、沙箱参数、各类上限。
 
-每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥有三种给法：直接写、读环境变量（`apiKeyEnv`）、读文件（`apiKeyFile`）。
+每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥只有两种给法：读文件（`apiKeyFile`）、读环境变量（`apiKeyEnv`），直接写密钥会报错。
 
 供应商和单个模型都可以写一段 `compat`，原样透传给 pi-ai，用来纠正它对兼容性参数的猜测。这一点对局域网里的网关很重要。pi-ai 按 `provider` 和 `baseUrl` 猜，猜不到的网关会被它按 OpenAI 的新接口对待，发 `max_completion_tokens`、`store: false` 这些字段，思考也关不掉。常见的写法是 `supportsStore: false`、`maxTokensField: max_tokens`，再加一个能关掉思考的 `thinkingFormat`。
 

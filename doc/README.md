@@ -1,25 +1,25 @@
 # 项目文档
 
-本项目把 DeepSeek 开源的 chat-demo（MIT 协议）改造成自托管聊天站：多模型对话、联网搜索、每个对话一个 shell 沙箱来处理文件、跨对话的用户记忆。方案于 2026-11-28 定稿，实现尚未开始。
+本项目把 DeepSeek 开源的 chat-demo（MIT 协议）改造成自托管聊天站：多模型对话、联网搜索、每个对话一个 shell 沙箱来处理文件、跨对话的用户记忆。方案于 2026-11-28 定稿，M0 和 M1 当天完成，下一步是 M2。
 
 文档按主题拆成了小文件。做哪部分就读哪一份，不必全部加载。
 
 ## 什么时候读哪份
 
-| 文件 | 内容 | 什么时候读 |
-| --- | --- | --- |
-| [plan/00-background.md](plan/00-background.md) | 背景、目标、已定的决策、限制从简、明确不做的事 | 第一次接手这个项目 |
-| [plan/01-architecture.md](plan/01-architecture.md) | 整体架构、仓库布局、配置、前端和隔离方面的约束 | 第一次接手这个项目 |
-| [plan/02-protocol.md](plan/02-protocol.md) | 前后端协议：聊天请求、流式事件、历史回放、其余接口 | 改动前后端接口时 |
-| [plan/30-pi-ai.md](plan/30-pi-ai.md) | pi-ai 的接口和容易踩的坑 | 用到 pi-ai 时，从 M1 起 |
-| [plan/10-m0-skeleton.md](plan/10-m0-skeleton.md) | M0 工程骨架 | 开始写代码之前 |
-| [plan/11-m1-login-chat.md](plan/11-m1-login-chat.md) | M1 登录和多模型对话 | 做 M1 时 |
-| [plan/12-m2-tools-search.md](plan/12-m2-tools-search.md) | M2 工具循环和联网搜索 | 做 M2 时 |
-| [plan/13-m3-sandbox-files.md](plan/13-m3-sandbox-files.md) | M3 沙箱和文件处理 | 做 M3 时 |
-| [plan/14-m4-storage.md](plan/14-m4-storage.md) | M4 聊天记录存到后端 | 做 M4 时 |
-| [plan/16-m5-memory.md](plan/16-m5-memory.md) | M5 用户级记忆 | 做 M5 时 |
-| [plan/17-m6-wrap-up.md](plan/17-m6-wrap-up.md) | M6 收尾 | 做 M6 时 |
-| [plan/20-verification.md](plan/20-verification.md) | 整体验证清单 | 每个里程碑结束时，以及全部完成后 |
-| [plan/21-risks.md](plan/21-risks.md) | 已知风险和应对 | 实现中碰到对应问题时 |
+| 文件                                                       | 内容                                               | 什么时候读                       |
+| ---------------------------------------------------------- | -------------------------------------------------- | -------------------------------- |
+| [plan/00-background.md](plan/00-background.md)             | 背景、目标、已定的决策、限制从简、明确不做的事     | 第一次接手这个项目               |
+| [plan/01-architecture.md](plan/01-architecture.md)         | 整体架构、仓库布局、配置、前端和隔离方面的约束     | 第一次接手这个项目               |
+| [plan/02-protocol.md](plan/02-protocol.md)                 | 前后端协议：聊天请求、流式事件、历史回放、其余接口 | 改动前后端接口时                 |
+| [plan/30-pi-ai.md](plan/30-pi-ai.md)                       | pi-ai 的接口和容易踩的坑                           | 用到 pi-ai 时，从 M1 起          |
+| [plan/10-m0-skeleton.md](plan/10-m0-skeleton.md)           | M0 工程骨架                                        | 开始写代码之前                   |
+| [plan/11-m1-login-chat.md](plan/11-m1-login-chat.md)       | M1 登录和多模型对话                                | 做 M1 时                         |
+| [plan/12-m2-tools-search.md](plan/12-m2-tools-search.md)   | M2 工具循环和联网搜索                              | 做 M2 时                         |
+| [plan/13-m3-sandbox-files.md](plan/13-m3-sandbox-files.md) | M3 沙箱和文件处理                                  | 做 M3 时                         |
+| [plan/14-m4-storage.md](plan/14-m4-storage.md)             | M4 聊天记录存到后端                                | 做 M4 时                         |
+| [plan/16-m5-memory.md](plan/16-m5-memory.md)               | M5 用户级记忆                                      | 做 M5 时                         |
+| [plan/17-m6-wrap-up.md](plan/17-m6-wrap-up.md)             | M6 收尾                                            | 做 M6 时                         |
+| [plan/20-verification.md](plan/20-verification.md)         | 整体验证清单                                       | 每个里程碑结束时，以及全部完成后 |
+| [plan/21-risks.md](plan/21-risks.md)                       | 已知风险和应对                                     | 实现中碰到对应问题时             |
 
 里程碑依次是 M0、M1、M2、M3、M4、M5、M6，每个单独可验证。工作方式、测试规则和代码约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。

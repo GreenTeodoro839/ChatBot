@@ -41,3 +41,24 @@
 ## 验证
 
 `pnpm type`、`pnpm lint` 通过。浏览器里逐项确认：登录、登出；用 `deepseek-flash` 流式对话；开关深度思考，确认关着时没有思考块；停止；重新生成；编辑提问；切换到 `deepseek-v4-pro`；页面观感和改造前一致。
+
+## 实现后记
+
+2026-11-28 完成。计划里没写细、实现时定下来的几点：
+
+- **深度思考的默认档位**：`GET /api/models` 的 `levels[0]`，优先 `high`，其次 `medium`、`low`。理由见 [30-pi-ai.md](30-pi-ai.md)。
+- **「智能搜索」开关**：`web.available` 为 false 时禁用，tooltip 写「联网搜索暂未接入」。M2 的后端把它改成 true 就能用，前端不用再动。
+- **退出登录**：放在设置弹窗「通用设置」的最下面，只在需要登录时出现。
+- **模型菜单**：扩展现有的 `Menu` 组件，加了可选的分组、向上展开和限高滚动。原有调用方不传这些选项，行为不变。`anchored.ts` 的限高分支改成按 `align` 对齐，`Select` 用的是 `end`，结果和原来一样。
+- **旧会话**：DeepSeek 版本存在浏览器里的会话在读取时归一化（`branches.ts` 的 `normalizeSession`）。模型从字符串变成 `{ provider, id }`，补上 `replay: null`，旧的错误类型和用量字段做映射，保存时按新结构写回。
+- **流式期间落盘**：每 500 毫秒保存一次。只在页面关闭时保存的话，刷新时异步写入来不及完成，已输出的内容会丢。
+- **附件和语音**：`ChatInput.tsx` 里用 `ATTACHMENTS_ENABLED`、`VOICE_ENABLED` 两个常量关掉，朗读按钮按 `speech.available` 隐藏。M3、M6 接到后端后改回。
+- **后端**：
+  - 登录 Cookie 是无状态的签名令牌，后端重启后仍然有效，换口令后全部失效。登录失败按来源地址限速，10 分钟内 10 次。
+  - 没配口令时不需要登录，所有接口直接可用。
+  - 系统提示词写明模型名和提供方。不写的话 `deepseek-flash` 会把自己说成别家的模型。
+  - `limits.idleMs`（默认 10 分钟）：上游这么久没有任何输出，就中止这一轮并报错。
+  - `server/src/` 下是 `main.ts`、`config.ts`、`auth.ts`、`log.ts`，以及 `http/`（路由、SSE、请求体、Origin、静态文件）、`chat/`（流式循环、上下文、错误归类、请求体校验、标题、进行中的轮次）、`providers/`（注册表、模型默认值）。
+  - 测试在 `server/test/`。`fake-upstream.ts` 是按 Anthropic Messages 协议回放的本地假上游，端到端测试不依赖真实接口。
+
+[20-verification.md](20-verification.md) 的第 1 到 5、15 到 17 条已在浏览器里走通。有两处和改造前一样，没有动：没有思考块的回答停止后不显示「已停止」字样；刷新后回到新建对话页，不自动打开上次的会话。

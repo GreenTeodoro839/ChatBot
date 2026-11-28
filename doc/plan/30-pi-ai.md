@@ -54,6 +54,7 @@ registry.setProvider(
 `models.streamSimple(model, { systemPrompt, messages, tools }, options)` 返回一个异步迭代的事件流。`await stream.result()` 拿到最终的 `AssistantMessage`。
 
 - `options` 里用得到的有 `reasoning`、`signal`、`maxTokens`、`timeoutMs`、`maxRetries`、`sessionId`。
+- `timeoutMs` 只是等响应头的超时，拿到响应头之后就不再计时，所以 60000 不会掐断长回答。响应头之后的停滞由后端自己的 `limits.idleMs`（默认 10 分钟）兜底。
 - 事件有 `start`、`text_start|delta|end`、`thinking_start|delta|end`、`toolcall_start|delta|end`、`done`、`error`。`done.reason` 是 `stop`、`length`、`toolUse`、`deferred` 之一。
 - 事件里的 `contentIndex` 每次调模型都从 0 重新开始，正文、思考、工具调用共用。发给前端之前要换算成一轮之内连续的块序号。`*_start` 时块还是空的，`*_end` 的内容才是完整的。
 - `maxTokens` 在开着思考时不是硬上限，pi-ai 会把思考的预算加上去（传 200、档位 low 时发出的是 2248）。不传时发的是模型自己的 `maxTokens`。
@@ -66,7 +67,8 @@ registry.setProvider(
 - 不能传 `"off"`：`ThinkingLevel` 里没有这个值，传了会发出 `max_tokens: NaN`，思考也关不掉。
 - `getSupportedThinkingLevels(model)` 返回的列表第一项是 `"off"`，后面是 minimal、low、medium、high、xhigh、max 里它支持的那些。列表里有 `"off"` 才关得掉思考，支持的档位是去掉 `"off"` 之后的部分。
 - `model.reasoning` 为 `false` 的模型（例如 GPT-4.1）只返回 `["off"]`，会忽略 `reasoning`。`thinkingLevelMap.off` 是 `null` 的模型（例如 GLM-5.3）关不掉思考，界面上要把开关禁用。
-- 开关打开时用哪个档位见 [11-m1-login-chat.md](11-m1-login-chat.md)。
+- 开关打开时默认用 `high`。列表里第一个可用档位不一定是它（`deepseek-flash` 是 low），所以后端按 high、medium、low 的优先顺序挑，放进 `GET /api/models` 的 `levels[0]`。实测同一道推理题 low 和 high 都答对。
+- 不传 `maxTokens` 时发的是模型自己的 `maxTokens`，DeepSeek 的两个模型都是 384000，Anthropic 兼容端点接受。
 - 经由网关接入的模型，pi-ai 会按 `provider` 和 `baseUrl` 猜兼容性参数，猜不准。所以配置里的 `compat` 要能原样透传，见 [01-architecture.md](01-architecture.md) 的「配置」。
 
 ## 出错

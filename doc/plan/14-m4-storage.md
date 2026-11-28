@@ -20,20 +20,20 @@
 
 `src/services/chat/db.ts` 换成远程实现，函数签名保持不变：
 
-| 现有函数 | 远程实现 |
-| --- | --- |
-| `loadSessionSummaries()` | `GET /api/sessions` |
-| `loadSession(id)` | `GET /api/sessions/:id`，404 当作不存在 |
-| `saveSession(session, files)` | 先 `PUT /api/files/:id` 传新附件，再 `PUT /api/sessions/:id` |
-| `renameSession(id, title)` | `PATCH /api/sessions/:id` |
-| `deleteSession(id)` | `DELETE /api/sessions/:id` |
-| `saveFiles(files)` | `PUT /api/files/:id`，请求体是原始字节，文件名和类型放在请求头里 |
-| `loadFile(id)` | `GET /api/files/:id`，在内存里缓存 Blob |
-| `clearStaging()` | `POST /api/imports`，返回导入 id。会丢弃上一次没完成的导入 |
-| `addStagingSessions(sessions)` | `POST /api/imports/:id/sessions` |
-| `saveStagingFiles(files)` | `PUT /api/imports/:id/files/:fileId` |
-| `updateStagingFileTypes(types, sessionIds)` | `PATCH /api/imports/:id/sessions` |
-| `commitStaging()` | `POST /api/imports/:id/commit`，返回新的摘要列表 |
+| 现有函数                                    | 远程实现                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------- |
+| `loadSessionSummaries()`                    | `GET /api/sessions`                                              |
+| `loadSession(id)`                           | `GET /api/sessions/:id`，404 当作不存在                          |
+| `saveSession(session, files)`               | 先 `PUT /api/files/:id` 传新附件，再 `PUT /api/sessions/:id`     |
+| `renameSession(id, title)`                  | `PATCH /api/sessions/:id`                                        |
+| `deleteSession(id)`                         | `DELETE /api/sessions/:id`                                       |
+| `saveFiles(files)`                          | `PUT /api/files/:id`，请求体是原始字节，文件名和类型放在请求头里 |
+| `loadFile(id)`                              | `GET /api/files/:id`，在内存里缓存 Blob                          |
+| `clearStaging()`                            | `POST /api/imports`，返回导入 id。会丢弃上一次没完成的导入       |
+| `addStagingSessions(sessions)`              | `POST /api/imports/:id/sessions`                                 |
+| `saveStagingFiles(files)`                   | `PUT /api/imports/:id/files/:fileId`                             |
+| `updateStagingFileTypes(types, sessionIds)` | `PATCH /api/imports/:id/sessions`                                |
+| `commitStaging()`                           | `POST /api/imports/:id/commit`，返回新的摘要列表                 |
 
 - 导入照旧一批一批地写暂存区，最后提交。后端提交时先写好新的目录，再整体替换，失败时保留原有数据。这样 `history/importArchive.ts` 基本不用改。
 - `store.ts` 的 `persist`：每个会话维护递增的 `rev`。同一个会话同时只发一个保存请求，后面的保存排在它后面。收到 412 时，如果这个会话正在生成就等生成结束后强制保存，否则重新加载这份会话。

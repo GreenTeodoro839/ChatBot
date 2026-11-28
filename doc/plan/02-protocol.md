@@ -33,25 +33,25 @@ type ChatQuestion = {
 - `history` 是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时，前端传截断后的路径，和现在 `regenerateReply`、`editMessage` 的做法一致。
 - 没有走完的轮次（出错、中途停止）`replay` 为 `null`，后端只用 `text` 重建上下文。
 - `client.reminder` 是前端用 `createLatestReminder()` 算出来的一行字：日期、星期、位置、平台、语言。后端原样放进系统提示词，这样地区数据不用搬到后端。
-- `reasoning` 是 `'off'` 时，后端不传推理档位。
+- `reasoning` 是 `'off'` 时，后端不传推理档位。开关打开时带哪个档位，由 `GET /api/models` 里这个模型的 `levels[0]` 决定，优先 `high`。
 
 ## 流式事件
 
 每条 SSE 的 `data` 是一个带 `type` 字段的 JSON。`index` 是这一块在整个回答里的序号，前端据此把增量归并到对应的块。
 
-| 事件 | 其余字段 | 说明 |
-| --- | --- | --- |
-| `start` | `turnId`、`model` | 请求已受理。`turnId` 给停止接口用 |
-| `thinking_start`、`thinking_delta`、`thinking_end` | `index`、`delta` | 思考内容 |
-| `text_start`、`text_delta`、`text_end` | `index`、`delta` | 正文 |
-| `tool_start` | `index`、`toolCallId`、`tool`、`input` | 参数校验通过，开始执行工具 |
-| `tool_update` | `index`、`output` | 输出的增量，只追加。约 100 毫秒转发一次 |
-| `tool_end` | `index`、`status`、`exitCode`、`durationMs`、`output`、`sources`、`pages` | `status` 是 `done`、`error` 或 `timeout`；`output` 已截断 |
-| `usage` | `input`、`output`、`cacheRead`、`cacheWrite`、`cost` | 本轮累计用量 |
-| `title` | `title` | 会话标题，首轮出现 |
-| `done` | `stopReason`、`replay`、`files` | 正常结束 |
-| `memory` | `added`、`updated`、`deleted` | 这一轮改变了用户记忆。在 `done` 之后发送，没有变化就不发。见 [16-m5-memory.md](16-m5-memory.md) |
-| `error` | `kind`、`message` | 出错，流随即结束 |
+| 事件                                               | 其余字段                                                                  | 说明                                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `start`                                            | `turnId`、`model`                                                         | 请求已受理。`turnId` 给停止接口用                                                               |
+| `thinking_start`、`thinking_delta`、`thinking_end` | `index`、`delta`                                                          | 思考内容                                                                                        |
+| `text_start`、`text_delta`、`text_end`             | `index`、`delta`                                                          | 正文                                                                                            |
+| `tool_start`                                       | `index`、`toolCallId`、`tool`、`input`                                    | 参数校验通过，开始执行工具                                                                      |
+| `tool_update`                                      | `index`、`output`                                                         | 输出的增量，只追加。约 100 毫秒转发一次                                                         |
+| `tool_end`                                         | `index`、`status`、`exitCode`、`durationMs`、`output`、`sources`、`pages` | `status` 是 `done`、`error` 或 `timeout`；`output` 已截断                                       |
+| `usage`                                            | `input`、`output`、`cacheRead`、`cacheWrite`、`cost`                      | 本轮累计用量                                                                                    |
+| `title`                                            | `title`                                                                   | 会话标题，首轮出现                                                                              |
+| `done`                                             | `stopReason`、`replay`、`files`                                           | 正常结束                                                                                        |
+| `memory`                                           | `added`、`updated`、`deleted`                                             | 这一轮改变了用户记忆。在 `done` 之后发送，没有变化就不发。见 [16-m5-memory.md](16-m5-memory.md) |
+| `error`                                            | `kind`、`message`                                                         | 出错，流随即结束                                                                                |
 
 - `index` 在一轮之内连续递增。pi-ai 每次调模型给出的 `contentIndex` 都从 0 开始，后端要换算。
 - `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限时，后端最后再调一次模型，不带工具，让它直接给出结论。
@@ -75,19 +75,21 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 
 ## 其余接口
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| `GET /api/status` | 是否需要登录。不需要登录 |
-| `POST /api/auth/login`、`POST /api/auth/logout` | 登录、登出 |
-| `POST /api/chat/:turnId/stop` | 停止一轮生成 |
-| `GET /api/models` | 供应商和模型列表，以及搜索、沙箱、语音是否可用 |
-| `GET /api/sessions` | 会话摘要列表 |
-| `GET /api/sessions/:id` | 读取整份会话和版本号 |
-| `PUT /api/sessions/:id` | 整份保存，带版本号 |
-| `PATCH /api/sessions/:id` | 改标题 |
-| `DELETE /api/sessions/:id` | 删除会话，同时清理附件、沙箱容器和工作区 |
-| `PUT /api/files/:id`、`GET /api/files/:id` | 附件内容 |
-| `POST /api/imports` 及其下的 `sessions`、`files`、`commit` | 导入历史用的暂存区，见 [14-m4-storage.md](14-m4-storage.md) |
-| `GET /api/workspaces/:sessionId/file?path=` | 下载工作区里的文件 |
-| `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`、`PUT /api/memory/settings` | 用户记忆的查看、添加、修改、删除和开关 |
-| `POST /api/speech/asr`、`POST /api/speech/tts` | 语音识别和合成，后端转发到 DeepSeek |
+| 方法与路径                                                                                                           | 用途                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status`                                                                                                    | 登录状态 `{ authRequired, loggedIn }`。没配口令时 `authRequired` 为 false，所有接口都不需要登录                                                                                                   |
+| `POST /api/auth/login`、`POST /api/auth/logout`                                                                      | 登录、登出                                                                                                                                                                                        |
+| `POST /api/chat/:turnId/stop`                                                                                        | 停止一轮生成                                                                                                                                                                                      |
+| `GET /api/models`                                                                                                    | 供应商和模型列表，以及搜索、沙箱、语音是否可用。每个模型带 `levels`（支持的思考档位）、`canDisable`（思考能否关掉）、`available`（密钥是否配齐），形状见 `shared/protocol.ts` 的 `ModelsResponse` |
+| `GET /api/sessions`                                                                                                  | 会话摘要列表                                                                                                                                                                                      |
+| `GET /api/sessions/:id`                                                                                              | 读取整份会话和版本号                                                                                                                                                                              |
+| `PUT /api/sessions/:id`                                                                                              | 整份保存，带版本号                                                                                                                                                                                |
+| `PATCH /api/sessions/:id`                                                                                            | 改标题                                                                                                                                                                                            |
+| `DELETE /api/sessions/:id`                                                                                           | 删除会话，同时清理附件、沙箱容器和工作区                                                                                                                                                          |
+| `PUT /api/files/:id`、`GET /api/files/:id`                                                                           | 附件内容                                                                                                                                                                                          |
+| `POST /api/imports` 及其下的 `sessions`、`files`、`commit`                                                           | 导入历史用的暂存区，见 [14-m4-storage.md](14-m4-storage.md)                                                                                                                                       |
+| `GET /api/workspaces/:sessionId/file?path=`                                                                          | 下载工作区里的文件                                                                                                                                                                                |
+| `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`、`PUT /api/memory/settings` | 用户记忆的查看、添加、修改、删除和开关                                                                                                                                                            |
+| `POST /api/speech/asr`、`POST /api/speech/tts`                                                                       | 语音识别和合成，后端转发到 DeepSeek                                                                                                                                                               |
+
+普通接口出错时响应体是 `{ error: { message, kind? } }`。`POST /api/chat` 的请求体不合法时在开流之前回 400；受理之后的问题（模型不存在、供应商没配密钥、调用出错）都在流里用 `error` 事件报告。
