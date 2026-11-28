@@ -148,9 +148,11 @@ export const createModelRegistry = async (
     }
   }
 
-  // 搜索密钥也要从报错和日志里抹掉
-  if (config.search?.apiKey) {
-    apiKeys.push(config.search.apiKey)
+  // 搜索和读网页的密钥也要从报错和日志里抹掉
+  for (const key of [config.search?.apiKey, config.fetch.apiKey]) {
+    if (key !== undefined && !apiKeys.includes(key)) {
+      apiKeys.push(key)
+    }
   }
 
   return {

@@ -51,11 +51,38 @@ export type AuthConfig = {
   password: string
 }
 
-/** 联网搜索用的密钥。没有这一节或没读到密钥时，联网搜索不可用。 */
+/** 搜索后端：DeepSeek 的 /v1/tools/search，或者 Anthropic 兼容 Messages 接口里的服务端搜索。 */
+export type SearchProviderKind = 'deepseek' | 'anthropic'
+
+/** 读网页后端：DeepSeek 的 /v1/tools/fetch，或者后端自己抓取。 */
+export type FetchProviderKind = 'deepseek' | 'local'
+
+export type AnthropicSearchConfig = {
+  /** 代码在后面拼 /messages */
+  baseUrl: string
+  model: string
+  /** 一次搜索最多让模型搜几次 */
+  maxUses: number
+}
+
+/** 联网搜索。没有这一节或没读到搜索密钥时，联网不可用。 */
 export type SearchConfig = {
-  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；没配时为 undefined */
+  provider: SearchProviderKind
+  /** 从 apiKeyFile 或 apiKeyEnv 读到的搜索密钥；没配时为 undefined */
+  apiKey?: string
+  anthropic: AnthropicSearchConfig
+}
+
+/** 读网页。整节可以不写，默认沿用 DeepSeek 的 /v1/tools/fetch。 */
+export type FetchConfig = {
+  provider: FetchProviderKind
+  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；provider 为 deepseek 时没配则沿用 search 的密钥 */
   apiKey?: string
 }
+
+export const DEFAULT_ANTHROPIC_SEARCH_BASE_URL = 'https://api.deepseek.com/anthropic/v1'
+export const DEFAULT_ANTHROPIC_SEARCH_MODEL = 'deepseek-v4-flash'
+export const DEFAULT_ANTHROPIC_SEARCH_MAX_USES = 1
 
 export type LimitsConfig = {
   maxTokens?: number
@@ -76,6 +103,7 @@ export type Config = {
   providers: ProviderConfig[]
   /** null 表示没有配置联网搜索 */
   search: SearchConfig | null
+  fetch: FetchConfig
   limits: LimitsConfig
 }
 
@@ -238,6 +266,47 @@ const parseApiKey = async (
   return undefined
 }
 
+/** 枚举配置项：不写时用默认值，写错直接报错。 */
+const parseProviderKind = <T extends string>(
+  value: unknown,
+  label: string,
+  allowed: readonly T[],
+  fallback: T
+): T => {
+  if (value === undefined) {
+    return fallback
+  }
+  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
+    throw new ConfigError(`配置项 ${label} 只能是 ${allowed.join(' 或 ')}`)
+  }
+  return value as T
+}
+
+const parseAnthropicSearch = (value: unknown): AnthropicSearchConfig => {
+  if (value === undefined || value === null) {
+    return {
+      baseUrl: DEFAULT_ANTHROPIC_SEARCH_BASE_URL,
+      model: DEFAULT_ANTHROPIC_SEARCH_MODEL,
+      maxUses: DEFAULT_ANTHROPIC_SEARCH_MAX_USES,
+    }
+  }
+  const anthropic = expectRecord(value, 'search.anthropic')
+  return {
+    baseUrl:
+      anthropic.baseUrl === undefined
+        ? DEFAULT_ANTHROPIC_SEARCH_BASE_URL
+        : expectString(anthropic.baseUrl, 'search.anthropic.baseUrl'),
+    model:
+      anthropic.model === undefined
+        ? DEFAULT_ANTHROPIC_SEARCH_MODEL
+        : expectString(anthropic.model, 'search.anthropic.model'),
+    maxUses:
+      anthropic.maxUses === undefined
+        ? DEFAULT_ANTHROPIC_SEARCH_MAX_USES
+        : expectPositiveInt(anthropic.maxUses, 'search.anthropic.maxUses'),
+  }
+}
+
 const parseSearch = async (
   value: unknown,
   configDir: string,
@@ -247,7 +316,36 @@ const parseSearch = async (
     return null
   }
   const search = expectRecord(value, 'search')
-  return { apiKey: await parseApiKey(search, 'search', configDir, env) }
+  return {
+    provider: parseProviderKind(
+      search.provider,
+      'search.provider',
+      ['deepseek', 'anthropic'] as const,
+      'deepseek'
+    ),
+    apiKey: await parseApiKey(search, 'search', configDir, env),
+    anthropic: parseAnthropicSearch(search.anthropic),
+  }
+}
+
+const parseFetch = async (
+  value: unknown,
+  configDir: string,
+  env: NodeJS.ProcessEnv
+): Promise<FetchConfig> => {
+  if (value === undefined || value === null) {
+    return { provider: 'deepseek' }
+  }
+  const fetch = expectRecord(value, 'fetch')
+  return {
+    provider: parseProviderKind(
+      fetch.provider,
+      'fetch.provider',
+      ['deepseek', 'local'] as const,
+      'deepseek'
+    ),
+    apiKey: await parseApiKey(fetch, 'fetch', configDir, env),
+  }
 }
 
 const parseCost = (value: unknown, label: string): ModelCost => {
@@ -386,6 +484,19 @@ export const loadConfig = async (
     root.staticDir === undefined ? null : resolvePath(configDir, root.staticDir, 'staticDir')
   const auth = await parseAuth(root.auth, configDir, env)
   const search = await parseSearch(root.search, configDir, env)
+  const fetchSectionPresent = root.fetch !== undefined && root.fetch !== null
+  let fetch = await parseFetch(root.fetch, configDir, env)
+  // 读网页沿用搜索密钥的条件：fetch 自己没写，且 search.provider 也是 deepseek。
+  if (fetch.provider === 'deepseek' && fetch.apiKey === undefined) {
+    if (search?.provider === 'deepseek') {
+      fetch = { ...fetch, apiKey: search.apiKey }
+    } else if (search !== null || fetchSectionPresent) {
+      // 写明了要用 DeepSeek 读网页，却没有任何密钥可用。
+      throw new ConfigError(
+        '配置项 fetch.provider 为 deepseek，但没有可用的密钥：请在 fetch 下写 apiKeyFile 或 apiKeyEnv，或者把 search.provider 设为 deepseek 并配置搜索密钥'
+      )
+    }
+  }
 
   if (!Array.isArray(root.providers)) {
     throw new ConfigError('配置项 providers 必须是数组')
@@ -426,5 +537,5 @@ export const loadConfig = async (
     throw new ConfigError(`无法创建 dataDir ${dataDir}`)
   }
 
-  return { path: filePath, listen, dataDir, staticDir, auth, providers, search, limits }
+  return { path: filePath, listen, dataDir, staticDir, auth, providers, search, fetch, limits }
 }

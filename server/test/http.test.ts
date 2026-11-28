@@ -45,6 +45,7 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
     },
   ],
   search: null,
+  fetch: { provider: 'deepseek' },
   limits: {},
   ...overrides,
 })

@@ -84,6 +84,7 @@ before(async () => {
       },
     ],
     search: null,
+    fetch: { provider: 'deepseek' },
     limits: {},
   }
   registry = await createModelRegistry(config)

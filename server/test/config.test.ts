@@ -65,6 +65,7 @@ providers: []
   assert.equal(config.auth, null)
   assert.equal(config.staticDir, null)
   assert.equal(config.search, null)
+  assert.deepEqual(config.fetch, { provider: 'deepseek' })
   assert.deepEqual(config.limits, {})
   assert.deepEqual(config.listen, { host: '0.0.0.0', port: 1234 })
 })
@@ -271,7 +272,15 @@ search:
 providers: []
 `)
   )
-  assert.deepEqual(fromFile.search, { apiKey: 'search-file-key' })
+  assert.deepEqual(fromFile.search, {
+    provider: 'deepseek',
+    apiKey: 'search-file-key',
+    anthropic: {
+      baseUrl: 'https://api.deepseek.com/anthropic/v1',
+      model: 'deepseek-v4-flash',
+      maxUses: 1,
+    },
+  })
 
   const fromEnv = await loadConfig(
     writeConfig(`
@@ -283,7 +292,15 @@ providers: []
 `),
     { SEARCH_KEY: 'env-search-key' }
   )
-  assert.deepEqual(fromEnv.search, { apiKey: 'env-search-key' })
+  assert.deepEqual(fromEnv.search, {
+    provider: 'deepseek',
+    apiKey: 'env-search-key',
+    anthropic: {
+      baseUrl: 'https://api.deepseek.com/anthropic/v1',
+      model: 'deepseek-v4-flash',
+      maxUses: 1,
+    },
+  })
 
   const missing = await loadConfig(
     writeConfig(`
@@ -295,7 +312,15 @@ providers: []
 `),
     {}
   )
-  assert.deepEqual(missing.search, { apiKey: undefined })
+  assert.deepEqual(missing.search, {
+    provider: 'deepseek',
+    apiKey: undefined,
+    anthropic: {
+      baseUrl: 'https://api.deepseek.com/anthropic/v1',
+      model: 'deepseek-v4-flash',
+      maxUses: 1,
+    },
+  })
 })
 
 test('search 的密钥写法和供应商一致：不认 apiKey，两个来源只能写一个', async () => {
@@ -326,6 +351,174 @@ search:
 providers: []
 `)
   await assert.rejects(loadConfig(missingFile), /no-such\.key/)
+})
+
+test('provider 枚举和默认值：写错直接报错，anthropic 一节有默认值', async () => {
+  writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
+  const config = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+fetch:
+  provider: local
+providers: []
+`)
+  )
+  assert.equal(config.search?.provider, 'anthropic')
+  assert.deepEqual(config.search?.anthropic, {
+    baseUrl: 'https://api.deepseek.com/anthropic/v1',
+    model: 'deepseek-v4-flash',
+    maxUses: 1,
+  })
+  assert.deepEqual(config.fetch, { provider: 'local', apiKey: undefined })
+
+  const custom = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+  anthropic:
+    baseUrl: https://api.anthropic.com/v1
+    model: claude-haiku-4-5
+    maxUses: 3
+fetch:
+  provider: local
+providers: []
+`)
+  )
+  assert.deepEqual(custom.search?.anthropic, {
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-haiku-4-5',
+    maxUses: 3,
+  })
+
+  for (const [section, label] of [
+    ['search:\n  provider: bing\n  apiKeyFile: ./search.key', /search\.provider/],
+    ['fetch:\n  provider: browser', /fetch\.provider/],
+  ] as const) {
+    const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+${section}
+providers: []
+`)
+    await assert.rejects(loadConfig(file), (error: unknown) => {
+      assert.ok(error instanceof ConfigError)
+      assert.match(error.message, label)
+      return true
+    })
+  }
+
+  const badMaxUses = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+  anthropic:
+    maxUses: 0
+providers: []
+`)
+  await assert.rejects(loadConfig(badMaxUses), /search\.anthropic\.maxUses/)
+})
+
+test('fetch 只在 search.provider 也是 deepseek 时沿用搜索密钥', async () => {
+  writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
+  writeFileSync(path.join(dir, 'fetch.key'), 'fetch-file-key\n')
+
+  const inherited = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyFile: ./search.key
+providers: []
+`)
+  )
+  assert.deepEqual(inherited.fetch, { provider: 'deepseek', apiKey: 'search-file-key' })
+
+  const own = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyFile: ./search.key
+fetch:
+  apiKeyFile: ./fetch.key
+providers: []
+`)
+  )
+  assert.deepEqual(own.fetch, { provider: 'deepseek', apiKey: 'fetch-file-key' })
+
+  const notInherited = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+fetch:
+  apiKeyFile: ./fetch.key
+providers: []
+`)
+  )
+  assert.deepEqual(notInherited.fetch, { provider: 'deepseek', apiKey: 'fetch-file-key' })
+
+  const localNeedsNoKey = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+fetch:
+  provider: local
+providers: []
+`)
+  )
+  assert.deepEqual(localNeedsNoKey.fetch, { provider: 'local', apiKey: undefined })
+})
+
+test('fetch 用 deepseek 又拿不到密钥时启动就报错', async () => {
+  writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
+  for (const text of [
+    // search 用 anthropic，fetch 没写密钥
+    `search:
+  provider: anthropic
+  apiKeyFile: ./search.key`,
+    // 显式选了 deepseek，但 search 没配
+    `fetch:
+  provider: deepseek`,
+  ]) {
+    const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+${text}
+providers: []
+`)
+    await assert.rejects(loadConfig(file), (error: unknown) => {
+      assert.ok(error instanceof ConfigError)
+      assert.match(error.message, /fetch\.provider 为 deepseek，但没有可用的密钥/)
+      assert.match(error.message, /apiKeyFile 或 apiKeyEnv/)
+      return true
+    })
+  }
+
+  // 没有 search 也没有 fetch：联网不可用，但配置照常能读
+  const none = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers: []
+`)
+  )
+  assert.equal(none.search, null)
+  assert.equal(none.fetch.apiKey, undefined)
 })
 
 test('配置路径：命令行优先于环境变量，环境变量优先于默认值', () => {

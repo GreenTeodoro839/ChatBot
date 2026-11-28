@@ -20,7 +20,8 @@ const provider = (overrides: Partial<ProviderConfig> = {}): ProviderConfig => ({
 const config = (
   providers: ProviderConfig[],
   maxTokens?: number,
-  search: Config['search'] = null
+  search: Config['search'] = null,
+  fetch: Config['fetch'] = { provider: 'deepseek' }
 ): Config => ({
   path: '/tmp/config.yaml',
   listen: { host: '127.0.0.1', port: 8790 },
@@ -29,6 +30,7 @@ const config = (
   auth: null,
   providers,
   search,
+  fetch,
   limits: maxTokens === undefined ? {} : { maxTokens },
 })
 
@@ -172,16 +174,28 @@ test('/api/models 的档位、canDisable 和 available', async () => {
   assert.deepEqual(response.speech, { available: false })
 })
 
-test('配了搜索密钥时 web.available 为 true，密钥也进抹除名单', async () => {
+test('配了搜索密钥时 web.available 为 true，搜索和读网页的密钥都进抹除名单', async () => {
   const registry = await createModelRegistry(
-    config([provider({ models: [{ id: 'deepseek-flash' }] })], undefined, {
-      apiKey: 'search-key',
-    }),
+    config(
+      [provider({ models: [{ id: 'deepseek-flash' }] })],
+      undefined,
+      {
+        provider: 'deepseek',
+        apiKey: 'search-key',
+        anthropic: {
+          baseUrl: 'https://api.deepseek.com/anthropic/v1',
+          model: 'deepseek-v4-flash',
+          maxUses: 1,
+        },
+      },
+      { provider: 'deepseek', apiKey: 'fetch-key' }
+    ),
     { loadApi, lookupBuiltin: () => deepseekFlash }
   )
   const response = await registry.modelsResponse()
   assert.deepEqual(response.web, { available: true })
   assert.ok(registry.apiKeys.includes('search-key'))
+  assert.ok(registry.apiKeys.includes('fetch-key'))
 })
 
 test('注册表按 provider 和 id 找到模型', async () => {

@@ -52,11 +52,33 @@ providers:
         # compat:
         #   supportsMidConvoSystemMessages: true
 
-# 联网搜索用的 DeepSeek 密钥。和供应商密钥一样只从文件或环境变量读，两者只能写一个。
-# 不写这一节、或者密钥读不到，就不提供联网搜索。
+# 联网搜索后端。不写这一节、或者密钥读不到，就不提供联网。
 # search:
+#   # deepseek：DeepSeek 的 /v1/tools/search，按次收费，返回干净的结果和摘要。
+#   # anthropic：Anthropic 兼容 Messages 接口里的 web_search 服务端工具。指向 DeepSeek 时不按次收费，
+#   # 但每次搜索额外消耗模型 token；指向官方 Anthropic 时按次收费。
+#   provider: deepseek
+#   # 所选后端的密钥，apiKeyFile 或 apiKeyEnv 二选一，写法和报错与 providers 的密钥一致。
 #   apiKeyFile: /tmp/api.key
 #   # apiKeyEnv: DEEPSEEK_SEARCH_API_KEY
+#   # provider 为 anthropic 时的设置。
+#   anthropic:
+#     # 代码在后面拼 /messages。默认指向 DeepSeek 的兼容端点，用上面同一个密钥；
+#     # 用官方 Anthropic 就写 https://api.anthropic.com/v1，model 换成便宜的 Claude 模型，密钥换成 Anthropic 的。
+#     baseUrl: https://api.deepseek.com/anthropic/v1
+#     model: deepseek-v4-flash
+#     # 一次搜索最多让模型搜几次，不写时 1。官方 Anthropic 每搜一次都计费。
+#     # maxUses: 1
+
+# 读网页后端。整节不写时默认用 DeepSeek 的 /v1/tools/fetch。
+# fetch:
+#   # deepseek：DeepSeek 的 /v1/tools/fetch，按次收费，有正文提取，但有些站点读不到。
+#   # local：后端自己抓取网页并转成 Markdown。免费，能读内网和本机，但不支持需要 JavaScript 的页面和 PDF，
+#   # 正文里会带一些导航内容。
+#   provider: deepseek
+#   # provider 为 deepseek 时的密钥。不写时沿用 search 的密钥（仅当 search.provider 也是 deepseek）。
+#   # apiKeyFile: /tmp/api.key
+#   # apiKeyEnv: DEEPSEEK_FETCH_API_KEY
 
 # 各类上限。
 limits:
