@@ -4,7 +4,12 @@ import type { ToolCall } from '@earendil-works/pi-ai'
 import { createTools } from '../src/tools/index.ts'
 import type { ToolContext } from '../src/tools/index.ts'
 import { webFetchTool, webSearchTool } from '../src/tools/web.ts'
-import { SearchRequestError, SearchTimeoutError, type SearchAdapter, type SearchItem } from '../src/search/types.ts'
+import {
+  SearchRequestError,
+  SearchTimeoutError,
+  type SearchAdapter,
+  type SearchItem,
+} from '../src/search/types.ts'
 
 /** 工具本体：结果格式、来源编号、失败时的状态。 */
 
@@ -93,10 +98,37 @@ test('web_search：按顺序编号，格式和字段正确', async () => {
     siteIcon: 'https://example.com/icon.png',
     publishedAt: '2026-11-01',
   })
-  assert.deepEqual([...ctx.numbers.entries()], [
-    ['https://example.com/a', 1],
-    ['https://example.com/b', 2],
-  ])
+  assert.deepEqual(
+    [...ctx.numbers.entries()],
+    [
+      ['https://example.com/a', 1],
+      ['https://example.com/b', 2],
+    ]
+  )
+})
+
+test('web_search：日期只留年月日', async () => {
+  const ctx = context(
+    adapter({
+      search: async () => [
+        item({ publishedAt: '2026-04-25T16:00:00+00:00' }),
+        item({ url: 'https://example.com/c', publishedAt: '上周' }),
+      ],
+    })
+  )
+  const outcome = await webSearchTool.execute(call('web_search', { query: 'q' }), ctx, () => {})
+  assert.equal(
+    outcome.content,
+    [
+      '[1] 标题 A',
+      '    https://example.com/a',
+      '    摘要 A（2026-04-25）',
+      '',
+      '[2] 标题 A',
+      '    https://example.com/c',
+      '    摘要 A',
+    ].join('\n')
+  )
 })
 
 test('web_search：摘要超过 800 字会截断并标记，同一个网址只编一次', async () => {
@@ -131,7 +163,11 @@ test('web_search：没有结果时 sources 为空数组，不编号', async () =
 test('web_search：搜索失败和超时给出 error、timeout，sources 为空', async () => {
   const failed = await webSearchTool.execute(
     call('web_search', { query: 'q' }),
-    context(adapter({ search: async () => Promise.reject(new Error('搜索服务返回 500（服务端错误）：boom')) })),
+    context(
+      adapter({
+        search: async () => Promise.reject(new Error('搜索服务返回 500（服务端错误）：boom')),
+      })
+    ),
     () => {}
   )
   assert.equal(failed.status, 'error')
@@ -141,7 +177,11 @@ test('web_search：搜索失败和超时给出 error、timeout，sources 为空'
 
   const timedOut = await webSearchTool.execute(
     call('web_search', { query: 'q' }),
-    context(adapter({ search: async () => Promise.reject(new SearchTimeoutError('搜索服务超时：60 秒内没有响应')) })),
+    context(
+      adapter({
+        search: async () => Promise.reject(new SearchTimeoutError('搜索服务超时：60 秒内没有响应')),
+      })
+    ),
     () => {}
   )
   assert.equal(timedOut.status, 'timeout')
@@ -190,13 +230,8 @@ test('web_fetch：按去掉片段的网址编号，返回标题和正文', async
   assert.equal(requested, 'https://example.com/x?b=2&a=1')
   assert.equal(outcome.status, 'done')
   assert.equal(outcome.sources, null)
-  assert.deepEqual(outcome.pages, [
-    { url: 'https://example.com/x?b=2&a=1', title: '页面标题' },
-  ])
-  assert.equal(
-    outcome.content,
-    '[1] 页面标题\n    https://example.com/x?b=2&a=1\n\n# 正文\n\n内容'
-  )
+  assert.deepEqual(outcome.pages, [{ url: 'https://example.com/x?b=2&a=1', title: '页面标题' }])
+  assert.equal(outcome.content, '[1] 页面标题\n    https://example.com/x?b=2&a=1\n\n# 正文\n\n内容')
 })
 
 test('web_fetch：正文截到约 16 KB 并标记，失败时 pages 为空', async () => {

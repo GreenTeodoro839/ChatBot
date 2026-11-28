@@ -149,9 +149,7 @@ before(async () => {
       return
     }
     if (text === '两步搜索') {
-      await toolStep([
-        { id: 'toolu_two_1', name: 'web_search', input: { query: '两步' } },
-      ])
+      await toolStep([{ id: 'toolu_two_1', name: 'web_search', input: { query: '两步' } }])
       return
     }
     if (text === '') {
@@ -173,7 +171,8 @@ before(async () => {
       if (tool === 'web_search' || tool === 'web_fetch') {
         await replyWithText(res, {
           model,
-          text: tool === 'web_search' ? '根据搜索结果，答案是 [citation:1]。' : '读完了，正文如下。',
+          text:
+            tool === 'web_search' ? '根据搜索结果，答案是 [citation:1]。' : '读完了，正文如下。',
           inputTokens: 20,
           outputTokens: 7,
           parts: 1,
@@ -491,9 +490,7 @@ const findRequest = (text: string): Record<string, unknown> | undefined =>
   upstream.requests.find((request) => lastUserText(request.body) === text)?.body
 
 const indexesOf = (events: ChatEvent[], type: ChatEvent['type']): number[] =>
-  events.flatMap((event) =>
-    event.type === type && 'index' in event ? [event.index] : []
-  )
+  events.flatMap((event) => (event.type === type && 'index' in event ? [event.index] : []))
 
 test('登录后聊天拿到完整事件序列，关着思考', async () => {
   const session = await openChat(chatRequest('你好'))
@@ -917,9 +914,7 @@ test('上一轮的 replay 原样带回上游：思考签名、工具调用和工
     return
   }
   const text = firstEvents
-    .flatMap((event) =>
-      event.type === 'text_delta' && event.index === 3 ? [event.delta] : []
-    )
+    .flatMap((event) => (event.type === 'text_delta' && event.index === 3 ? [event.delta] : []))
     .join('')
 
   const second = await openChat(
@@ -997,7 +992,10 @@ test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续',
     assert.equal(end.pages, null)
     assert.match(end.output, /web_search 失败：搜索服务返回 500（服务端错误）：搜索服务暂时不可用/)
   }
-  assert.equal(events.some((event) => event.type === 'text_start'), true)
+  assert.equal(
+    events.some((event) => event.type === 'text_start'),
+    true
+  )
   assert.equal(events.at(-1)?.type, 'done')
 
   const second = upstream.requests.find(
@@ -1060,13 +1058,14 @@ test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调�
   assert.ok(end)
   if (end.type === 'tool_end') {
     assert.equal(end.status, 'error')
-    assert.match(end.output, /web_search 失败：搜索服务返回 401（密钥无效）：invalid key/)
+    assert.equal(end.output, 'web_search 失败：搜索服务返回 401（密钥无效）')
   }
   const error = events.at(-1)
   assert.equal(error?.type, 'error')
   if (error?.type === 'error') {
     assert.equal(error.kind, 'search_unavailable')
-    assert.match(error.message, /invalid key/)
+    // 接口说明里带着打码的密钥，不往外传
+    assert.equal(error.message, 'web_search 失败：搜索服务返回 401（密钥无效）')
     assert.equal(error.message.includes('search-e2e-key'), false)
   }
   assert.equal(
@@ -1160,7 +1159,10 @@ test('v4-pro 开思考多步：搜索后读网页，回放带思考块和签名�
   const blocks = lastAssistant.content as Record<string, unknown>[]
   const thinking = blocks.find((block) => block.type === 'thinking')
   assert.equal(thinking?.signature, 'sig-search')
-  assert.equal(blocks.some((block) => block.type === 'tool_use' && block.id === 'toolu_two_2'), true)
+  assert.equal(
+    blocks.some((block) => block.type === 'tool_use' && block.id === 'toolu_two_2'),
+    true
+  )
   const last = messages.at(-1)
   assert.equal(last?.role, 'user')
   assert.match(JSON.stringify(last), /tool_result/)

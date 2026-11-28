@@ -84,7 +84,8 @@ const errorDetail = async (response: Response): Promise<string> => {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
-      return parsed.error.message
+      // 末尾的 (request_id: ...) 对模型和用户都没有用
+      return parsed.error.message.replace(/\s*\(request_id:[^)]*\)\s*$/, '')
     }
   } catch {
     // 不是 JSON，按纯文本处理
@@ -145,6 +146,8 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
   ): Promise<unknown> => {
     const timeout = AbortSignal.timeout(timeoutMs)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const timeoutError = (): SearchTimeoutError =>
+      new SearchTimeoutError(`${label}超时：${secondsOf(timeoutMs)} 秒内没有响应`)
     let response: Response
     try {
       response = await fetchImpl(`${baseUrl}${path}`, {
@@ -162,12 +165,14 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
         throw error
       }
       if (timeout.aborted) {
-        throw new SearchTimeoutError(`${label}超时：${secondsOf(timeoutMs)} 秒内没有响应`)
+        throw timeoutError()
       }
       throw new Error(`无法连接${label}（${reasonOf(error)}）`)
     }
     if (!response.ok) {
-      const detail = await errorDetail(response)
+      // 401、402 的说明里带着打码的密钥，不往外传，状态码的说明已经够用
+      const detail =
+        response.status === 401 || response.status === 402 ? '' : await errorDetail(response)
       const suffix = detail === '' ? '' : `：${detail}`
       throw new SearchRequestError(
         `${label}返回 ${response.status}（${statusLabel(response.status)}）${suffix}`,
@@ -176,7 +181,14 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
     }
     try {
       return (await response.json()) as unknown
-    } catch {
+    } catch (error) {
+      // 拿到响应头之后超时或被中止，是在读正文的时候才报出来的
+      if (signal?.aborted) {
+        throw error
+      }
+      if (timeout.aborted) {
+        throw timeoutError()
+      }
       throw new Error(`${label}返回的不是合法 JSON`)
     }
   }

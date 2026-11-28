@@ -79,7 +79,8 @@ const addUsage = (total: Usage, usage: Usage): Usage => ({
   },
 })
 
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
 
 /** 没真正执行工具时补的结果，形状跟工具自己的失败结果一致。 */
 const emptyOutcome = (toolName: string, status: ToolStatus, text: string): ToolOutcome => ({
@@ -115,6 +116,8 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
 
   let usage = emptyUsage()
   let steps = 0
+  /** 模型以 length 结束却带着工具调用之后，下一步不带工具，让它直接给出结论 */
+  let conclude = false
 
   const appendToolResult = (call: ToolCall, outcome: ToolOutcome): void => {
     const result: ToolResultMessage = {
@@ -133,8 +136,8 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
     if (loop.signal.aborted) {
       return { type: 'aborted' }
     }
-    const finalStep = steps >= maxSteps
-    // 最后一步和关着联网时不带工具
+    const finalStep = steps >= maxSteps || conclude
+    // 达到步数上限的最后一步、被输出上限截断后的下一步、关着联网时，都不带工具
     const context: Context = {
       ...(loop.context.systemPrompt === undefined
         ? {}
@@ -171,23 +174,41 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       }
     })
 
+    const limitReached = steps >= maxSteps
     if (finalStep) {
       for (const { call } of calls) {
-        appendToolResult(call, emptyOutcome(call.name, 'error', '达到单轮步数上限，没有执行这个工具。'))
+        appendToolResult(
+          call,
+          emptyOutcome(
+            call.name,
+            'error',
+            limitReached
+              ? '达到单轮步数上限，没有执行这个工具。'
+              : '这一步不带工具，没有执行这个调用。'
+          )
+        )
       }
-      return { type: 'done', stopReason: 'max_steps', replay, usage }
+      return {
+        type: 'done',
+        stopReason: limitReached ? 'max_steps' : doneStopReason(message.stopReason),
+        replay,
+        usage,
+      }
     }
     if (calls.length === 0) {
       return { type: 'done', stopReason: doneStopReason(message.stopReason), replay, usage }
     }
     if (message.stopReason === 'length') {
+      // 参数可能被截断，不执行。给每个调用返回一条错误结果，下一步不带工具，让模型直接给出结论。
       for (const { call } of calls) {
         appendToolResult(
           call,
           emptyOutcome(call.name, 'error', '模型输出达到长度上限，工具参数可能不完整，没有执行。')
         )
       }
-      return { type: 'done', stopReason: 'max_tokens', replay, usage }
+      conclude = true
+      steps += 1
+      continue
     }
 
     for (const { call, contentIndex } of calls) {

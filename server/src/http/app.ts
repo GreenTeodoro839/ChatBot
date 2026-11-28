@@ -211,19 +211,19 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({ type: 'title', title })
           }
         }
-        if (request.tools.web && search === null) {
-          await emit({
-            type: 'error',
-            kind: 'search_unavailable',
-            message: '没有配置联网搜索的密钥',
-          })
-          return
-        }
         if (!model || !provider) {
           await emit({
             type: 'error',
             kind: 'model_not_found',
             message: `模型 ${request.model.provider}/${request.model.id} 不在模型列表里`,
+          })
+          return
+        }
+        if (request.tools.web && search === null) {
+          await emit({
+            type: 'error',
+            kind: 'search_unavailable',
+            message: '没有配置联网搜索的密钥',
           })
           return
         }

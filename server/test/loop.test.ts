@@ -322,14 +322,18 @@ test('未知工具同样不发事件，只给模型一条错误结果', async ()
   }
 })
 
-test('length 结束却带着工具调用：不执行，每个调用一条错误结果', async () => {
+test('length 结束却带着工具调用：不执行，补错误结果后不带工具再调一次', async () => {
   const call = toolCall('web_search', { query: '被截断的' })
   const first = message({
     content: [{ type: 'text', text: '搜' }, call],
     stopReason: 'length',
   })
+  const second = message({ content: [{ type: 'text', text: '直接给结论' }] })
+  const script = scripted([
+    { message: first, events: [...textEvents(0, '搜'), ...toolEvents(1, call)] },
+    { message: second, events: textEvents(0, '直接给结论') },
+  ])
   let searched = 0
-  const script = scripted([{ message: first, events: [...textEvents(0, '搜'), ...toolEvents(1, call)] }])
   const { events, emit } = collect()
   const outcome = await runChatLoop(
     baseOptions({
@@ -348,12 +352,40 @@ test('length 结束却带着工具调用：不执行，每个调用一条错误�
     events.some((event_) => event_.type === 'tool_start'),
     false
   )
-  assert.equal(script.calls(), 1)
+  assert.equal(script.calls(), 2)
+  // 第一次请求带工具，被截断之后的那次不带
+  assert.ok(Array.isArray(script.contexts[0].tools))
+  assert.equal('tools' in script.contexts[1], false)
+  // 错误结果紧跟在被截断的消息后面
+  assert.equal(script.contexts[1].messages.length, 3)
+  assert.equal((script.contexts[1].messages[2] as Record<string, unknown>).isError, true)
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.stopReason, 'end_turn')
+    assert.equal(outcome.replay.length, 3)
+    assert.equal((outcome.replay[1] as Record<string, unknown>).isError, true)
+    assert.match((outcome.replay[1] as { content: { text: string }[] }).content[0].text, /长度上限/)
+  }
+})
+
+test('被截断之后不带工具的那次仍带着工具调用：不执行，报 max_tokens', async () => {
+  const firstCall = toolCall('web_search', { query: 'q' }, 'call-a')
+  const lastCall = toolCall('web_fetch', { url: 'https://example.com/x' }, 'call-b')
+  const first = message({ content: [firstCall], stopReason: 'length' })
+  const last = message({ content: [lastCall], stopReason: 'length' })
+  const script = scripted([
+    { message: first, events: toolEvents(0, firstCall) },
+    { message: last, events: toolEvents(0, lastCall) },
+  ])
+  const outcome = await runChatLoop(baseOptions({ call: script.call }))
+  assert.equal(script.calls(), 2)
   assert.equal(outcome.type, 'done')
   if (outcome.type === 'done') {
     assert.equal(outcome.stopReason, 'max_tokens')
-    assert.equal(outcome.replay.length, 2)
-    assert.equal((outcome.replay[1] as Record<string, unknown>).isError, true)
+    assert.equal(outcome.replay.length, 4)
+    const lastResult = outcome.replay.at(-1) as Record<string, unknown>
+    assert.equal(lastResult.toolCallId, 'call-b')
+    assert.equal(lastResult.isError, true)
   }
 })
 
@@ -387,10 +419,7 @@ test('最后一次不带工具的调用如果仍带工具调用，不执行，�
   ])
   const { events, emit } = collect()
   const outcome = await runChatLoop(baseOptions({ call: script.call, emit, maxSteps: 1 }))
-  assert.equal(
-    events.filter((event_) => event_.type === 'tool_start').length,
-    1
-  )
+  assert.equal(events.filter((event_) => event_.type === 'tool_start').length, 1)
   assert.equal(outcome.type, 'done')
   if (outcome.type === 'done') {
     assert.equal(outcome.stopReason, 'max_steps')

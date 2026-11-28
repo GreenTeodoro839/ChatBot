@@ -25,9 +25,7 @@ const truncateCharacters = (text: string, max: number): string => {
 /** 截断时告诉模型内容没读完。 */
 const truncateCharactersWithMarker = (text: string, max: number): string => {
   const characters = [...text]
-  return characters.length > max
-    ? `${characters.slice(0, max).join('')}（内容已截断）`
-    : text
+  return characters.length > max ? `${characters.slice(0, max).join('')}（内容已截断）` : text
 }
 
 const truncateBytes = (text: string, maxBytes: number): string => {
@@ -45,6 +43,12 @@ const truncateBytes = (text: string, maxBytes: number): string => {
     parts.push(character)
   }
   return `${parts.join('')}\n\n（内容已截断）`
+}
+
+/** 给模型看的日期只留年月日；接口给的是 RFC 3339，时间部分没有用。 */
+const dateOf = (publishedAt: string | null): string => {
+  const match = /^\d{4}-\d{2}-\d{2}/.exec(publishedAt ?? '')
+  return match ? `（${match[0]}）` : ''
 }
 
 const failure = (
@@ -65,15 +69,8 @@ const failure = (
 }
 
 /** 密钥无效或余额不足：收尾当前工具后结束这一轮，不交给模型重试。 */
-const authFailure = (
-  tool: string,
-  error: unknown,
-  ctx: ToolContext
-): ToolOutcome | undefined => {
-  if (
-    error instanceof SearchRequestError &&
-    (error.status === 401 || error.status === 402)
-  ) {
+const authFailure = (tool: string, error: unknown, ctx: ToolContext): ToolOutcome | undefined => {
+  if (error instanceof SearchRequestError && (error.status === 401 || error.status === 402)) {
     const outcome = failure(tool, 'error', error.message, ctx)
     return { ...outcome, fatal: { kind: 'search_unavailable', message: outcome.output } }
   }
@@ -97,7 +94,7 @@ export const webSearchTool: ChatTool = {
     properties: {
       query: {
         type: 'string',
-        description: '搜索关键词，1 到 128 个字符',
+        description: '搜索关键词，1 到 128 个字符，支持 site:、引号等搜索语法',
         minLength: 1,
         maxLength: 128,
       },
@@ -129,7 +126,7 @@ export const webSearchTool: ChatTool = {
             item.summary ?? item.snippet,
             MAX_SUMMARY_CHARS
           )
-          const date = item.publishedAt === null ? '' : `（${item.publishedAt}）`
+          const date = dateOf(item.publishedAt)
           const lines = [`[${number}] ${item.title || item.url}`, `    ${item.url}`]
           if (summary !== '' || date !== '') {
             lines.push(`    ${summary}${date}`)
@@ -154,7 +151,8 @@ export const webSearchTool: ChatTool = {
 
 export const webFetchTool: ChatTool = {
   name: 'web_fetch',
-  description: '读取一个网页的正文，返回 Markdown。需要网页详细内容时使用，网址来自搜索结果或用户提供。',
+  description:
+    '读取一个网页的正文，返回 Markdown。需要网页详细内容时使用，网址来自搜索结果或用户提供。',
   parameters: {
     type: 'object',
     properties: {

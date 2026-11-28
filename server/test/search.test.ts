@@ -26,19 +26,43 @@ before(async () => {
         res.end(json({ nope: true }))
         return
       }
+      if (query === 'badquery') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(
+          json({
+            error: {
+              message: "'query' must be at most 128 characters (request_id: abc-123)",
+              type: 'invalid_request_error',
+            },
+          })
+        )
+        return
+      }
       if (query === 'fail') {
         res.writeHead(401, { 'content-type': 'application/json' })
-        res.end(json({ error: { message: 'invalid key', type: 'auth', code: '401' } }))
+        res.end(
+          json({
+            error: { message: 'Your api key: ****-xyz is invalid', type: 'auth', code: '401' },
+          })
+        )
         return
       }
       if (query === 'quota') {
         res.writeHead(402, { 'content-type': 'application/json' })
-        res.end(json({ error: { message: 'insufficient balance' } }))
+        res.end(json({ error: { message: 'insufficient balance (request_id: q-1)' } }))
         return
       }
       if (query === 'slow') {
         await new Promise((resolve) => setTimeout(resolve, 300))
         res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(json({ results: [] }))
+        return
+      }
+      if (query === 'slowbody') {
+        // 响应头立刻发出去，正文拖到超时之后
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.flushHeaders()
+        await new Promise((resolve) => setTimeout(resolve, 300))
         res.end(json({ results: [] }))
         return
       }
@@ -146,17 +170,29 @@ test('搜索：不传 count 时默认 10，空结果返回空数组', async () =
   assert.deepEqual(request?.body, { query: 'empty', count: 10 })
 })
 
-test('搜索：错误体里的说明会带上，错误对象带状态码', async () => {
+test('搜索：错误体里的说明会带上并去掉 request_id，错误对象带状态码', async () => {
+  await assert.rejects(search.search('badquery'), (error: unknown) => {
+    assert.ok(error instanceof SearchRequestError)
+    assert.equal(error.status, 400)
+    assert.equal(
+      error.message,
+      "搜索服务返回 400（请求不合法）：'query' must be at most 128 characters"
+    )
+    return true
+  })
+})
+
+test('搜索：401、402 的说明里带着打码的密钥，不往外传', async () => {
   await assert.rejects(search.search('fail'), (error: unknown) => {
     assert.ok(error instanceof SearchRequestError)
     assert.equal(error.status, 401)
-    assert.match(error.message, /搜索服务返回 401（密钥无效）：invalid key/)
+    assert.equal(error.message, '搜索服务返回 401（密钥无效）')
     return true
   })
   await assert.rejects(search.search('quota'), (error: unknown) => {
     assert.ok(error instanceof SearchRequestError)
     assert.equal(error.status, 402)
-    assert.match(error.message, /余额不足/)
+    assert.equal(error.message, '搜索服务返回 402（余额不足）')
     return true
   })
 })
@@ -176,6 +212,15 @@ test('搜索：超时抛 SearchTimeoutError', async () => {
     assert.match(error.message, /超时/)
     return true
   })
+})
+
+test('搜索：响应头到了、正文迟迟不来，也算超时', async () => {
+  const short = createDeepSeekSearch({
+    apiKey: 'search-test-key',
+    baseUrl: upstream.url,
+    timeoutMs: 50,
+  })
+  await assert.rejects(short.search('slowbody'), SearchTimeoutError)
 })
 
 test('搜索：网络不通时报出可读的错误', async () => {
