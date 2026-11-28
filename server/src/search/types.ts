@@ -1,4 +1,4 @@
-/** 联网搜索适配器。搜索和读网页都走同一个服务，网页正文已经转成 Markdown。 */
+/** 联网搜索和读网页的适配器。两个能力可以来自不同的后端，组合成 SearchAdapter。 */
 
 export type SearchItem = {
   url: string
@@ -25,10 +25,17 @@ export type SearchOptions = RequestOptions & {
   count?: number
 }
 
-export type SearchAdapter = {
+/** 搜索后端。 */
+export type SearchProvider = {
   search: (query: string, options?: SearchOptions) => Promise<SearchItem[]>
+}
+
+/** 读网页后端，返回的正文已经转成 Markdown 或原样文本。 */
+export type FetchProvider = {
   fetch: (url: string, options?: RequestOptions) => Promise<FetchedPageContent>
 }
+
+export type SearchAdapter = SearchProvider & FetchProvider
 
 /** 超时单独成类，工具据此把 tool_end 的 status 报成 timeout。 */
 export class SearchTimeoutError extends Error {
