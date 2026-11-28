@@ -1,6 +1,6 @@
 # M2 工具循环和联网搜索
 
-目标：模型能调用搜索和读网页两个工具，界面沿用现有的搜索步骤条、来源面板和引用角标；带工具调用的历史能正确回放。
+目标：模型能调用搜索和读网页两个工具，界面沿用现有的搜索步骤条、来源面板和引用角标。带工具调用的历史能正确回放。
 
 ## 后端
 
@@ -10,7 +10,12 @@
   - 读网页是 `POST https://api.deepseek.com/v1/tools/fetch`，请求体 `{ url }`，响应 `{ title, content }`，`content` 是 Markdown。403 表示被安全策略拦截，404 表示取不到正文。
 - `server/src/tools/index.ts`：工具注册。每个工具有 `name`、`description`、JSON Schema 形式的 `parameters`，以及 `execute(call, ctx, onUpdate)`。
 - `server/src/tools/web.ts`：`web_search { query }` 和 `web_fetch { url }`。
-- `server/src/chat/loop.ts`：支持工具调用。模型返回 `toolUse` 后按顺序执行工具，把 `ToolResultMessage` 追加到上下文，再调模型。单轮默认最多 32 步。参数不合法时返回一条 `isError` 的工具结果，让模型自己纠正。
+- `server/src/chat/loop.ts`：支持工具调用，规则如下。
+  - 模型返回 `toolUse` 后，先用 `validateToolCall` 校验参数，再发 `tool_start`，然后按顺序执行工具。
+  - 每个工具结果作为 `ToolResultMessage` 追加到上下文，再调模型。失败、超时、中止的结果 `isError` 为 `true`。
+  - 单轮默认最多 32 步。达到上限时最后再调一次模型，不带工具，让它直接给出结论，`stopReason` 报 `max_steps`。
+  - 模型以 `length` 结束却带着工具调用时，不执行，给每个调用返回一条错误结果。
+  - 发给前端的 `index` 要换算成一轮之内连续的序号。
 - `done` 事件带上 `replay` 和累计的 `usage`。
 
 ### 给模型看的工具结果
@@ -30,7 +35,7 @@
 ## 前端
 
 - `types.ts`：`ReplyBlock` 加 `ToolPart`，`AssistantMessage` 加 `replay`。
-- `reply.ts`：归并 `tool_start`、`tool_update`、`tool_end`；收到 `done` 时保存 `replay`。
+- `reply.ts`：归并 `tool_start`、`tool_update`、`tool_end`。收到 `done` 时保存 `replay`。停止时把还在运行的工具标成已中止。
 - `view.ts`：`web_search` 映射到现有的 `search` 步骤，`web_fetch` 映射到现有的 `open` 步骤。`ReplyArea.tsx` 里渲染这两种步骤的代码不用改。
 - `store.ts`：请求的 `history` 带上每条回答的 `replay`。
 

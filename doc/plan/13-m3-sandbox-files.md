@@ -2,45 +2,54 @@
 
 目标：上传附件后，模型能在对话专属的沙箱里跑命令处理文件。命令和输出在界面里可见，产出的文件可以下载。
 
-本文里的 docker 命令是设计意图，还没有在真实的 Docker 上验证过。M3 实现时逐条验证，再回来把本文定稿。
+本文里的 docker 命令是设计意图，还没有在真实的 Docker 上验证过。M3 实现时逐条验证，再回来把本文定稿。下文的 `<数据目录>` 指 `data/users/<用户id>`。
 
 ## 沙箱镜像
 
 `sandbox/Dockerfile`，镜像名 `chatbot-sandbox:local`，用 `pnpm sandbox:build` 构建。内容：Python 3.13（numpy、pandas、openpyxl、matplotlib、pypdf、python-docx、python-pptx、pillow、requests）、Node 22、curl、wget、git、jq、zip、unzip、poppler-utils、imagemagick、中文字体（`fonts-noto-cjk`）。基础镜像和 pip 源通过构建参数换成镜像站。
+
+镜像里带一个小工具 `sandbox/tools.py`，装在 `/opt/chatbot/tools.py`。它有四个子命令：`cat --path`、`read --path`、`write --path`（内容从 stdin 读）、`list --since <时间>`。路径都在容器里解析。
 
 ## 容器
 
 每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。第一次用到沙箱工具时才启动。
 
 ```
-docker run -d --name chatbot-sb-<会话id> --label chatbot.sandbox=1 --init
-  --cap-drop ALL --cap-add KILL --security-opt no-new-privileges
+docker run -d --init --name chatbot-sb-<会话id>
+  --label chatbot.sandbox=1
+  --cap-drop ALL --security-opt no-new-privileges
   --pids-limit 1024
   --network chatbot-sandbox-net
-  -v <数据目录>/workspaces/<会话id>/files:/home/agent/workspace
-  -v <数据目录>/workspaces/<会话id>/uploads:/home/agent/workspace/uploads:ro
-  -w /home/agent/workspace
-  chatbot-sandbox:local
+  --env HOME=/tmp/home --env LANG=C.UTF-8
+  --env PYTHONUNBUFFERED=1 --env MPLBACKEND=Agg
+  --workdir /home/agent/workspace
+  --mount type=bind,src=<数据目录>/workspaces/<会话id>/files,dst=/home/agent/workspace
+  --mount type=bind,src=<数据目录>/workspaces/<会话id>/uploads,dst=/home/agent/workspace/uploads,readonly
+  --log-driver none
+  chatbot-sandbox:local sleep infinity
 ```
 
-- 主进程以 root 运行 `sleep infinity`。命令以宿主机上运行后端的那个 uid 执行，这样写进工作区的文件归后端的用户所有。`HOME` 指向容器里的 `/tmp/home`。
-- `CAP_KILL` 只用于一件事：超时或用户点停止时，以 root 身份执行 `pkill -KILL -U <uid>`，杀掉沙箱用户的全部进程。一个对话同一时间只跑一条命令，所以这样做不会误伤。
-- 执行命令的写法是 `docker exec --user <uid>:<gid> --workdir /home/agent/workspace -e HOME=/tmp/home -e LANG=C.UTF-8 <容器名> bash -lc <命令>`。命令作为独立的参数传入，宿主机上不过 shell。stdout 和 stderr 分开读，再合并成一路输出。
+- 主进程以 root 运行 `sleep infinity`，但没有任何能力。命令以宿主机上运行后端的那个 uid 执行，写进工作区的文件归后端的用户所有。
+- 执行命令：命令内容经 stdin 传进去，避免超长命令撞上参数长度上限。写法是 `docker exec -i --user <uid>:<gid> --workdir /home/agent/workspace <容器名> /bin/bash --noprofile --norc -s`。Node 里用 `spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] })`，不加 `-t`，stdout 和 stderr 分开读，退出码取 `close` 事件的值。
+- 超时或用户点停止：以沙箱用户的身份在容器里执行 `kill -KILL -- -1`，杀掉这个用户的全部进程。同一个 uid 之间发信号不需要任何能力。PID 1 是 root 的 docker-init，不受影响。
 - 联网：后端启动时建一个 bridge 网络 `chatbot-sandbox-net`，容器直接接在里面。开箱就能上网，也能访问局域网。没有联网开关。
 - 资源上限：内存和 CPU 默认不限，进程数上限 1024。配置里可以给内存和 CPU 设上限。
-- 回收：闲置超过 30 分钟（可配置）的容器停掉并删除，工作区目录保留。后端启动时清掉所有带标签的残留容器。删除会话时删除容器和整个工作区目录。
-- 镜像不存在或 Docker 不可用时，沙箱工具不注册，`/api/models` 里 `sandbox.available` 报 `false`，界面上给出提示。
+- 闲置：超过 30 分钟（可配置）没用的容器执行 `docker stop`，不删除，下次用时 `docker start`。这样沙箱里 `pip install` 装的东西在闲置之后还在。
+- 后端启动时：对所有带标签的容器执行 `docker stop`，清掉上次留下的进程。容器和工作区都保留。
+- 删除会话：先 `docker rm -f`，再删工作区目录。挂载中的目录直接删会删不干净。
+- Docker 不可用或镜像不存在：沙箱工具不注册，`/api/models` 里 `sandbox.available` 报 `false`，界面上提示先执行 `pnpm sandbox:build`。不在运行时自动构建镜像。
 
 ## 宿主机和工作区之间
 
 工作区有两个目录。`uploads/` 由宿主机写入用户上传的文件，在沙箱里只读。`files/` 沙箱可写，模型把产出放在这里。
 
-宿主机不解析 `files/` 里的路径，所有读写都通过容器：
+宿主机不解析 `files/` 里的路径，所有读写都通过容器里的 `tools.py`：
 
-- 读取和下载：`docker exec <容器名> cat <路径>`，路径在容器里解析。容器没在运行时先启动；已经被回收时按同样的参数重建。
-- 列出本轮产出：轮次开始时以 root 执行 `touch /tmp/.turn-start`，结束时执行 `find /home/agent/workspace -type f -newer /tmp/.turn-start`。
-- `write_file`：内容经 stdin 传给容器里的 `cat > <路径>`。
-- 删除工作区目录时用不跟随符号链接的递归删除。
+- 读取和下载：`docker exec <容器名> /opt/chatbot/tools.py cat --path <路径>`，输出直接接到 HTTP 响应上。容器没在运行时先 `docker start`。
+- 下载响应的 `Content-Type` 按扩展名从白名单里取，不看文件内容。响应带 `Content-Security-Policy: sandbox`，这样模型生成的 HTML 或 SVG 在本站的域名下打开时跑不了脚本。图片和 PDF 直接显示，其余作为附件下载。
+- `read_file`、`write_file`、`list_dir` 也走 `tools.py`。
+- 列出本轮产出：轮次开始时记下时间，结束时执行 `tools.py list --since <时间>`。
+- 删除工作区目录用不跟随符号链接的递归删除。
 
 ## 工具
 
@@ -58,20 +67,20 @@ docker run -d --name chatbot-sb-<会话id> --label chatbot.sandbox=1 --init
 
 ## 后端文件
 
-- `sandbox/Dockerfile`、`sandbox/entrypoint.sh`。
-- `server/src/sandbox/docker.ts`（执行 docker 命令）、`server/src/sandbox/manager.ts`（生命周期、联网、回收）。
+- `sandbox/Dockerfile`、`sandbox/tools.py`。
+- `server/src/sandbox/docker.ts`（执行 docker 命令）、`server/src/sandbox/manager.ts`（生命周期、回收）。
 - `server/src/tools/bash.ts`、`server/src/tools/files.ts`。
 - `server/src/storage/files.ts`（附件内容）、`server/src/storage/workspace.ts`。
 
 ## 前端
 
-- 附件改走后端。`attachments.ts` 的上传改为 `PUT /api/files/:id`，`UploadTask` 去掉 `serverId`。`drafts.ts`、`DraftAttachments.tsx`、`MessageFile.tsx` 跟着改。图片在发送时仍然内联给支持图片的模型。
+- 附件改走后端。`attachments.ts` 的上传改为 `PUT /api/files/:id`，`UploadTask` 去掉 `serverId`。`drafts.ts`、`DraftAttachments.tsx`、`MessageFile.tsx` 跟着改。图片在发送时仍然内联给支持图片的模型，长边上限降到 2000。
 - `view.ts` 加 `command` 和 `file` 两种步骤。折叠区的标题加一种「正在运行命令」。
 - `ReplyArea.tsx` 加 `CommandRow` 和 `FileRow`，用现有的 `.tool`、`.toolIcon`、`.toolBody`、`.chip` 类。命令输出默认折叠，点开后用现有的代码块样式（`.md-code-block`）显示。
 - 新增 `WorkspaceFiles.tsx`，放在回答下方显示 `done.files`，样子照现有的 `FileCard`，点击下载。
 
 ## 验证
 
-`pnpm test` 里，沙箱的路径规则和输出截断有单元测试。Docker 可用时跑一遍真实容器的集成测试：启动、执行、超时杀进程、联网可用。
+`pnpm test` 里，沙箱的路径规则和输出截断有单元测试。Docker 可用时跑一遍真实容器的集成测试：启动、执行、超时后 2 秒内杀掉进程、联网可用、闲置后停掉再启动、经 stdin 传超长命令。
 
-浏览器里：上传 CSV，让模型统计并画图保存；命令步骤实时滚动输出；产出文件可下载；点停止后命令进程被杀；沙箱里 `pip install` 和 `curl` 直接可用；闲置容器被回收；删除对话后容器和工作区被清掉。新加的控件和页面原有风格一致。
+浏览器里：上传 CSV，让模型统计并画图保存；命令步骤实时滚动输出；产出文件可下载；点停止后命令进程被杀；沙箱里 `pip install` 和 `curl` 直接可用；闲置容器被停掉，再用时能恢复；删除对话后容器和工作区被清掉。新加的控件和页面原有风格一致。

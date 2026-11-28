@@ -11,6 +11,7 @@
 | [plan/00-background.md](plan/00-background.md) | 背景、目标、已定的决策、明确不做的事 | 第一次接手这个项目 |
 | [plan/01-architecture.md](plan/01-architecture.md) | 整体架构、仓库布局、配置、前端和安全方面的硬性约束 | 第一次接手这个项目 |
 | [plan/02-protocol.md](plan/02-protocol.md) | 前后端协议：聊天请求、流式事件、历史回放、其余接口 | 改动前后端接口时 |
+| [plan/30-pi-ai.md](plan/30-pi-ai.md) | pi-ai 的接口和容易踩的坑：注册供应商、调用、深度思考、出错、回放、图片 | 用到 pi-ai 时，从 M1 起 |
 | [plan/10-m0-skeleton.md](plan/10-m0-skeleton.md) | M0 工程骨架 | 开始写代码之前 |
 | [plan/11-m1-login-chat.md](plan/11-m1-login-chat.md) | M1 登录和多模型对话 | 做 M1 时 |
 | [plan/12-m2-tools-search.md](plan/12-m2-tools-search.md) | M2 工具循环和联网搜索 | 做 M2 时 |
