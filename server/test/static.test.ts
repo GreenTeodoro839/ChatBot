@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { resolveStaticPath } from '../src/static.ts'
+import { resolveStaticPath, staticCacheControl } from '../src/http/static.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-static-'))
 mkdirSync(path.join(root, 'static/js'), { recursive: true })
@@ -38,4 +38,21 @@ test('越出 root 的路径返回 null', () => {
 
 test('编码非法的路径返回 null', () => {
   assert.equal(resolveStaticPath(root, '/%'), null)
+})
+
+test('index.html 不缓存', () => {
+  assert.equal(staticCacheControl('/'), 'no-cache')
+  assert.equal(staticCacheControl('/index.html'), 'no-cache')
+})
+
+test('/static/ 下带哈希的文件长缓存', () => {
+  assert.equal(
+    staticCacheControl('/static/js/app.3f9a1c2b.js'),
+    'public, max-age=31536000, immutable'
+  )
+})
+
+test('其余静态文件不缓存', () => {
+  assert.equal(staticCacheControl('/static/logo.png'), 'no-cache')
+  assert.equal(staticCacheControl('/favicon.ico'), 'no-cache')
 })

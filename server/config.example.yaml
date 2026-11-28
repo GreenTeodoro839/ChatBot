@@ -1,0 +1,58 @@
+# chatbot 后端配置示例。复制成 server/config.local.yaml 后按需修改。
+# 从配置文件所在目录以外的相对路径启动时，下面的相对路径都按本文件所在的目录解析。
+
+# 监听地址，格式是「主机:端口」。只在本机使用时写 127.0.0.1。
+listen: 127.0.0.1:8790
+
+# 运行数据目录（会话、附件、工作区以后会放在这里）。M1 只确保这个目录存在。
+dataDir: ./data
+
+# 前端构建产物目录。目录不存在时后端只提供 /api，前端改走 rspack 的开发服务器。
+staticDir: ../dist
+
+# 登录口令。password、passwordFile、passwordEnv 三选一；都注释掉表示不需要登录。
+# 密钥只从文件或环境变量读，不要把口令写进命令行或日志。
+auth:
+  password: change-me
+  # passwordFile: ./password.txt
+  # passwordEnv: CHATBOT_PASSWORD
+
+# 模型供应商列表。api 用 pi-ai 的协议 id，例如 anthropic-messages、openai-completions。
+providers:
+  - id: deepseek
+    name: DeepSeek
+    api: anthropic-messages
+    baseUrl: https://api.deepseek.com/anthropic
+    # 密钥二选一：读文件或读环境变量。两者都不写表示这个供应商暂时不可用。
+    apiKeyFile: /tmp/api.key
+    # apiKeyEnv: DEEPSEEK_API_KEY
+    # 供应商一级的 compat 是下面每个模型的默认值，模型自己的 compat 会覆盖同名的项。
+    # compat:
+    #   supportsStore: false
+    #   maxTokensField: max_tokens
+    models:
+      # 只写 id 时，name、reasoning、thinkingLevelMap、input、cost、contextWindow、maxTokens
+      # 从 pi-ai 的内置目录里抄，抄不到的用保守默认值。
+      - id: deepseek-flash
+      - id: deepseek-v4-pro
+        # name: DeepSeek V4 Pro
+        # contextWindow: 1000000
+        # maxTokens: 384000
+        # input: [text]
+        # reasoning: true
+        # thinkingLevelMap:
+        #   low: null
+        #   high: high
+        #   max: max
+        # cost:
+        #   input: 1.32
+        #   output: 3.96
+        #   cacheRead: 0.044
+        #   cacheWrite: 0
+        # compat:
+        #   supportsMidConvoSystemMessages: true
+
+# 各类上限。
+limits:
+  # 单次回答的输出上限，不写时用模型自己的 maxTokens。
+  # maxTokens: 8192

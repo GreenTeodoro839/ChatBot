@@ -1,0 +1,383 @@
+import { mkdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { parse } from 'yaml'
+import { isRecord } from './values.ts'
+
+/** 配置文件的读取和校验。配置只描述，不碰 pi-ai。 */
+
+export type ModelCost = {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+export type ModelInput = 'text' | 'image'
+
+export type ThinkingLevelMap = {
+  off?: string | null
+  minimal?: string | null
+  low?: string | null
+  medium?: string | null
+  high?: string | null
+  xhigh?: string | null
+  max?: string | null
+}
+
+export type ModelConfig = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  input?: ModelInput[]
+  cost?: ModelCost
+  reasoning?: boolean
+  thinkingLevelMap?: ThinkingLevelMap
+  compat?: Record<string, unknown>
+}
+
+export type ProviderConfig = {
+  id: string
+  name: string
+  api: string
+  baseUrl: string
+  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；没配时为 undefined */
+  apiKey?: string
+  compat?: Record<string, unknown>
+  models: ModelConfig[]
+}
+
+export type AuthConfig = {
+  password: string
+}
+
+export type Config = {
+  /** 配置文件自身的绝对路径 */
+  path: string
+  listen: { host: string; port: number }
+  dataDir: string
+  /** 前端构建产物目录；没配或不存在时为 null */
+  staticDir: string | null
+  /** null 表示不需要登录 */
+  auth: AuthConfig | null
+  providers: ProviderConfig[]
+  limits: { maxTokens?: number }
+}
+
+export class ConfigError extends Error {
+  override name = 'ConfigError'
+}
+
+/** 配置文件不存在，由调用方打印复制模板的提示。 */
+export class ConfigMissingError extends ConfigError {
+  override name = 'ConfigMissingError'
+}
+
+export const DEFAULT_CONFIG_PATH = path.resolve(import.meta.dirname, '../config.local.yaml')
+
+/** 命令行 `--config <路径>` 优先，其次环境变量 CHATBOT_CONFIG，最后是 server/config.local.yaml。 */
+export const resolveConfigPath = (args: string[], env: NodeJS.ProcessEnv): string => {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (arg === '--config') {
+      const value = args[index + 1]
+      if (!value) {
+        throw new ConfigError('--config 后面要跟配置文件路径')
+      }
+      return path.resolve(value)
+    }
+    if (arg.startsWith('--config=')) {
+      const value = arg.slice('--config='.length)
+      if (!value) {
+        throw new ConfigError('--config 后面要跟配置文件路径')
+      }
+      return path.resolve(value)
+    }
+  }
+  const fromEnv = env.CHATBOT_CONFIG
+  if (fromEnv) {
+    return path.resolve(fromEnv)
+  }
+  return DEFAULT_CONFIG_PATH
+}
+
+const expectRecord = (value: unknown, label: string): Record<string, unknown> => {
+  if (!isRecord(value)) {
+    throw new ConfigError(`配置项 ${label} 必须是对象`)
+  }
+  return value
+}
+
+const expectString = (value: unknown, label: string): string => {
+  if (typeof value !== 'string' || value === '') {
+    throw new ConfigError(`配置项 ${label} 必须是非空字符串`)
+  }
+  return value
+}
+
+const expectPositiveInt = (value: unknown, label: string): number => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new ConfigError(`配置项 ${label} 必须是正整数`)
+  }
+  return value
+}
+
+const expectNumber = (value: unknown, label: string): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new ConfigError(`配置项 ${label} 必须是非负数`)
+  }
+  return value
+}
+
+const resolvePath = (configDir: string, value: unknown, label: string): string =>
+  path.resolve(configDir, expectString(value, label))
+
+const readTextFile = async (file: string, label: string): Promise<string> => {
+  try {
+    return await readFile(file, 'utf8')
+  } catch {
+    throw new ConfigError(`无法读取 ${label} 指向的文件 ${file}`)
+  }
+}
+
+const parseListen = (value: unknown): { host: string; port: number } => {
+  const text = expectString(value, 'listen')
+  const index = text.lastIndexOf(':')
+  if (index <= 0 || index === text.length - 1) {
+    throw new ConfigError('配置项 listen 必须是「主机:端口」形式的字符串，例如 127.0.0.1:8790')
+  }
+  let host = text.slice(0, index)
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1)
+  }
+  const portText = text.slice(index + 1)
+  if (!/^\d+$/.test(portText)) {
+    throw new ConfigError(`配置项 listen 的端口 ${portText} 不是数字`)
+  }
+  const port = Number(portText)
+  if (port < 1 || port > 65535) {
+    throw new ConfigError(`配置项 listen 的端口 ${port} 超出范围`)
+  }
+  return { host, port }
+}
+
+const parseAuth = async (
+  value: unknown,
+  configDir: string,
+  env: NodeJS.ProcessEnv
+): Promise<AuthConfig | null> => {
+  if (value === undefined || value === null) {
+    return null
+  }
+  const auth = expectRecord(value, 'auth')
+  const ways = (['password', 'passwordFile', 'passwordEnv'] as const).filter(
+    (key) => auth[key] !== undefined
+  )
+  if (ways.length === 0) {
+    return null
+  }
+  if (ways.length > 1) {
+    throw new ConfigError('配置项 auth 的 password、passwordFile、passwordEnv 只能写一个')
+  }
+  if (auth.password !== undefined) {
+    return { password: expectString(auth.password, 'auth.password') }
+  }
+  if (auth.passwordFile !== undefined) {
+    const file = resolvePath(configDir, auth.passwordFile, 'auth.passwordFile')
+    const text = (await readTextFile(file, 'auth.passwordFile')).trim()
+    if (!text) {
+      throw new ConfigError(`口令文件 ${file} 是空的`)
+    }
+    return { password: text }
+  }
+  const name = expectString(auth.passwordEnv, 'auth.passwordEnv')
+  const text = env[name]?.trim()
+  if (!text) {
+    throw new ConfigError(`配置项 auth.passwordEnv 指向的环境变量 ${name} 没有设置`)
+  }
+  return { password: text }
+}
+
+const parseCost = (value: unknown, label: string): ModelCost => {
+  const cost = expectRecord(value, label)
+  return {
+    input: expectNumber(cost.input, `${label}.input`),
+    output: expectNumber(cost.output, `${label}.output`),
+    cacheRead: expectNumber(cost.cacheRead, `${label}.cacheRead`),
+    cacheWrite: expectNumber(cost.cacheWrite, `${label}.cacheWrite`),
+  }
+}
+
+const THINKING_LEVEL_KEYS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+const parseThinkingLevelMap = (value: unknown, label: string): ThinkingLevelMap => {
+  const map = expectRecord(value, label)
+  const result: ThinkingLevelMap = {}
+  for (const key of Object.keys(map)) {
+    if (!THINKING_LEVEL_KEYS.includes(key as (typeof THINKING_LEVEL_KEYS)[number])) {
+      throw new ConfigError(`配置项 ${label} 里的档位 ${key} 不认识`)
+    }
+    const entry = map[key]
+    if (entry !== null && typeof entry !== 'string') {
+      throw new ConfigError(`配置项 ${label}.${key} 必须是字符串或 null`)
+    }
+    result[key as keyof ThinkingLevelMap] = entry
+  }
+  return result
+}
+
+const parseModel = (value: unknown, label: string): ModelConfig => {
+  const model = expectRecord(value, label)
+  const result: ModelConfig = { id: expectString(model.id, `${label}.id`) }
+  if (model.name !== undefined) {
+    result.name = expectString(model.name, `${label}.name`)
+  }
+  if (model.contextWindow !== undefined) {
+    result.contextWindow = expectPositiveInt(model.contextWindow, `${label}.contextWindow`)
+  }
+  if (model.maxTokens !== undefined) {
+    result.maxTokens = expectPositiveInt(model.maxTokens, `${label}.maxTokens`)
+  }
+  if (model.input !== undefined) {
+    if (!Array.isArray(model.input) || model.input.length === 0) {
+      throw new ConfigError(`配置项 ${label}.input 必须是非空数组`)
+    }
+    result.input = model.input.map((item, index) => {
+      if (item !== 'text' && item !== 'image') {
+        throw new ConfigError(`配置项 ${label}.input[${index}] 只能是 text 或 image`)
+      }
+      return item
+    })
+  }
+  if (model.cost !== undefined) {
+    result.cost = parseCost(model.cost, `${label}.cost`)
+  }
+  if (model.reasoning !== undefined) {
+    if (typeof model.reasoning !== 'boolean') {
+      throw new ConfigError(`配置项 ${label}.reasoning 必须是布尔值`)
+    }
+    result.reasoning = model.reasoning
+  }
+  if (model.thinkingLevelMap !== undefined) {
+    result.thinkingLevelMap = parseThinkingLevelMap(
+      model.thinkingLevelMap,
+      `${label}.thinkingLevelMap`
+    )
+  }
+  if (model.compat !== undefined) {
+    result.compat = expectRecord(model.compat, `${label}.compat`)
+  }
+  return result
+}
+
+const parseProvider = async (
+  value: unknown,
+  label: string,
+  configDir: string,
+  env: NodeJS.ProcessEnv
+): Promise<ProviderConfig> => {
+  const provider = expectRecord(value, label)
+  const result: ProviderConfig = {
+    id: expectString(provider.id, `${label}.id`),
+    name: provider.name === undefined ? '' : expectString(provider.name, `${label}.name`),
+    api: expectString(provider.api, `${label}.api`),
+    baseUrl: expectString(provider.baseUrl, `${label}.baseUrl`),
+    models: [],
+  }
+  if (!result.name) {
+    result.name = result.id
+  }
+  if (provider.apiKey !== undefined) {
+    throw new ConfigError(`配置项 ${label}.apiKey 不支持直接写密钥，请用 apiKeyFile 或 apiKeyEnv`)
+  }
+  if (provider.apiKeyFile !== undefined && provider.apiKeyEnv !== undefined) {
+    throw new ConfigError(`配置项 ${label} 的 apiKeyFile 和 apiKeyEnv 只能写一个`)
+  }
+  if (provider.apiKeyFile !== undefined) {
+    const file = resolvePath(configDir, provider.apiKeyFile, `${label}.apiKeyFile`)
+    result.apiKey = (await readTextFile(file, `${label}.apiKeyFile`)).trim() || undefined
+  } else if (provider.apiKeyEnv !== undefined) {
+    const name = expectString(provider.apiKeyEnv, `${label}.apiKeyEnv`)
+    result.apiKey = env[name]?.trim() || undefined
+  }
+  if (provider.compat !== undefined) {
+    result.compat = expectRecord(provider.compat, `${label}.compat`)
+  }
+  if (!Array.isArray(provider.models)) {
+    throw new ConfigError(`配置项 ${label}.models 必须是数组`)
+  }
+  const seen = new Set<string>()
+  result.models = provider.models.map((item, index) => {
+    const model = parseModel(item, `${label}.models[${index}]`)
+    if (seen.has(model.id)) {
+      throw new ConfigError(`配置项 ${label}.models 里模型 ${model.id} 重复`)
+    }
+    seen.add(model.id)
+    return model
+  })
+  return result
+}
+
+/** 读取并校验配置文件，顺带建好 dataDir。 */
+export const loadConfig = async (
+  filePath: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Config> => {
+  let text: string
+  try {
+    text = await readFile(filePath, 'utf8')
+  } catch {
+    throw new ConfigMissingError(`找不到配置文件 ${filePath}`)
+  }
+
+  let raw: unknown
+  try {
+    raw = parse(text)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new ConfigError(`配置文件 ${filePath} 不是合法的 YAML：${reason}`)
+  }
+  const root = expectRecord(raw, '根')
+  const configDir = path.dirname(filePath)
+
+  const listen = parseListen(root.listen)
+  const dataDir = resolvePath(configDir, root.dataDir, 'dataDir')
+  const staticDir =
+    root.staticDir === undefined ? null : resolvePath(configDir, root.staticDir, 'staticDir')
+  const auth = await parseAuth(root.auth, configDir, env)
+
+  if (!Array.isArray(root.providers)) {
+    throw new ConfigError('配置项 providers 必须是数组')
+  }
+  const providerIds = new Set<string>()
+  const providers: ProviderConfig[] = []
+  for (let index = 0; index < root.providers.length; index += 1) {
+    const provider = await parseProvider(
+      root.providers[index],
+      `providers[${index}]`,
+      configDir,
+      env
+    )
+    if (providerIds.has(provider.id)) {
+      throw new ConfigError(`供应商 id ${provider.id} 重复`)
+    }
+    providerIds.add(provider.id)
+    providers.push(provider)
+  }
+
+  const limits: Config['limits'] = {}
+  if (root.limits !== undefined) {
+    const value = expectRecord(root.limits, 'limits')
+    if (value.maxTokens !== undefined) {
+      limits.maxTokens = expectPositiveInt(value.maxTokens, 'limits.maxTokens')
+    }
+  }
+
+  try {
+    await mkdir(dataDir, { recursive: true })
+  } catch {
+    throw new ConfigError(`无法创建 dataDir ${dataDir}`)
+  }
+
+  return { path: filePath, listen, dataDir, staticDir, auth, providers, limits }
+}

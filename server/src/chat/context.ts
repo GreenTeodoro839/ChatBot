@@ -1,0 +1,63 @@
+import type { Api, AssistantMessage, Context, Message, Model, Usage } from '@earendil-works/pi-ai'
+import type { ChatQuestion, ChatTurn } from '../../../shared/protocol.ts'
+
+/** 把前端的 history 和本次提问转换成 pi-ai 的 Context。 */
+
+const emptyUsage = (): Usage => ({
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+})
+
+/** 从简：一句身份，加上前端算好的 reminder。 */
+export const buildSystemPrompt = (reminder: string): string => {
+  const identity = '你是一个乐于助人的 AI 助手。'
+  const extra = reminder.trim()
+  return extra ? `${identity}\n${extra}` : identity
+}
+
+export type ContextInput = {
+  history: ChatTurn[]
+  question: ChatQuestion
+  model: Model<Api>
+  reminder: string
+  now?: () => number
+}
+
+export const buildContext = (input: ContextInput): Context => {
+  const now = input.now ?? Date.now
+  const messages: Message[] = []
+  for (const turn of input.history) {
+    const assistant = turn.assistant
+    const text = turn.user.text
+    if (assistant === null && text.trim() === '') {
+      continue
+    }
+    messages.push({ role: 'user', content: text, timestamp: now() })
+    if (assistant === null) {
+      continue
+    }
+    if (assistant.replay !== null) {
+      for (const item of assistant.replay) {
+        messages.push(item as unknown as Message)
+      }
+    } else if (assistant.text !== '') {
+      const rebuilt: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: assistant.text }],
+        api: input.model.api,
+        provider: input.model.provider,
+        model: input.model.id,
+        usage: emptyUsage(),
+        stopReason: 'stop',
+        timestamp: now(),
+      }
+      messages.push(rebuilt)
+    }
+  }
+  messages.push({ role: 'user', content: input.question.text, timestamp: now() })
+  return { systemPrompt: buildSystemPrompt(input.reminder), messages }
+}

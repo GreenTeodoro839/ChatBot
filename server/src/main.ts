@@ -1,61 +1,89 @@
-import { readFile } from 'node:fs/promises'
-import { createServer, type ServerResponse } from 'node:http'
+import { statSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import type { ApiErrorBody } from '../../shared/protocol.ts'
-import { resolveStaticPath } from './static.ts'
+import { serve } from '@hono/node-server'
+import { createTurnRegistry } from './chat/turns.ts'
+import {
+  ConfigError,
+  ConfigMissingError,
+  loadConfig,
+  resolveConfigPath,
+  type Config,
+} from './config.ts'
+import { createApp } from './http/app.ts'
+import { createLogger } from './log.ts'
+import { createModelRegistry } from './providers/registry.ts'
 
-/** 临时占位服务，M1 会整体替换为 Hono 应用。 */
+/** 读配置、注册模型、启动 HTTP 服务。 */
 
-const host = '127.0.0.1'
-const port = Number(process.env.PORT ?? 8790)
-const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist')
+const logger = createLogger()
 
-/** 静态文件常见的 Content-Type，未列出的按二进制发送 */
-const contentTypes: Record<string, string> = {
-  '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.ttf': 'font/ttf',
-  '.txt': 'text/plain; charset=utf-8',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-}
+const exampleConfigPath = path.resolve(import.meta.dirname, '../config.example.yaml')
 
-const send = (res: ServerResponse, status: number, body: string | Buffer, type: string) => {
-  res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(body) })
-  res.end(body)
-}
-
-const server = createServer(async (req, res) => {
-  const pathname = new URL(req.url ?? '/', `http://${host}:${port}`).pathname
-
-  // 接口还没实现，统一按协议里的错误形状返回 404
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
-    const body: ApiErrorBody = { error: { message: 'Not Found' } }
-    send(res, 404, JSON.stringify(body), 'application/json; charset=utf-8')
-    return
-  }
-
-  const file = resolveStaticPath(distDir, pathname)
-  if (file === null) {
-    send(res, 404, 'Not Found', 'text/plain; charset=utf-8')
-    return
-  }
+const isDirectory = (dir: string): boolean => {
   try {
-    const body = await readFile(file)
-    const type = contentTypes[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
-    send(res, 200, body, type)
+    return statSync(dir).isDirectory()
   } catch {
-    send(res, 404, 'Not Found', 'text/plain; charset=utf-8')
+    return false
   }
-})
+}
 
-server.listen(port, host, () => {
-  process.stdout.write(`chatbot server listening on http://${host}:${port}\n`)
+const describe = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+const start = async (): Promise<void> => {
+  let config: Config
+  try {
+    const configPath = resolveConfigPath(process.argv.slice(2), process.env)
+    config = await loadConfig(configPath)
+  } catch (error) {
+    if (error instanceof ConfigMissingError) {
+      logger.info(error.message)
+      logger.info(`请照着 ${exampleConfigPath} 复制一份，例如：cp ${exampleConfigPath} <目标路径>`)
+    } else if (error instanceof ConfigError) {
+      logger.error(error.message)
+    } else {
+      throw error
+    }
+    process.exitCode = 1
+    return
+  }
+
+  if (!config.auth) {
+    logger.info('没有配置登录口令，所有接口直接可用')
+  }
+  const staticDir = config.staticDir && isDirectory(config.staticDir) ? config.staticDir : null
+  if (config.staticDir && !staticDir) {
+    logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
+  }
+
+  const registry = await createModelRegistry(config)
+  const turns = createTurnRegistry()
+  const app = createApp({ config, registry, turns, logger, staticRoot: staticDir })
+
+  const server = serve(
+    { fetch: app.fetch, hostname: config.listen.host, port: config.listen.port },
+    (info) => {
+      logger.info(`chatbot server listening on http://${info.address}:${info.port}`)
+    }
+  )
+
+  let stopping = false
+  const shutdown = (signal: string): void => {
+    if (stopping) {
+      return
+    }
+    stopping = true
+    logger.info(`收到 ${signal}，中止进行中的轮次并退出`)
+    turns.abortAll()
+    server.close(() => process.exit(0))
+    const timer = setTimeout(() => process.exit(0), 2000)
+    timer.unref()
+  }
+  process.once('SIGINT', () => shutdown('SIGINT'))
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
+}
+
+start().catch((error: unknown) => {
+  logger.error(describe(error))
+  process.exitCode = 1
 })

@@ -1,0 +1,238 @@
+import { strict as assert } from 'node:assert'
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import {
+  ConfigError,
+  ConfigMissingError,
+  DEFAULT_CONFIG_PATH,
+  loadConfig,
+  resolveConfigPath,
+} from '../src/config.ts'
+
+const dir = mkdtempSync(path.join(tmpdir(), 'chatbot-config-'))
+
+after(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const writeConfig = (text: string): string => {
+  const file = path.join(dir, 'config.yaml')
+  writeFileSync(file, text)
+  return file
+}
+
+const baseConfig = `
+listen: 127.0.0.1:8790
+dataDir: ./data
+staticDir: ../dist
+auth:
+  password: secret
+providers:
+  - id: deepseek
+    name: DeepSeek
+    api: anthropic-messages
+    baseUrl: https://api.deepseek.com/anthropic
+    apiKeyFile: ./api.key
+    models:
+      - id: deepseek-flash
+`
+
+test('读取配置并把相对路径解析到配置文件所在目录', async () => {
+  writeFileSync(path.join(dir, 'api.key'), 'file-key\n')
+  const config = await loadConfig(writeConfig(baseConfig))
+  assert.deepEqual(config.listen, { host: '127.0.0.1', port: 8790 })
+  assert.equal(config.dataDir, path.join(dir, 'data'))
+  assert.equal(config.staticDir, path.join(dir, '../dist'))
+  assert.equal(config.auth?.password, 'secret')
+  assert.equal(config.providers.length, 1)
+  assert.equal(config.providers[0].id, 'deepseek')
+  assert.equal(config.providers[0].name, 'DeepSeek')
+  assert.equal(config.providers[0].api, 'anthropic-messages')
+  assert.equal(config.providers[0].apiKey, 'file-key')
+  assert.deepEqual(config.providers[0].models, [{ id: 'deepseek-flash' }])
+  assert.equal(statSync(config.dataDir).isDirectory(), true)
+})
+
+test('没有 auth、staticDir、limits 时给出默认值', async () => {
+  const file = writeConfig(`
+listen: 0.0.0.0:1234
+dataDir: ./data2
+providers: []
+`)
+  const config = await loadConfig(file)
+  assert.equal(config.auth, null)
+  assert.equal(config.staticDir, null)
+  assert.deepEqual(config.limits, {})
+  assert.deepEqual(config.listen, { host: '0.0.0.0', port: 1234 })
+})
+
+test('口令和供应商密钥可以从环境变量读取', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+auth:
+  passwordEnv: CHATBOT_PASSWORD
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    apiKeyEnv: DEEPSEEK_API_KEY
+    models: []
+`)
+  const config = await loadConfig(file, {
+    CHATBOT_PASSWORD: 'env-secret',
+    DEEPSEEK_API_KEY: 'env-key',
+  })
+  assert.equal(config.auth?.password, 'env-secret')
+  assert.equal(config.providers[0].apiKey, 'env-key')
+})
+
+test('口令可以从文件读取，末尾换行会去掉', async () => {
+  writeFileSync(path.join(dir, 'password.txt'), 'file-secret\n')
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+auth:
+  passwordFile: ./password.txt
+providers: []
+`)
+  const config = await loadConfig(file)
+  assert.equal(config.auth?.password, 'file-secret')
+})
+
+test('环境变量没有设置时供应商算作未配置', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    apiKeyEnv: MISSING_KEY
+    models: []
+`)
+  const config = await loadConfig(file, {})
+  assert.equal(config.providers[0].apiKey, undefined)
+})
+
+test('配置文件不存在时抛 ConfigMissingError', async () => {
+  await assert.rejects(
+    loadConfig(path.join(dir, 'missing.yaml')),
+    (error: unknown) => error instanceof ConfigMissingError
+  )
+})
+
+test('listen 格式不对时报错', async () => {
+  const file = writeConfig(`
+listen: 8790
+dataDir: ./data
+providers: []
+`)
+  await assert.rejects(loadConfig(file), (error: unknown) => {
+    assert.ok(error instanceof ConfigError)
+    assert.match(error.message, /listen/)
+    return true
+  })
+})
+
+test('maxTokens 类型不对时报出具体项', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    models:
+      - id: deepseek-flash
+        maxTokens: abc
+`)
+  await assert.rejects(loadConfig(file), (error: unknown) => {
+    assert.ok(error instanceof ConfigError)
+    assert.match(error.message, /providers\[0\]\.models\[0\]\.maxTokens/)
+    return true
+  })
+})
+
+test('auth 同时写多个来源时报错', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+auth:
+  password: a
+  passwordEnv: B
+providers: []
+`)
+  await assert.rejects(loadConfig(file), /只能写一个/)
+})
+
+test('直接写 apiKey 会被拒绝', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    apiKey: secret
+    models: []
+`)
+  await assert.rejects(loadConfig(file), /apiKeyFile 或 apiKeyEnv/)
+})
+
+test('密钥文件读不到时报错', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    apiKeyFile: ./missing.key
+    models: []
+`)
+  await assert.rejects(loadConfig(file), /missing\.key/)
+})
+
+test('供应商和模型 id 不允许重复', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    models:
+      - id: same
+      - id: same
+`)
+  await assert.rejects(loadConfig(file), /重复/)
+})
+
+test('推理档位的键和值都要校验', async () => {
+  const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+    models:
+      - id: deepseek-flash
+        thinkingLevelMap:
+          ultra: high
+`)
+  await assert.rejects(loadConfig(file), /档位 ultra 不认识/)
+})
+
+test('配置路径：命令行优先于环境变量，环境变量优先于默认值', () => {
+  assert.equal(
+    resolveConfigPath(['--config', './a.yaml'], { CHATBOT_CONFIG: './b.yaml' }),
+    path.resolve('./a.yaml')
+  )
+  assert.equal(resolveConfigPath(['--config=./c.yaml'], {}), path.resolve('./c.yaml'))
+  assert.equal(resolveConfigPath([], { CHATBOT_CONFIG: './b.yaml' }), path.resolve('./b.yaml'))
+  assert.equal(resolveConfigPath([], {}), DEFAULT_CONFIG_PATH)
+})
