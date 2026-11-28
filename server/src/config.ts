@@ -155,7 +155,8 @@ const parseListen = (value: unknown): { host: string; port: number } => {
     throw new ConfigError(`配置项 listen 的端口 ${portText} 不是数字`)
   }
   const port = Number(portText)
-  if (port < 1 || port > 65535) {
+  // 0 表示由系统分配端口，测试里会用到
+  if (port < 0 || port > 65535) {
     throw new ConfigError(`配置项 listen 的端口 ${port} 超出范围`)
   }
   return { host, port }
