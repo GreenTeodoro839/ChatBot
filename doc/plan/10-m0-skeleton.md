@@ -4,7 +4,7 @@
 
 ## 任务
 
-- 分支 `chatbot` 和 `.gitignore`（`data/`、`server/config.local.yaml`）已经在准备仓库时完成。
+- 开发分支（最初叫 `chatbot`，2026-11-28 改名为 `main`）和 `.gitignore`（`data/`、`server/config.local.yaml`）已经在准备仓库时完成。
 - 根目录加 `pnpm-workspace.yaml`：根包是前端，`server` 是另一个工作区包。
 - 根 `package.json` 加脚本：`dev`（前端开发服务器 8090 加后端 8790）、`build`、`start`（后端同时提供 `dist/` 和 `/api`）、`type`、`lint`、`format`、`test`、`sandbox:build`。
 - 新建 `server/package.json`、`server/tsconfig.json`。后端的导入写 `.ts` 后缀，由 Node 原生执行，所以 tsconfig 要开 `allowImportingTsExtensions`、`verbatimModuleSyntax`、`erasableSyntaxOnly`、`noEmit`。代码里不用枚举、命名空间、参数属性这些不能被擦除的语法，类型一律用 `import type`。

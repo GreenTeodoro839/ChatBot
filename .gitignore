@@ -13,3 +13,4 @@ tmp/
 # chatbot: runtime data and local secrets
 data/
 server/config.local.yaml
+.playwright-mcp/
