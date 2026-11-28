@@ -13,6 +13,7 @@
   ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答
   ├ 工具     web_search / web_fetch（DeepSeek 接口）
   │          bash / list_dir / read_file / write_file（沙箱）
+  │          remember（用户记忆）
   ├ 沙箱     每个对话一个容器，工作区在 data/users/<用户id>/workspaces/<会话id>/
   ├ 记忆     data/users/<用户id>/memory/memory.json，每轮请求时注入系统提示词
   └ 存储     data/users/<用户id>/{sessions,files,workspaces}
@@ -29,7 +30,7 @@
 | `server/src/auth.ts` | 口令登录 |
 | `server/src/providers/` | 把配置里的供应商注册进 pi-ai |
 | `server/src/chat/` | 系统提示词、上下文构造、流式循环 |
-| `server/src/tools/` | 六个工具 |
+| `server/src/tools/` | 七个工具 |
 | `server/src/search/` | 搜索和读网页的适配器 |
 | `server/src/sandbox/` | Docker 容器管理 |
 | `server/src/storage/` | 会话、附件、导入、工作区 |
