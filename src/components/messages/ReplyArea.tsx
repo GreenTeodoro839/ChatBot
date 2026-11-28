@@ -14,6 +14,7 @@ import {
   IconSearchWarningOutline16,
   IconThinkOutline16,
 } from '../base/icons.js'
+import { stripCitationMentions, stripPartialCitation } from '../../services/chat/citations.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import {
   getAreaTitle,
@@ -130,7 +131,9 @@ const StepItem = ({
       return (
         <ContentItem isLast={isLast} active={thinking}>
           <Markdown
-            content={step.blocks.map((block) => block.thinking).join('')}
+            content={stripPartialCitation(
+              stripCitationMentions(step.blocks.map((block) => block.thinking).join(''))
+            )}
             loading={thinking}
             cacheKey={`${message.id}-${step.key}`}
             disableLink
