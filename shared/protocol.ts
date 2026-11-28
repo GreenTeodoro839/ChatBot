@@ -3,7 +3,13 @@
  * 前端导入写 `.js` 后缀（rspack 解析到 `.ts`），后端写 `.ts` 后缀。字段说明见 doc/plan/02-protocol.md。
  */
 
-export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue }
 
 /** 深度思考的档位。`off` 表示请求里不带推理档位。 */
 export type ReasoningLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -158,7 +164,14 @@ export type ChatEvent =
       pages: FetchedPage[] | null
     }
   /** 本轮累计用量 */
-  | { type: 'usage'; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
+  | {
+      type: 'usage'
+      input: number
+      output: number
+      cacheRead: number
+      cacheWrite: number
+      cost: number
+    }
   /** 会话标题，首轮出现 */
   | { type: 'title'; title: string }
   | {
