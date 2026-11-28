@@ -1,7 +1,17 @@
+import type { JsonValue } from '../../../../shared/protocol.js'
+import { isWebUrl } from '../../../utils/url.js'
 import type { ServerToolUseBlock } from '../../api/types.js'
 import { getVisibleMessages, normalizeSession } from '../branches.js'
+import { stripCitations } from '../citations.js'
 import { describeReply } from '../describe.js'
-import type { AssistantMessage, Message, ReplyBlock, Session, UserMessage } from '../types.js'
+import type {
+  AssistantMessage,
+  Message,
+  ReplyBlock,
+  Session,
+  ToolPart,
+  UserMessage,
+} from '../types.js'
 import { fail } from './errors.js'
 import type {
   ChatMessage,
@@ -116,6 +126,58 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
   ]
 }
 
+/** 新工具块的结束状态映射到归档里的搜索、打开状态。 */
+const toolPartStatus = (tool: ToolPart): 'WIP' | 'FINISHED' | 'FAILED' =>
+  tool.status === 'running' ? 'WIP' : tool.status === 'done' ? 'FINISHED' : 'FAILED'
+
+const inputText = (input: JsonValue, key: string): string | null => {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return null
+  }
+  const value = input[key]
+  return typeof value === 'string' ? value : null
+}
+
+/** 新工具块按归档格式的搜索、打开片段写出，导入后仍能看到步骤和来源。 */
+const toolPartFragments = (tool: ToolPart): Fragment[] => {
+  const status = toolPartStatus(tool)
+  if (tool.tool === 'web_search') {
+    const query = inputText(tool.input, 'query') ?? ''
+    return [
+      {
+        type: 'TOOL_SEARCH',
+        queries: query ? [query] : [],
+        status,
+        results: (tool.status === 'done' ? (tool.sources ?? []) : [])
+          .filter((source) => isWebUrl(source.url))
+          .map((source) => ({
+            url: source.url,
+            title: source.title,
+            snippet: source.snippet,
+            published_at: isoOrNull(source.publishedAt),
+            site_name: source.siteName,
+            site_icon: source.siteIcon && isWebUrl(source.siteIcon) ? source.siteIcon : null,
+          })),
+      },
+    ]
+  }
+  if (tool.tool !== 'web_fetch') {
+    return []
+  }
+  const url = inputText(tool.input, 'url')
+  return [
+    {
+      type: 'TOOL_OPEN',
+      status,
+      url: url && isWebUrl(url) ? url : null,
+      title: tool.status === 'done' ? (tool.pages?.[0]?.title ?? null) : null,
+      snippet: '',
+      site_name: null,
+      published_at: null,
+    },
+  ]
+}
+
 /**
  * 内容块按顺序转换为片段：相邻同类正文合并，服务端模板保留 TEMPLATE_RESPONSE；
  * 引用改由正文外的来源表示，不写入标记；
@@ -129,7 +191,11 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
       results.set(block.tool_use_id, block)
     }
   }
-  const usedWeb = blocks.some((block) => block.type === 'server_tool_use')
+  const usedWeb = blocks.some(
+    (block) =>
+      block.type === 'server_tool_use' ||
+      (block.type === 'tool' && (block.tool === 'web_search' || block.tool === 'web_fetch'))
+  )
   const fragments: Fragment[] = []
   let response: { type: 'RESPONSE' | 'TEMPLATE_RESPONSE'; content: string } | undefined
   for (const block of blocks) {
@@ -139,7 +205,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
         response = { type, content: '' }
         fragments.push(response)
       }
-      response.content += usedWeb ? block.text.replace(/\[citation:\d+\]/g, '') : block.text
+      response.content += usedWeb ? stripCitations(block.text) : block.text
       continue
     }
     const converted: Fragment[] =
@@ -159,7 +225,9 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
           : []
         : block.type === 'server_tool_use'
           ? toolFragment(block, results.get(block.id))
-          : []
+          : block.type === 'tool'
+            ? toolPartFragments(block)
+            : []
     if (converted.length > 0) {
       fragments.push(...converted)
       response = undefined

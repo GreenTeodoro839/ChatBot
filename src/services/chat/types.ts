@@ -1,4 +1,12 @@
-import type { ChatErrorKind, ModelRef, ReplayItem } from '../../../shared/protocol.js'
+import type {
+  ChatErrorKind,
+  FetchedPage,
+  JsonValue,
+  ModelRef,
+  ReplayItem,
+  SearchSource,
+  ToolStatus,
+} from '../../../shared/protocol.js'
 import type { TranslationMessage } from '../../i18n/index.js'
 import type { ServerToolBlock, TextCitation } from '../api/types.js'
 
@@ -57,8 +65,32 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
+/** 工具块的进行状态；running 表示工具还在执行，其余为 tool_end 给出的结束状态 */
+export type ToolPartStatus = 'running' | ToolStatus
+
+/**
+ * 工具调用块：tool_start 新建，tool_update 追加 output，tool_end 补上结果。
+ * tool 目前是 web_search、web_fetch，M3 起还会有别的工具；
+ * sources、pages 原样保存 tool_end 给出的元数据，界面在 view.ts 里再整理。
+ */
+export type ToolPart = {
+  type: 'tool'
+  toolCallId: string
+  tool: string
+  input: JsonValue
+  status: ToolPartStatus
+  /** 流式输出，tool_update 逐段追加；结束时为 tool_end 给出的完整（已截断）输出 */
+  output: string
+  exitCode: number | null
+  durationMs: number | null
+  /** 只有 web_search 带 */
+  sources: SearchSource[] | null
+  /** 只有 web_fetch 带 */
+  pages: FetchedPage[] | null
+}
+
 /** 旧版本保存的服务端工具块；M1 不再产生，但旧会话仍要照常展示 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+export type ReplyBlock = ThinkingPart | TextPart | ToolPart | ServerToolBlock
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；

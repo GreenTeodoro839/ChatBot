@@ -1,4 +1,5 @@
 import type { ChatEvent, ChatQuestion, ChatRequest, ChatTurn } from '../../../shared/protocol.js'
+import { stripCitations, stripPartialCitation } from './citations.js'
 import type { AssistantMessage, Message, ReplyBlock, ReplyStatus, UserMessage } from './types.js'
 
 const updateBlock = (
@@ -18,7 +19,8 @@ const updateBlock = (
 /**
  * 把一条流式事件合并进回复。index 是块在一轮里的序号，用 blockIndexes 映射到 blocks 的位置；
  * 思考块的用时由 thinking_start / thinking_end 的时间算出来。
- * 未知事件和 M1 不会出现的工具事件直接跳过。
+ * tool_start 新建工具块，tool_update 只追加输出，tool_end 补上结束状态和结果；
+ * index 对不上的工具事件跳过。未知事件和 memory 也跳过。
  */
 export const applyEvent = (
   reply: AssistantMessage,
@@ -76,6 +78,58 @@ export const applyEvent = (
       blockIndexes.delete(event.index)
       return next
     }
+    case 'tool_start': {
+      blockIndexes.set(event.index, next.blocks.length)
+      return {
+        ...next,
+        blocks: [
+          ...next.blocks,
+          {
+            type: 'tool',
+            toolCallId: event.toolCallId,
+            tool: event.tool,
+            input: event.input,
+            status: 'running',
+            output: '',
+            exitCode: null,
+            durationMs: null,
+            sources: null,
+            pages: null,
+          },
+        ],
+      }
+    }
+    case 'tool_update': {
+      const index = blockIndexes.get(event.index)
+      if (index === undefined) {
+        return next
+      }
+      return updateBlock(next, index, (block) =>
+        block.type === 'tool' && block.status === 'running'
+          ? { ...block, output: block.output + event.output }
+          : block
+      )
+    }
+    case 'tool_end': {
+      const index = blockIndexes.get(event.index)
+      if (index === undefined) {
+        return next
+      }
+      blockIndexes.delete(event.index)
+      return updateBlock(next, index, (block) =>
+        block.type === 'tool'
+          ? {
+              ...block,
+              status: event.status,
+              output: event.output,
+              exitCode: event.exitCode,
+              durationMs: event.durationMs,
+              sources: event.sources,
+              pages: event.pages,
+            }
+          : block
+      )
+    }
     case 'usage':
       return {
         ...next,
@@ -94,13 +148,14 @@ export const applyEvent = (
         replay: event.replay,
       }
     default:
-      // tool_* 和 memory 留给后续里程碑处理；M1 后端不会发送工具块。
+      // memory 留给 M5 处理。
       return next
   }
 }
 
 /**
  * 回复结束：未结束的思考块以当前时间收尾。
+ * 停止或出错时还在运行的工具块标成失败，刷新页面后不会再显示成进行中。
  * 旧版本保存的拒绝回复（stop_reason: refusal）仍按原规则丢弃思考与正文。
  */
 export const settleReply = (
@@ -116,9 +171,13 @@ export const settleReply = (
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []
     }
-    return block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
-      ? [{ ...block, endedAt: now }]
-      : [block]
+    if (block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined) {
+      return [{ ...block, endedAt: now }]
+    }
+    if (status !== 'done' && block.type === 'tool' && block.status === 'running') {
+      return [{ ...block, status: 'error' }]
+    }
+    return [block]
   }),
 })
 
@@ -139,7 +198,7 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
 
 /**
  * 历史回答的正文按现在的规则拼接：相邻文本直接相连，被思考或工具隔开的文本用空行连接。
- * 引用标记不进入请求。
+ * 模型写在正文里的 [citation:N] 和停止时留下的半截标记不进入请求。
  */
 const getRequestText = (reply: AssistantMessage) => {
   const parts: string[] = []
@@ -147,11 +206,12 @@ const getRequestText = (reply: AssistantMessage) => {
   let current: number | null = null
   for (const block of reply.blocks) {
     if (block.type === 'text') {
+      const text = stripPartialCitation(stripCitations(block.text))
       if (current === null) {
-        parts.push((parts.length > 0 ? '\n\n' : '') + block.text)
+        parts.push((parts.length > 0 ? '\n\n' : '') + text)
         current = parts.length - 1
       } else {
-        parts[current] += block.text
+        parts[current] += text
       }
       continue
     }

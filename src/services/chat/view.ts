@@ -1,5 +1,6 @@
 import { translate } from '../../i18n/index.js'
 import { isWebUrl } from '../../utils/url.js'
+import type { JsonValue, SearchSource } from '../../../shared/protocol.js'
 import type {
   ServerToolKind,
   TextCitation,
@@ -7,7 +8,8 @@ import type {
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../api/types.js'
-import type { AssistantMessage, ThinkingPart } from './types.js'
+import { stripCitations, stripPartialCitation } from './citations.js'
+import type { AssistantMessage, ThinkingPart, ToolPart } from './types.js'
 
 /**
  * 由回复的内容块推导界面需要的结构：思考与工具步骤的时间线、带引用角标的正文、可引用的来源列表。
@@ -105,6 +107,31 @@ const getStatus = (
 const mergeStatus = (statuses: ToolStatus[]): ToolStatus =>
   statuses.includes('wip') ? 'wip' : statuses.every((s) => s === 'failed') ? 'failed' : 'done'
 
+/** 新的工具块只有进行中、成功和失败三种展示状态；出错和超时都按失败展示。 */
+const getToolStatus = (tool: ToolPart): ToolStatus =>
+  tool.status === 'running' ? 'wip' : tool.status === 'done' ? 'done' : 'failed'
+
+/** 工具调用参数的字段，不是字符串时按没有处理。 */
+const getInputText = (input: JsonValue, key: string): string | null => {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return null
+  }
+  const value = input[key]
+  return typeof value === 'string' ? value : null
+}
+
+/** 搜索结果与旧的服务端搜索结果共用同一套编号：同一 URL 只编号一次。 */
+const addSearchSource = (registry: SourceRegistry, source: SearchSource) =>
+  registry.add(source.url, source.title, source.publishedAt, {
+    snippet: source.snippet,
+    site_icon: source.siteIcon,
+    site_name: source.siteName,
+  })
+
+/** 读取网页的来源标题；没有页面标题时先用网址。 */
+const getFetchedTitle = (tool: ToolPart, url: string) =>
+  tool.pages?.find((page) => page.url === url)?.title || url
+
 /** 来源登记：同一 URL 只编号一次，编号按首次出现的顺序 */
 class SourceRegistry {
   readonly list: Source[] = []
@@ -154,10 +181,13 @@ class SourceRegistry {
 /**
  * 文本块拼成一份 markdown：服务端在挂过引用的块之后另起新块，引用位置即块尾。
  * 引用之后的空白（含换行）仍留在被引用的块里，所以 [citation:N] 插在块尾空白之前。
+ * 模型自己写在正文里的引用标记保留在 markdown 里交给渲染器换成角标；
+ * 复制的纯文本去掉标记，流式时末尾的半截标记也不会闪成正文。
  */
 const joinTextBlocks = (
   blocks: { text: string; citations?: TextCitation[] }[],
-  registry: SourceRegistry
+  registry: SourceRegistry,
+  streaming: boolean
 ) => {
   let markdown = ''
   let text = ''
@@ -177,7 +207,11 @@ const joinTextBlocks = (
     }
     markdown += block.text.slice(body.length)
   }
-  return { markdown, text }
+  const plain = stripCitations(text)
+  return {
+    markdown: streaming ? stripPartialCitation(markdown) : markdown,
+    text: streaming ? stripPartialCitation(plain) : plain,
+  }
 }
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
@@ -195,27 +229,45 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   let mergedThinking: ThinkingStep | null = null
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
-  // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
+  // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关。
+  // 新工具块与后端编号规则一致：搜索成功时按结果数组顺序登记，读网页成功时登记请求的网址；
+  // 失败和还没结束的不登记，同一网址只编号一次。
   for (const block of reply.blocks) {
-    if (block.type !== 'server_tool_use') {
-      continue
-    }
-    const result = results.get(block.id)
-    if (result?.type === 'web_search_tool_result') {
-      for (const item of result.content) {
-        if (item.type === 'web_search_result') {
-          const source = registry.add(item.url, item.title, item.page_age, item)
-          if (source && !searchResults.includes(source)) {
-            searchResults.push(source)
+    if (block.type === 'server_tool_use') {
+      const result = results.get(block.id)
+      if (result?.type === 'web_search_tool_result') {
+        for (const item of result.content) {
+          if (item.type === 'web_search_result') {
+            const source = registry.add(item.url, item.title, item.page_age, item)
+            if (source && !searchResults.includes(source)) {
+              searchResults.push(source)
+            }
           }
         }
+      } else if (
+        result?.type === 'web_fetch_tool_result' &&
+        result.content.type === 'web_fetch_result' &&
+        block.kind === 'deep_search'
+      ) {
+        registry.add(result.content.url, result.content.content.title, result.content.published_at)
       }
-    } else if (
-      result?.type === 'web_fetch_tool_result' &&
-      result.content.type === 'web_fetch_result' &&
-      block.kind === 'deep_search'
-    ) {
-      registry.add(result.content.url, result.content.content.title, result.content.published_at)
+      continue
+    }
+    if (block.type !== 'tool' || block.status !== 'done') {
+      continue
+    }
+    if (block.tool === 'web_search') {
+      for (const item of block.sources ?? []) {
+        const source = addSearchSource(registry, item)
+        if (source && !searchResults.includes(source)) {
+          searchResults.push(source)
+        }
+      }
+    } else if (block.tool === 'web_fetch') {
+      const url = getInputText(block.input, 'url')
+      if (url) {
+        registry.add(url, getFetchedTitle(block, url), null)
+      }
     }
   }
 
@@ -223,7 +275,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     if (pendingText.length === 0) {
       return
     }
-    const { markdown } = joinTextBlocks(pendingText, registry)
+    const { markdown } = joinTextBlocks(pendingText, registry, streaming)
     if (markdown.trim()) {
       steps.push({ type: 'text', key: `text-${pendingText[0].index}`, markdown })
     }
@@ -250,6 +302,57 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         flushPreamble()
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
+      }
+      return
+    }
+    if (block.type === 'tool') {
+      // M3 起还会有别的工具，界面先只映射搜索和读网页两种。
+      if (block.tool !== 'web_search' && block.tool !== 'web_fetch') {
+        return
+      }
+      flushPreamble()
+      const status = getToolStatus(block)
+      const last = steps.at(-1)
+      if (block.tool === 'web_search') {
+        const query = getInputText(block.input, 'query')?.trim() ?? ''
+        const found =
+          block.status === 'done'
+            ? (block.sources ?? []).flatMap((item) => addSearchSource(registry, item) ?? [])
+            : []
+        // 各次搜索聚合到第一次出现的位置，显示为普通的「已阅读 N 个网页」。
+        const target = mergedSearch.get('search')
+        if (target) {
+          if (query) {
+            target.queries.push(query)
+          }
+          target.results.push(...found.filter((source) => !target.results.includes(source)))
+          target.status = mergeStatus([target.status, status])
+        } else {
+          const step: SearchStep = {
+            type: 'search',
+            key: block.toolCallId,
+            kind: 'search',
+            queries: query ? [query] : [],
+            results: found,
+            status,
+          }
+          steps.push(step)
+          mergedSearch.set('search', step)
+        }
+        return
+      }
+      const url = getInputText(block.input, 'url') ?? ''
+      const page: PageItem = {
+        id: block.toolCallId,
+        url: isWebUrl(url) ? url : undefined,
+        title: getFetchedTitle(block, url),
+        status,
+      }
+      // 相邻的读网页合并成一步「浏览 N 个页面」。
+      if (last?.type === 'open') {
+        last.pages.push(page)
+      } else {
+        steps.push({ type: 'open', pages: [page] })
       }
       return
     }
@@ -345,7 +448,8 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
-  const answer = pendingText.length > 0 ? joinTextBlocks(pendingText, registry) : null
+  const answer =
+    pendingText.length > 0 ? joinTextBlocks(pendingText, registry, streaming) : null
   return {
     steps,
     answer: answer && answer.text ? answer : null,
