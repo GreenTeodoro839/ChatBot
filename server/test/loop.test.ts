@@ -1,0 +1,600 @@
+import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import type {
+  AssistantMessage,
+  AssistantMessageEvent,
+  Context,
+  Model,
+  ToolCall,
+} from '@earendil-works/pi-ai'
+import type { ChatEvent, ReplayItem } from '../../shared/protocol.ts'
+import { runChatLoop, type LoopOptions } from '../src/chat/loop.ts'
+import type { ModelStream, StreamCall } from '../src/chat/stream.ts'
+import type { SearchAdapter, SearchItem } from '../src/search/types.ts'
+import { SearchTimeoutError } from '../src/search/types.ts'
+import { createTools } from '../src/tools/index.ts'
+
+/** 带工具调用的一轮：事件顺序、编号、回放、错误路径。 */
+
+const model = {
+  id: 'deepseek-flash',
+  name: 'DeepSeek V4.1 Flash',
+  api: 'anthropic-messages',
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com/anthropic',
+  reasoning: true,
+  input: ['text'],
+  cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+  contextWindow: 1_000_000,
+  maxTokens: 384_000,
+} as unknown as Model<'anthropic-messages'>
+
+const usage = (input: number, output: number) => ({
+  input,
+  output,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: input + output,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+})
+
+const message = (overrides: Partial<AssistantMessage> = {}): AssistantMessage => ({
+  role: 'assistant',
+  content: [],
+  api: 'anthropic-messages',
+  provider: 'deepseek',
+  model: 'deepseek-flash',
+  usage: usage(1, 2),
+  stopReason: 'stop',
+  timestamp: 1,
+  ...overrides,
+})
+
+const event = (value: Record<string, unknown>): AssistantMessageEvent =>
+  value as unknown as AssistantMessageEvent
+
+const toolCall = (name: string, args: Record<string, string>, id = 'call-1'): ToolCall => ({
+  type: 'toolCall',
+  id,
+  name,
+  arguments: args,
+})
+
+const textEvents = (contentIndex: number, text: string): AssistantMessageEvent[] => [
+  event({ type: 'text_start', contentIndex, partial: message() }),
+  event({ type: 'text_delta', contentIndex, delta: text, partial: message() }),
+  event({ type: 'text_end', contentIndex, content: text, partial: message() }),
+]
+
+const toolEvents = (contentIndex: number, call: ToolCall): AssistantMessageEvent[] => [
+  event({ type: 'toolcall_start', contentIndex, partial: message() }),
+  event({
+    type: 'toolcall_delta',
+    contentIndex,
+    delta: JSON.stringify(call.arguments),
+    partial: message(),
+  }),
+  event({ type: 'toolcall_end', contentIndex, toolCall: call, partial: message() }),
+]
+
+type Step = {
+  message: AssistantMessage
+  events: AssistantMessageEvent[]
+  /** 覆盖展开成流的方式，用来模拟停滞 */
+  stream?: ModelStream
+}
+
+const fakeStream = (step: Step): ModelStream => ({
+  async *[Symbol.asyncIterator]() {
+    for (const item of step.events) {
+      yield item
+    }
+  },
+  result: async () => step.message,
+})
+
+const item = (overrides: Partial<SearchItem> = {}): SearchItem => ({
+  url: 'https://example.com/a',
+  title: '结果 A',
+  snippet: '片段 A',
+  summary: '摘要 A',
+  siteName: 'Example',
+  siteIcon: null,
+  publishedAt: null,
+  ...overrides,
+})
+
+const searchAdapter = (overrides: Partial<SearchAdapter> = {}): SearchAdapter => ({
+  search: async () => [item()],
+  fetch: async () => ({ title: '页面标题', content: '正文' }),
+  ...overrides,
+})
+
+const baseOptions = (overrides: Partial<LoopOptions> = {}): LoopOptions => {
+  const controller = new AbortController()
+  return {
+    call: () => {
+      throw new Error('没有准备假的模型调用')
+    },
+    model,
+    context: { messages: [{ role: 'user', content: '问题', timestamp: 1 }] },
+    options: { signal: controller.signal },
+    tools: createTools(),
+    search: searchAdapter(),
+    emit: () => undefined,
+    signal: controller.signal,
+    now: () => 100,
+    ...overrides,
+  }
+}
+
+/** 按顺序回放每个步骤，并记下每次调模型拿到的上下文。 */
+const scripted = (steps: Step[]) => {
+  const contexts: Context[] = []
+  let index = 0
+  const call: StreamCall = (_model, context) => {
+    contexts.push({ ...context, messages: [...context.messages] })
+    const step = steps[Math.min(index, steps.length - 1)]
+    index += 1
+    return step.stream ?? fakeStream(step)
+  }
+  return { call, contexts, calls: () => index }
+}
+
+const collect = () => {
+  const events: ChatEvent[] = []
+  return { events, emit: (event_: ChatEvent) => void events.push(event_) }
+}
+
+test('完整多步：事件顺序正确，index 在一轮之内连续', async () => {
+  const call = toolCall('web_search', { query: '最新消息' })
+  const first = message({
+    content: [{ type: 'text', text: '我查一下' }, call],
+    stopReason: 'toolUse',
+    usage: usage(10, 5),
+  })
+  const second = message({
+    content: [{ type: 'text', text: '答案 [citation:1]' }],
+    usage: usage(20, 7),
+  })
+  const script = scripted([
+    { message: first, events: [...textEvents(0, '我查一下'), ...toolEvents(1, call)] },
+    { message: second, events: textEvents(0, '答案 [citation:1]') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(baseOptions({ call: script.call, emit }))
+
+  assert.deepEqual(
+    events.map((event_) => event_.type),
+    [
+      'text_start',
+      'text_delta',
+      'text_end',
+      'tool_start',
+      'tool_end',
+      'text_start',
+      'text_delta',
+      'text_end',
+    ]
+  )
+  assert.deepEqual(
+    events.slice(0, 3).map((event_) => (event_ as { index: number }).index),
+    [0, 0, 0]
+  )
+  const start = events[3]
+  assert.equal(start.type, 'tool_start')
+  if (start.type === 'tool_start') {
+    assert.equal(start.index, 1)
+    assert.equal(start.toolCallId, 'call-1')
+    assert.equal(start.tool, 'web_search')
+    assert.deepEqual(start.input, { query: '最新消息' })
+  }
+  const end = events[4]
+  assert.equal(end.type, 'tool_end')
+  if (end.type === 'tool_end') {
+    assert.equal(end.index, 1)
+    assert.equal(end.status, 'done')
+    assert.equal(end.exitCode, null)
+    assert.equal(end.output, '')
+    assert.deepEqual(end.pages, null)
+    assert.equal(end.sources?.length, 1)
+    assert.equal(end.sources?.[0].url, 'https://example.com/a')
+    assert.equal(typeof end.durationMs, 'number')
+  }
+  assert.deepEqual(
+    events.slice(5).map((event_) => (event_ as { index: number }).index),
+    [2, 2, 2]
+  )
+
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.stopReason, 'end_turn')
+    assert.equal(outcome.usage.input, 30)
+    assert.equal(outcome.usage.output, 12)
+    assert.equal(outcome.replay.length, 3)
+  }
+})
+
+test('回放按顺序包含模型消息和工具结果，思考签名保留，下一次请求原样带回', async () => {
+  const call = toolCall('web_fetch', { url: 'https://example.com/page' })
+  const first = message({
+    content: [
+      { type: 'thinking', thinking: '想一想', thinkingSignature: 'sig-1' },
+      { type: 'text', text: '读一下' },
+      call,
+    ],
+    stopReason: 'toolUse',
+    diagnostics: [{ type: 'test', timestamp: 1 }] as unknown as AssistantMessage['diagnostics'],
+  })
+  const second = message({ content: [{ type: 'text', text: '好了' }] })
+  const script = scripted([
+    {
+      message: first,
+      events: [
+        event({ type: 'thinking_start', contentIndex: 0, partial: message() }),
+        event({ type: 'thinking_delta', contentIndex: 0, delta: '想一想', partial: message() }),
+        event({ type: 'thinking_end', contentIndex: 0, content: '想一想', partial: message() }),
+        ...textEvents(1, '读一下'),
+        ...toolEvents(2, call),
+      ],
+    },
+    { message: second, events: textEvents(0, '好了') },
+  ])
+  const outcome = await runChatLoop(baseOptions({ call: script.call }))
+  assert.equal(outcome.type, 'done')
+  if (outcome.type !== 'done') {
+    return
+  }
+  assert.equal(outcome.replay.length, 3)
+  const [assistant, toolResult, answer] = outcome.replay as Record<string, unknown>[]
+  assert.equal(assistant.role, 'assistant')
+  assert.equal('diagnostics' in assistant, false)
+  const content = assistant.content as Record<string, unknown>[]
+  assert.equal(content[0].thinkingSignature, 'sig-1')
+  assert.equal(content[2].type, 'toolCall')
+  assert.equal(toolResult.role, 'toolResult')
+  assert.equal(toolResult.toolCallId, 'call-1')
+  assert.equal(toolResult.toolName, 'web_fetch')
+  assert.equal(toolResult.isError, false)
+  assert.equal(answer.role, 'assistant')
+
+  // 第二次调模型时上下文里已经有 assistant + toolResult
+  assert.equal(script.contexts.length, 2)
+  const secondContext = script.contexts[1]
+  assert.equal(secondContext.messages.length, 3)
+  assert.equal(secondContext.messages[1].role, 'assistant')
+  assert.equal(secondContext.messages[2].role, 'toolResult')
+})
+
+test('参数校验失败：不发 tool_start，追加错误结果后让模型继续', async () => {
+  const bad = toolCall('web_search', { query: '' }, 'call-bad')
+  const first = message({
+    content: [{ type: 'text', text: '搜索' }, bad],
+    stopReason: 'toolUse',
+  })
+  const second = message({ content: [{ type: 'text', text: '换个说法' }] })
+  const script = scripted([
+    { message: first, events: [...textEvents(0, '搜索'), ...toolEvents(1, bad)] },
+    { message: second, events: textEvents(0, '换个说法') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(baseOptions({ call: script.call, emit }))
+
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start' || event_.type === 'tool_end'),
+    false
+  )
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    const toolResult = outcome.replay[1] as Record<string, unknown>
+    assert.equal(toolResult.role, 'toolResult')
+    assert.equal(toolResult.isError, true)
+    const content = toolResult.content as { text: string }[]
+    assert.match(content[0].text, /Validation failed|验证|query/i)
+  }
+  const toolResultMessage = script.contexts[1].messages[2]
+  assert.equal(toolResultMessage.role, 'toolResult')
+  if (toolResultMessage.role === 'toolResult') {
+    assert.equal(toolResultMessage.isError, true)
+  }
+})
+
+test('未知工具同样不发事件，只给模型一条错误结果', async () => {
+  const unknown = toolCall('delete_everything', {}, 'call-unknown')
+  const first = message({ content: [unknown], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '好的' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, unknown) },
+    { message: second, events: textEvents(0, '好的') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(baseOptions({ call: script.call, emit }))
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start'),
+    false
+  )
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    const toolResult = outcome.replay[1] as Record<string, unknown>
+    assert.equal(toolResult.isError, true)
+    const content = toolResult.content as { text: string }[]
+    assert.match(content[0].text, /delete_everything/)
+  }
+})
+
+test('length 结束却带着工具调用：不执行，每个调用一条错误结果', async () => {
+  const call = toolCall('web_search', { query: '被截断的' })
+  const first = message({
+    content: [{ type: 'text', text: '搜' }, call],
+    stopReason: 'length',
+  })
+  let searched = 0
+  const script = scripted([{ message: first, events: [...textEvents(0, '搜'), ...toolEvents(1, call)] }])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      search: searchAdapter({
+        search: async () => {
+          searched += 1
+          return [item()]
+        },
+      }),
+    })
+  )
+  assert.equal(searched, 0)
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start'),
+    false
+  )
+  assert.equal(script.calls(), 1)
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.stopReason, 'max_tokens')
+    assert.equal(outcome.replay.length, 2)
+    assert.equal((outcome.replay[1] as Record<string, unknown>).isError, true)
+  }
+})
+
+test('达到 maxSteps 后最后再调一次模型，不带工具，报 max_steps', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '结论' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '结论') },
+  ])
+  const outcome = await runChatLoop(baseOptions({ call: script.call, maxSteps: 1 }))
+  assert.equal(script.calls(), 2)
+  // 第一次请求带工具，最后那次不带
+  assert.ok(Array.isArray(script.contexts[0].tools))
+  assert.equal('tools' in script.contexts[1], false)
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.stopReason, 'max_steps')
+  }
+})
+
+test('最后一次不带工具的调用如果仍带工具调用，不执行，补错误结果', async () => {
+  const firstCall = toolCall('web_search', { query: 'q' }, 'call-a')
+  const lastCall = toolCall('web_fetch', { url: 'https://example.com/x' }, 'call-b')
+  const first = message({ content: [firstCall], stopReason: 'toolUse' })
+  const last = message({ content: [lastCall], stopReason: 'toolUse' })
+  const script = scripted([
+    { message: first, events: toolEvents(0, firstCall) },
+    { message: last, events: toolEvents(0, lastCall) },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(baseOptions({ call: script.call, emit, maxSteps: 1 }))
+  assert.equal(
+    events.filter((event_) => event_.type === 'tool_start').length,
+    1
+  )
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.stopReason, 'max_steps')
+    assert.equal(outcome.replay.length, 4)
+    const lastResult = outcome.replay.at(-1) as Record<string, unknown>
+    assert.equal(lastResult.toolCallId, 'call-b')
+    assert.equal(lastResult.isError, true)
+  }
+})
+
+test('搜索失败：tool_end 是 error，结果是 isError，模型继续', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '没搜到' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '没搜到') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      search: searchAdapter({
+        search: async () => Promise.reject(new Error('搜索失败（500）：boom')),
+      }),
+    })
+  )
+  const end = events.find((event_) => event_.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'error')
+    assert.deepEqual(end.sources, [])
+    assert.equal(end.output, '搜索失败（500）：boom')
+  }
+  assert.equal(script.calls(), 2)
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal((outcome.replay[1] as Record<string, unknown>).isError, true)
+  }
+})
+
+test('搜索超时：tool_end 是 timeout', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '超时了' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '超时了') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      search: searchAdapter({
+        search: async () => Promise.reject(new SearchTimeoutError('搜索超时：60 秒内没有响应')),
+      }),
+    })
+  )
+  const end = events.find((event_) => event_.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.status, 'timeout')
+    assert.match(end.output, /超时/)
+  }
+  assert.equal(outcome.type, 'done')
+})
+
+test('工具执行途中停止：流直接结束，不补 tool_end，没有 done', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const script = scripted([{ message: first, events: toolEvents(0, call) }])
+  const controller = new AbortController()
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      signal: controller.signal,
+      options: { signal: controller.signal },
+      emit: (event_) => {
+        emit(event_)
+        if (event_.type === 'tool_start') {
+          setTimeout(() => controller.abort(), 10)
+        }
+      },
+      search: searchAdapter({
+        search: async (_query, options) => {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          if (options?.signal?.aborted) {
+            throw new Error('This operation was aborted')
+          }
+          return [item()]
+        },
+      }),
+    })
+  )
+  assert.equal(outcome.type, 'aborted')
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_end'),
+    false
+  )
+  assert.equal(script.calls(), 1)
+})
+
+test('关着联网时模型仍调用工具：不发事件，给一条错误结果', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '好的' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '好的') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({ call: script.call, emit, tools: null, search: null })
+  )
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start'),
+    false
+  )
+  assert.equal('tools' in script.contexts[0], false)
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    const toolResult = outcome.replay[1] as Record<string, unknown>
+    assert.equal(toolResult.isError, true)
+    const content = toolResult.content as { text: string }[]
+    assert.match(content[0].text, /没有启用工具/)
+  }
+})
+
+test('空闲看门狗对每一步都生效', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  let release: () => void = () => undefined
+  const stuck: ModelStream = {
+    async *[Symbol.asyncIterator]() {
+      yield event({ type: 'text_delta', contentIndex: 0, delta: '半', partial: message() })
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    },
+    result: async () => message({ stopReason: 'aborted' }),
+  }
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: message(), events: [], stream: stuck },
+  ])
+  const controller = new AbortController()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      signal: controller.signal,
+      options: { signal: controller.signal },
+      idle: {
+        idleMs: 20,
+        abort: () => {
+          controller.abort()
+          release()
+        },
+      },
+    })
+  )
+  assert.equal(outcome.type, 'idle')
+})
+
+test('工具结果里的密钥会被抹掉', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '好' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '好') },
+  ])
+  const { events, emit } = collect()
+  await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      redact: (text) => text.split('secret-key').join('***'),
+      search: searchAdapter({
+        search: async () => Promise.reject(new Error('失败 secret-key')),
+      }),
+    })
+  )
+  const end = events.find((event_) => event_.type === 'tool_end')
+  assert.ok(end)
+  if (end.type === 'tool_end') {
+    assert.equal(end.output, '失败 ***')
+  }
+})
+
+test('replay 的每一项都能原样 JSON 往返', async () => {
+  const call = toolCall('web_search', { query: 'q' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '答' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '答') },
+  ])
+  const outcome = await runChatLoop(baseOptions({ call: script.call }))
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    const roundTrip = JSON.parse(JSON.stringify(outcome.replay)) as ReplayItem[]
+    assert.deepEqual(roundTrip, outcome.replay)
+  }
+})

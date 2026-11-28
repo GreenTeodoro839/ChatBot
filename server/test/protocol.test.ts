@@ -139,6 +139,15 @@ test('系统提示词包含身份和 reminder', () => {
   assert.equal(buildSystemPrompt('M', 'P', '   ').includes('今天是'), false)
 })
 
+test('联网工具打开时系统提示词带工具说明和引用格式', () => {
+  const prompt = buildSystemPrompt('M', 'P', '今天是 2026-11-28', true)
+  assert.match(prompt, /web_search/)
+  assert.match(prompt, /web_fetch/)
+  assert.match(prompt, /\[citation:N\]/)
+  assert.match(prompt, /\n今天是 2026-11-28$/)
+  assert.equal(buildSystemPrompt('M', 'P', '', false).includes('web_search'), false)
+})
+
 test('历史转换：replay 原样带上，不做改动', () => {
   const replay = [
     {

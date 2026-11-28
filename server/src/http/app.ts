@@ -18,12 +18,16 @@ import {
 import type { Config } from '../config.ts'
 import { buildContext } from '../chat/context.ts'
 import { classifyChatError, redactSecrets, sanitizeMessage } from '../chat/errors.ts'
-import { doneStopReason, streamTurn, toReplay, usageEvent } from '../chat/stream.ts'
+import { DEFAULT_MAX_STEPS, runChatLoop } from '../chat/loop.ts'
+import { usageEvent } from '../chat/stream.ts'
 import { generateTitle } from '../chat/title.ts'
 import type { TurnRegistry } from '../chat/turns.ts'
 import { validateChatRequest } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
+import { createDeepSeekSearch } from '../search/deepseek.ts'
+import type { SearchAdapter } from '../search/types.ts'
+import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
@@ -38,6 +42,8 @@ export type AppDeps = {
   config: Config
   registry: ModelRegistry
   turns: TurnRegistry
+  /** 联网搜索适配器；不传时按配置里的搜索密钥新建，null 表示联网不可用 */
+  search?: SearchAdapter | null
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -64,6 +70,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const now = deps.now ?? Date.now
   const limiter = createLoginLimiter({ now })
   const staticRoot = deps.staticRoot === undefined ? config.staticDir : deps.staticRoot
+  const search: SearchAdapter | null =
+    deps.search === undefined
+      ? config.search?.apiKey === undefined
+        ? null
+        : createDeepSeekSearch({ apiKey: config.search.apiKey })
+      : deps.search
 
   const app = new Hono<AppEnv>()
 
@@ -199,6 +211,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({ type: 'title', title })
           }
         }
+        if (request.tools.web && search === null) {
+          await emit({
+            type: 'error',
+            kind: 'search_unavailable',
+            message: '没有配置联网搜索的密钥',
+          })
+          return
+        }
         if (!model || !provider) {
           await emit({
             type: 'error',
@@ -221,6 +241,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           model,
           providerName: provider.name,
           reminder: request.client.reminder,
+          web: request.tools.web,
           now,
         })
         const options: SimpleStreamOptions = {
@@ -231,15 +252,21 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           ...(request.reasoning === 'off' ? {} : { reasoning: request.reasoning }),
           ...(config.limits.maxTokens === undefined ? {} : { maxTokens: config.limits.maxTokens }),
         }
-        const outcome = await streamTurn(
-          (scoreModel, scoreContext, streamOptions) =>
+        const outcome = await runChatLoop({
+          call: (scoreModel, scoreContext, streamOptions) =>
             registry.models.streamSimple(scoreModel, scoreContext, streamOptions),
           model,
           context,
           options,
+          tools: request.tools.web ? createTools() : null,
+          search,
           emit,
-          { idleMs, abort: () => controller.abort() }
-        )
+          idle: { idleMs, abort: () => controller.abort() },
+          signal: controller.signal,
+          maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
+          redact: (text) => sanitizeMessage(text, registry.apiKeys),
+          now,
+        })
         if (outcome.type === 'idle') {
           const seconds = idleMs / 1000
           const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
@@ -259,11 +286,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           await emit({ type: 'error', kind: classified.kind, message: classified.message })
           return
         }
-        await emit(usageEvent(outcome.message.usage))
+        await emit(usageEvent(outcome.usage))
         await emit({
           type: 'done',
-          stopReason: doneStopReason(outcome.message.stopReason),
-          replay: toReplay(outcome.message),
+          stopReason: outcome.stopReason,
+          replay: outcome.replay,
           files: [],
         })
       } catch (error) {
