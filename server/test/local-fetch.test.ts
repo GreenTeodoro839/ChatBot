@@ -152,6 +152,24 @@ before(async () => {
       htmlResponse(res, `${'<div>'.repeat(600)}正文${'</div>'.repeat(600)}`)
       return
     }
+    if (request.path === '/article-header') {
+      htmlResponse(
+        res,
+        `<!doctype html><html><head><title>文章页</title></head><body>
+          <header>页面头</header>
+          <aside>页面侧栏</aside>
+          <article>
+            <header><h1>文章标题</h1><p>作者与日期</p></header>
+            <p>文章正文</p>
+            <footer>文章脚注</footer>
+          </article>
+          <footer>页面脚</footer>
+          <form>页面表单</form>
+          <nav>页面导航</nav>
+        </body></html>`
+      )
+      return
+    }
     res.writeHead(404, { 'content-type': 'text/plain' })
     res.end('unknown')
   })
@@ -177,6 +195,16 @@ test('HTML 转 Markdown：标题、链接、代码块、表格，导航等被去
   const request = main.requests.at(-1)
   assert.match(request?.headers['user-agent'] ?? '', /ChatBot/)
   assert.equal(request?.headers.cookie, undefined)
+})
+
+test('article 里面的 header/footer 保留，页面级的页面框架去掉', async () => {
+  const page = await fetchImpl().fetch(`${main.url}/article-header`)
+  for (const kept of ['文章标题', '作者与日期', '文章正文', '文章脚注']) {
+    assert.match(page.content, new RegExp(kept))
+  }
+  for (const removed of ['页面头', '页面侧栏', '页面脚', '页面表单', '页面导航']) {
+    assert.equal(page.content.includes(removed), false, `${removed} 应该被去掉`)
+  }
 })
 
 test('HTML 没有标题时用网址', async () => {

@@ -274,6 +274,7 @@ type ElementNode = {
   nodeName: string
   hasAttribute: (name: string) => boolean
   getAttribute: (name: string) => string | null
+  parentNode?: ElementNode | null
 }
 
 type TableCellNode = ElementNode & {
@@ -287,6 +288,18 @@ type TableRowNode = ElementNode & {
     nodeName: string
     parentElement: { nodeName: string; rows: ArrayLike<TableRowNode> }
   }
+}
+
+/** 元素在 article 里面时，header/footer/aside 往往是文章自己的标题、作者、脚注。 */
+const hasArticleAncestor = (node: ElementNode): boolean => {
+  let parent = node.parentNode
+  while (parent) {
+    if (parent.nodeName === 'ARTICLE') {
+      return true
+    }
+    parent = parent.parentNode
+  }
+  return false
 }
 
 /** 一个 GFM 表格单元格；不展开 colspan，输出只和源码成正比。 */
@@ -389,9 +402,19 @@ const createConverter = async (): Promise<{ turndown: (html: string) => string }
       return ''
     },
   })
-  // 我们比 dsh 多去掉这些页面框架，减少导航噪音
+  // 我们比 dsh 多去掉这些页面框架，减少导航噪音；article 里面的 header/footer/aside
+  // 是文章自身的一部分（标题块、作者、脚注），不能删。
   service.addRule('removePageChrome', {
-    filter: ['nav', 'header', 'footer', 'aside', 'form'],
+    filter(node) {
+      const element = node as unknown as ElementNode
+      if (element.nodeName === 'NAV' || element.nodeName === 'FORM') {
+        return true
+      }
+      if (!['HEADER', 'FOOTER', 'ASIDE'].includes(element.nodeName)) {
+        return false
+      }
+      return !hasArticleAncestor(element)
+    },
     replacement() {
       return ''
     },
