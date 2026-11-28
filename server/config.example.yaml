@@ -76,7 +76,8 @@ providers:
 #   # local：后端自己抓取网页并转成 Markdown。免费，能读内网和本机，但不支持需要 JavaScript 的页面和 PDF，
 #   # 正文里会带一些导航内容。
 #   provider: deepseek
-#   # provider 为 deepseek 时的密钥。不写时沿用 search 的密钥（仅当 search.provider 也是 deepseek）。
+#   # provider 为 deepseek 时的密钥。不写时沿用 search 的密钥：search.provider 是 deepseek，
+#   # 或者 search.provider 是 anthropic 但 baseUrl 仍指向 DeepSeek（api.deepseek.com 或它的子域名）。
 #   # apiKeyFile: /tmp/api.key
 #   # apiKeyEnv: DEEPSEEK_FETCH_API_KEY
 

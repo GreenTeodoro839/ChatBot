@@ -427,7 +427,7 @@ providers: []
   await assert.rejects(loadConfig(badMaxUses), /search\.anthropic\.maxUses/)
 })
 
-test('fetch 只在 search.provider 也是 deepseek 时沿用搜索密钥', async () => {
+test('fetch 在 search 用 DeepSeek 密钥时沿用搜索密钥', async () => {
   writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
   writeFileSync(path.join(dir, 'fetch.key'), 'fetch-file-key\n')
 
@@ -442,6 +442,40 @@ providers: []
   )
   assert.deepEqual(inherited.fetch, { provider: 'deepseek', apiKey: 'search-file-key' })
 
+  // anthropic 搜索用默认的 DeepSeek 兼容端点，密钥也是 DeepSeek 的
+  const anthropicDefault = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+providers: []
+`)
+  )
+  assert.deepEqual(anthropicDefault.fetch, {
+    provider: 'deepseek',
+    apiKey: 'search-file-key',
+  })
+
+  // DeepSeek 的子域名也算
+  const anthropicSubdomain = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  provider: anthropic
+  apiKeyFile: ./search.key
+  anthropic:
+    baseUrl: https://gateway.deepseek.com/anthropic/v1
+providers: []
+`)
+  )
+  assert.deepEqual(anthropicSubdomain.fetch, {
+    provider: 'deepseek',
+    apiKey: 'search-file-key',
+  })
+
   const own = await loadConfig(
     writeConfig(`
 listen: 127.0.0.1:8790
@@ -455,19 +489,22 @@ providers: []
   )
   assert.deepEqual(own.fetch, { provider: 'deepseek', apiKey: 'fetch-file-key' })
 
-  const notInherited = await loadConfig(
+  // 官方 Anthropic 端点不能沿用 DeepSeek 的密钥，自己写了就用自己写的
+  const officialWithOwnKey = await loadConfig(
     writeConfig(`
 listen: 127.0.0.1:8790
 dataDir: ./data
 search:
   provider: anthropic
   apiKeyFile: ./search.key
+  anthropic:
+    baseUrl: https://api.anthropic.com/v1
 fetch:
   apiKeyFile: ./fetch.key
 providers: []
 `)
   )
-  assert.deepEqual(notInherited.fetch, { provider: 'deepseek', apiKey: 'fetch-file-key' })
+  assert.deepEqual(officialWithOwnKey.fetch, { provider: 'deepseek', apiKey: 'fetch-file-key' })
 
   const localNeedsNoKey = await loadConfig(
     writeConfig(`
@@ -487,10 +524,12 @@ providers: []
 test('fetch 用 deepseek 又拿不到密钥时启动就报错', async () => {
   writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
   for (const text of [
-    // search 用 anthropic，fetch 没写密钥
+    // search 用官方 Anthropic 端点，fetch 没写密钥
     `search:
   provider: anthropic
-  apiKeyFile: ./search.key`,
+  apiKeyFile: ./search.key
+  anthropic:
+    baseUrl: https://api.anthropic.com/v1`,
     // 显式选了 deepseek，但 search 没配
     `fetch:
   provider: deepseek`,

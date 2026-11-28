@@ -307,6 +307,16 @@ const parseAnthropicSearch = (value: unknown): AnthropicSearchConfig => {
   }
 }
 
+/** anthropic 搜索端点如果还是 DeepSeek 的，密钥就是 DeepSeek 的，读网页可以直接沿用。 */
+const isDeepSeekEndpoint = (baseUrl: string): boolean => {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === 'api.deepseek.com' || host.endsWith('.deepseek.com')
+  } catch {
+    return false
+  }
+}
+
 const parseSearch = async (
   value: unknown,
   configDir: string,
@@ -486,14 +496,19 @@ export const loadConfig = async (
   const search = await parseSearch(root.search, configDir, env)
   const fetchSectionPresent = root.fetch !== undefined && root.fetch !== null
   let fetch = await parseFetch(root.fetch, configDir, env)
-  // 读网页沿用搜索密钥的条件：fetch 自己没写，且 search.provider 也是 deepseek。
+  // 读网页沿用搜索密钥的条件：fetch 自己没写，且搜索用的也是 DeepSeek 的密钥
+  // （provider 是 deepseek，或者 anthropic 端点仍指向 DeepSeek）。
   if (fetch.provider === 'deepseek' && fetch.apiKey === undefined) {
-    if (search?.provider === 'deepseek') {
+    if (
+      search !== null &&
+      (search.provider === 'deepseek' ||
+        (search.provider === 'anthropic' && isDeepSeekEndpoint(search.anthropic.baseUrl)))
+    ) {
       fetch = { ...fetch, apiKey: search.apiKey }
     } else if (search !== null || fetchSectionPresent) {
       // 写明了要用 DeepSeek 读网页，却没有任何密钥可用。
       throw new ConfigError(
-        '配置项 fetch.provider 为 deepseek，但没有可用的密钥：请在 fetch 下写 apiKeyFile 或 apiKeyEnv，或者把 search.provider 设为 deepseek 并配置搜索密钥'
+        '配置项 fetch.provider 为 deepseek，但没有可用的密钥：请在 fetch 下写 apiKeyFile 或 apiKeyEnv，或者把搜索改用 DeepSeek 密钥'
       )
     }
   }
