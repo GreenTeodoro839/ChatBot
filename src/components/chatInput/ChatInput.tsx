@@ -8,7 +8,11 @@ import {
   IconThinkOutline14,
 } from '../base/icons.js'
 import { setSearch, setThinking, useSettings } from '../../services/settings.js'
-import { getThinkingState, useSelectedModel } from '../../services/capabilities.js'
+import {
+  getThinkingState,
+  useSelectedModel,
+  useWebSearchAvailable,
+} from '../../services/capabilities.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -61,6 +65,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
+  const webSearchAvailable = useWebSearchAvailable()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
@@ -148,6 +153,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         : thinkingState.locked === 'noModel'
           ? t('modelRequired')
           : t('deactivatedThinkTooltip')
+  const searchTooltip = webSearchAvailable
+    ? t('deactivatedSearchTooltip')
+    : t('searchUnavailableTooltip')
 
   const send = () => {
     if (
@@ -244,12 +252,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
             </button>
           </Tooltip>
-          <Tooltip content={t('deactivatedSearchTooltip')}>
+          <Tooltip content={searchTooltip}>
             <button
               type="button"
-              className={clsx(styles.toggle, search && styles.selected)}
-              aria-label={t('search')}
-              aria-pressed={search}
+              className={clsx(styles.toggle, search && webSearchAvailable && styles.selected)}
+              aria-label={webSearchAvailable ? t('search') : `${t('search')}：${searchTooltip}`}
+              aria-pressed={search && webSearchAvailable}
+              disabled={!webSearchAvailable}
               onClick={() => setSearch(!search)}
             >
               <IconGlobeLanguageOutline14 />

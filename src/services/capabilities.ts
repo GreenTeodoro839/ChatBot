@@ -61,6 +61,10 @@ export const getSelectedModelInfo = (): ModelInfo | null =>
 export const useSpeechAvailable = () =>
   useCapabilities((state) => state.models?.speech.available ?? false)
 
+/** 联网搜索是否可用；M1 后端没有工具，false 时开关禁用 */
+export const useWebSearchAvailable = () =>
+  useCapabilities((state) => state.models?.web.available ?? false)
+
 const reconcileDefaultModel = (models: ModelsResponse) => {
   const current = useSettings.getState().defaultModel
   const selected = resolveSelectedModel(models, current)
