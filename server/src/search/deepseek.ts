@@ -208,9 +208,9 @@ export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdap
         const value = await post('/v1/tools/fetch', { url }, '读取网页', fetchOptions.signal)
         return parseFetchedPage(value)
       } catch (error) {
-        // 403 和 404 不区分：对用户都是读不到正文
+        // 403 和 404 不区分：对用户都是读不到正文，但仍保留状态码
         if (error instanceof SearchRequestError && (error.status === 403 || error.status === 404)) {
-          throw new Error('读不到这个网页的正文')
+          throw new SearchRequestError('读不到这个网页的正文', error.status)
         }
         throw error
       }

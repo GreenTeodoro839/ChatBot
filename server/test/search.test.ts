@@ -201,9 +201,18 @@ test('读网页：请求体是网址，返回标题和正文', async () => {
   assert.deepEqual(page, { title: '读到的标题', content: '# 正文\n\n内容' })
 })
 
-test('读网页：403 和 404 不区分，都算读不到正文', async () => {
-  await assert.rejects(search.fetch('https://example.com/blocked'), /读不到这个网页的正文/)
-  await assert.rejects(search.fetch('https://example.com/missing'), /读不到这个网页的正文/)
+test('读网页：403 和 404 不区分，都算读不到正文，状态码保留', async () => {
+  for (const [url, status] of [
+    ['https://example.com/blocked', 403],
+    ['https://example.com/missing', 404],
+  ] as const) {
+    await assert.rejects(search.fetch(url), (error: unknown) => {
+      assert.ok(error instanceof SearchRequestError)
+      assert.equal(error.status, status)
+      assert.equal(error.message, '读不到这个网页的正文')
+      return true
+    })
+  }
 })
 
 test('读网页：非 http 和 https 的网址直接拒绝', async () => {
