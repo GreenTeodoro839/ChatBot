@@ -35,6 +35,7 @@ import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
 import { ModelPicker } from './ModelPicker.js'
+import { ThinkingPicker } from './ThinkingPicker.js'
 import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
@@ -60,8 +61,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
+  const thinkingLevel = useSettings((state) => state.thinkingLevel)
   const selectedModel = useSelectedModel()
-  const thinkingState = getThinkingState(selectedModel, thinking)
+  const thinkingState = getThinkingState(selectedModel, thinking, thinkingLevel)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -235,23 +237,27 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         {/* 模型 / 深度思考 / 智能搜索，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
           <ModelPicker />
-          <Tooltip content={thinkingTooltip}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, thinkingState.on && styles.selected)}
-              aria-label={
-                thinkingState.locked
-                  ? `${t('thinkingSwitch')}：${thinkingTooltip}`
-                  : t('thinkingSwitch')
-              }
-              aria-pressed={thinkingState.on}
-              disabled={thinkingState.locked !== null}
-              onClick={() => setThinking(!thinking)}
-            >
-              <IconThinkOutline14 />
-              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
-            </button>
-          </Tooltip>
+          {selectedModel && selectedModel.levels.length >= 2 ? (
+            <ThinkingPicker model={selectedModel} state={thinkingState} />
+          ) : (
+            <Tooltip content={thinkingTooltip}>
+              <button
+                type="button"
+                className={clsx(styles.toggle, thinkingState.on && styles.selected)}
+                aria-label={
+                  thinkingState.locked
+                    ? `${t('thinkingSwitch')}：${thinkingTooltip}`
+                    : t('thinkingSwitch')
+                }
+                aria-pressed={thinkingState.on}
+                disabled={thinkingState.locked !== null}
+                onClick={() => setThinking(!thinking)}
+              >
+                <IconThinkOutline14 />
+                <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
+              </button>
+            </Tooltip>
+          )}
           <Tooltip content={searchTooltip}>
             <button
               type="button"

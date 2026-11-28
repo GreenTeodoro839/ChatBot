@@ -10,15 +10,18 @@ const ENTER_DELAY = 100
 
 /**
  * 悬停 100ms 后出现，离开立即消失，移动端不显示。
+ * showOnNarrow 用于折叠后只剩图标的按钮，窄屏下也能看到说明。
  * 触发元素外包一层 display: contents，不影响布局。
  */
 export const Tooltip = ({
   content,
   placement = 'top',
+  showOnNarrow = false,
   children,
 }: {
   content: ReactNode
   placement?: TooltipPlacement
+  showOnNarrow?: boolean
   children: ReactNode
 }) => {
   const isMobile = useIsMobile()
@@ -40,7 +43,7 @@ export const Tooltip = ({
     return () => window.removeEventListener('scroll', onScroll, true)
   }, [open, setOpen])
 
-  const visible = open && !isMobile && Boolean(content)
+  const visible = open && (showOnNarrow || !isMobile) && Boolean(content)
 
   return (
     <>
