@@ -128,9 +128,12 @@ const addSearchSource = (registry: SourceRegistry, source: SearchSource) =>
     site_name: source.siteName,
   })
 
-/** 读取网页的来源标题；没有页面标题时先用网址。 */
-const getFetchedTitle = (tool: ToolPart, url: string) =>
-  tool.pages?.find((page) => page.url === url)?.title || url
+/**
+ * 成功读取的网页以 tool_end 的 pages[0] 为准：它的网址已经去掉 #片段，可以直接登记和链接。
+ * 失败或还没结束时没有 pages，只能拿调用参数里的网址做展示。
+ */
+const getFetchedPage = (tool: ToolPart) =>
+  tool.status === 'done' && tool.pages?.length ? tool.pages[0] : null
 
 /** 来源登记：同一 URL 只编号一次，编号按首次出现的顺序 */
 class SourceRegistry {
@@ -230,8 +233,8 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关。
-  // 新工具块与后端编号规则一致：搜索成功时按结果数组顺序登记，读网页成功时登记请求的网址；
-  // 失败和还没结束的不登记，同一网址只编号一次。
+  // 新工具块与后端编号规则一致：搜索成功时按结果数组顺序登记，读网页成功时登记
+  // pages[0].url（去掉片段的请求网址）；失败和还没结束的不登记，同一网址只编号一次。
   for (const block of reply.blocks) {
     if (block.type === 'server_tool_use') {
       const result = results.get(block.id)
@@ -264,9 +267,9 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         }
       }
     } else if (block.tool === 'web_fetch') {
-      const url = getInputText(block.input, 'url')
-      if (url) {
-        registry.add(url, getFetchedTitle(block, url), null)
+      const page = getFetchedPage(block)
+      if (page?.url) {
+        registry.add(page.url, page.title || page.url, null)
       }
     }
   }
@@ -341,11 +344,13 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         }
         return
       }
-      const url = getInputText(block.input, 'url') ?? ''
+      // 成功了用去掉片段的实际网址，失败或进行中才退回调用参数里的网址。
+      const fetched = getFetchedPage(block)
+      const url = fetched?.url || getInputText(block.input, 'url') || ''
       const page: PageItem = {
         id: block.toolCallId,
         url: isWebUrl(url) ? url : undefined,
-        title: getFetchedTitle(block, url),
+        title: fetched?.title || url,
         status,
       }
       // 相邻的读网页合并成一步「浏览 N 个页面」。

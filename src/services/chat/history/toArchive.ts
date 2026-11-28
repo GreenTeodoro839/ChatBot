@@ -164,13 +164,15 @@ const toolPartFragments = (tool: ToolPart): Fragment[] => {
   if (tool.tool !== 'web_fetch') {
     return []
   }
-  const url = inputText(tool.input, 'url')
+  // 成功后 pages[0].url 已经去掉片段，与后端登记来源的网址一致；失败时退回调用参数。
+  const page = tool.status === 'done' ? tool.pages?.[0] : undefined
+  const url = page?.url || inputText(tool.input, 'url')
   return [
     {
       type: 'TOOL_OPEN',
       status,
       url: url && isWebUrl(url) ? url : null,
-      title: tool.status === 'done' ? (tool.pages?.[0]?.title ?? null) : null,
+      title: page?.title ?? null,
       snippet: '',
       site_name: null,
       published_at: null,
