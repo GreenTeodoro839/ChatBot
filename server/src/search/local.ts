@@ -1,5 +1,5 @@
 import type TurndownService from 'turndown'
-import { reasonOf, secondsOf } from './http.ts'
+import { reasonOf, secondsOf, USER_AGENT } from './http.ts'
 import {
   isHttpUrl,
   SearchTimeoutError,
@@ -21,7 +21,6 @@ const DEFAULT_MAX_REDIRECTS = 5
 const DEFAULT_MAX_SOURCE_CHARS = 1_000_000
 /** 超过这么多层嵌套就不转换：domino/turndown 对深嵌套是超线性的，会卡住事件循环。 */
 const MAX_CONVERSION_DEPTH = 512
-const USER_AGENT = 'ChatBot/0.1.4 (+self-hosted)'
 
 export type LocalFetchOptions = {
   timeoutMs?: number

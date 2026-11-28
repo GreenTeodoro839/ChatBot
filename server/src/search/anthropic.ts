@@ -1,5 +1,5 @@
 import { isRecord } from '../values.ts'
-import { errorDetail, reasonOf, secondsOf, statusLabel } from './http.ts'
+import { errorDetail, reasonOf, secondsOf, statusLabel, USER_AGENT } from './http.ts'
 import {
   isHttpUrl,
   normalizeUrl,
@@ -165,6 +165,7 @@ export const createAnthropicSearch = (options: AnthropicSearchOptions): SearchPr
           'content-type': 'application/json',
           accept: 'application/json',
           'anthropic-version': ANTHROPIC_API_VERSION,
+          'user-agent': USER_AGENT,
           // DeepSeek 官方要 x-api-key，Anthropic 兼容代理可能要 Bearer，两个都发
           'x-api-key': options.apiKey,
           authorization: `Bearer ${options.apiKey}`,

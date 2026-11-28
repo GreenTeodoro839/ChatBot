@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { after, before, test } from 'node:test'
 import { createAnthropicSearch } from '../src/search/anthropic.ts'
+import { USER_AGENT } from '../src/search/http.ts'
 import { SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
 import { startFakeUpstream, type FakeUpstream } from './fake-upstream.ts'
 
@@ -185,6 +186,7 @@ test('搜索：请求头和请求体正确，结果去片段、去重、只留 h
   assert.equal(request.headers['content-type'], 'application/json')
   assert.equal(request.headers.accept, 'application/json')
   assert.equal(request.headers['anthropic-version'], '2023-06-01')
+  assert.equal(request.headers['user-agent'], USER_AGENT)
   assert.equal(request.headers['x-api-key'], 'anthropic-test-key')
   assert.equal(request.headers.authorization, 'Bearer anthropic-test-key')
   assert.deepEqual(request.body, {

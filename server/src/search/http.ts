@@ -2,6 +2,9 @@ import { isRecord } from '../values.ts'
 
 /** 搜索后端共用的 HTTP 错误文案。 */
 
+/** 联网请求统一用的 UA：写明自己是 ChatBot，不伪装成浏览器。 */
+export const USER_AGENT = 'ChatBot/0.1.4 (+self-hosted)'
+
 /** 服务返回了非 2xx，带上状态码，读网页的 403、404 据此给出更具体的说明。 */
 export const statusLabel = (status: number): string => {
   if (status === 400) {
