@@ -956,6 +956,56 @@ test('关着联网时上游请求里没有 tools', async () => {
   const request = findRequest('不用搜索')
   assert.ok(request)
   assert.equal(request.tools, undefined)
+  // 系统提示词里写明不能联网，模型才知道自己没有搜索工具
+  assert.match(JSON.stringify(request.system), /用户没有开启联网搜索/)
+  assert.equal(JSON.stringify(request.system).includes('web_search'), false)
+})
+
+test('关着联网追问：历史里的工具块不回放，上游请求里也没有 tools', async () => {
+  // 先开着联网搜一轮，拿到带工具调用的 replay
+  const first = await openChat(chatRequest('联网问题', { tools: { web: true, sandbox: false } }))
+  const events = await drain(first)
+  const done = events.find((event) => event.type === 'done')
+  if (done?.type !== 'done') {
+    assert.fail('开着联网的那一轮没有正常结束')
+  }
+  const text = events
+    .flatMap((event) => (event.type === 'text_delta' ? [event.delta] : []))
+    .join('')
+  assert.ok(done.replay.some((item) => item.role === 'toolResult'))
+
+  const before = upstream.requests.length
+  const second = await openChat(
+    chatRequest('关着联网追问', {
+      history: [
+        {
+          user: { text: '联网问题', images: [], files: [] },
+          assistant: { replay: done.replay, text },
+        },
+      ],
+    })
+  )
+  const followUp = await drain(second)
+  assert.equal(followUp.at(-1)?.type, 'done')
+  assert.equal(
+    followUp.some((event) => event.type === 'tool_start' || event.type === 'tool_end'),
+    false
+  )
+
+  // 那一轮只用正文重建：模型看不到工具调用的样例，也就不会照着格式把调用写成正文
+  const request = upstream.requests
+    .slice(before)
+    .find((item) => lastUserText(item.body) === '关着联网追问')?.body
+  assert.ok(request)
+  assert.equal(request.tools, undefined)
+  const messages = request.messages as Array<Record<string, unknown>>
+  assert.deepEqual(
+    messages.map((item) => item.role),
+    ['user', 'assistant', 'user']
+  )
+  const raw = JSON.stringify(messages)
+  assert.equal(raw.includes('tool_use'), false)
+  assert.equal(raw.includes('tool_result'), false)
 })
 
 test('没配搜索密钥：web.available 为 false，开着联网的请求报 search_unavailable', async () => {

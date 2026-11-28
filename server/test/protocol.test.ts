@@ -148,6 +148,18 @@ test('联网工具打开时系统提示词带工具说明和引用格式', () =>
   assert.equal(buildSystemPrompt('M', 'P', '', false).includes('web_search'), false)
 })
 
+test('联网关着时系统提示词写明不能联网', () => {
+  const prompt = buildSystemPrompt('M', 'P', '今天是 2026-11-28', false)
+  assert.match(prompt, /用户没有开启联网搜索/)
+  assert.match(prompt, /不要假装搜索/)
+  assert.equal(prompt.includes('web_search'), false)
+  assert.match(prompt, /\n今天是 2026-11-28$/)
+  // 这个对话之前搜过时，再说明之前的回答来自当时的搜索
+  const afterSearch = buildSystemPrompt('M', 'P', '今天是 2026-11-28', false, true)
+  assert.match(afterSearch, /之前的回答来自当时开启的联网搜索/)
+  assert.match(prompt, /\n今天是 2026-11-28$/)
+})
+
 test('历史转换：replay 原样带上，不做改动', () => {
   const replay = [
     {
@@ -203,6 +215,46 @@ test('历史转换：replay 为 null 时用正文重建 assistant 消息', () =>
     assert.equal(assistant.stopReason, 'stop')
     assert.equal(assistant.timestamp, 7)
   }
+})
+
+test('历史转换：联网关着时，用过工具的轮次只用正文重建', () => {
+  const toolReplay = [
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'c1', name: 'web_search', arguments: { query: 'q' } }],
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'c1',
+      toolName: 'web_search',
+      content: [{ type: 'text', text: '[1] 结果' }],
+      isError: false,
+      timestamp: 1,
+    },
+    { role: 'assistant', content: [{ type: 'text', text: '答案 [citation:1]' }] },
+  ]
+  const plain = [{ role: 'assistant', content: [{ type: 'text', text: '普通回答' }] }]
+  const history = [
+    { user: question('搜过的问题'), assistant: { replay: toolReplay, text: '答案' } },
+    { user: question('普通问题'), assistant: { replay: plain, text: '普通回答' } },
+  ]
+  const input = { history, question: question('新问题'), model, reminder: '' }
+
+  const off = buildContext({ ...input, web: false })
+  // 用过工具的那一轮变成一条纯文本，没用过工具的轮次照旧回放
+  assert.equal(off.messages.length, 5)
+  assert.deepEqual(off.messages[1].content, [{ type: 'text', text: '答案' }])
+  assert.equal(off.messages[3], plain[0])
+  assert.equal(
+    off.messages.some((message) => message.role === 'toolResult'),
+    false
+  )
+  assert.match(off.systemPrompt ?? '', /之前的回答来自当时开启的联网搜索/)
+
+  // 联网开着时工具块原样回放
+  const on = buildContext({ ...input, web: true })
+  assert.equal(on.messages.length, 7)
+  assert.equal(on.messages[2], toolReplay[1])
 })
 
 test('历史转换：assistant 为 null 时只留提问，空提问跳过', () => {

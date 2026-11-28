@@ -8,7 +8,7 @@ import type {
   ToolCall,
 } from '@earendil-works/pi-ai'
 import type { ChatEvent, ReplayItem } from '../../shared/protocol.ts'
-import { runChatLoop, type LoopOptions } from '../src/chat/loop.ts'
+import { MAX_STEPS_NOTE, runChatLoop, type LoopOptions } from '../src/chat/loop.ts'
 import type { ModelStream, StreamCall } from '../src/chat/stream.ts'
 import type { SearchAdapter, SearchItem } from '../src/search/types.ts'
 import { SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
@@ -120,6 +120,7 @@ const baseOptions = (overrides: Partial<LoopOptions> = {}): LoopOptions => {
     context: { messages: [{ role: 'user', content: '问题', timestamp: 1 }] },
     options: { signal: controller.signal },
     tools: createTools(),
+    toolsEnabled: true,
     search: searchAdapter(),
     emit: () => undefined,
     signal: controller.signal,
@@ -322,7 +323,7 @@ test('未知工具同样不发事件，只给模型一条错误结果', async ()
   }
 })
 
-test('length 结束却带着工具调用：不执行，补错误结果后不带工具再调一次', async () => {
+test('length 结束却带着工具调用：不执行，补错误结果后再调一次', async () => {
   const call = toolCall('web_search', { query: '被截断的' })
   const first = message({
     content: [{ type: 'text', text: '搜' }, call],
@@ -353,9 +354,9 @@ test('length 结束却带着工具调用：不执行，补错误结果后不带�
     false
   )
   assert.equal(script.calls(), 2)
-  // 第一次请求带工具，被截断之后的那次不带
+  // 消息里已经有了工具调用，两次请求都照旧声明工具
   assert.ok(Array.isArray(script.contexts[0].tools))
-  assert.equal('tools' in script.contexts[1], false)
+  assert.ok(Array.isArray(script.contexts[1].tools))
   // 错误结果紧跟在被截断的消息后面
   assert.equal(script.contexts[1].messages.length, 3)
   assert.equal((script.contexts[1].messages[2] as Record<string, unknown>).isError, true)
@@ -368,7 +369,7 @@ test('length 结束却带着工具调用：不执行，补错误结果后不带�
   }
 })
 
-test('被截断之后不带工具的那次仍带着工具调用：不执行，报 max_tokens', async () => {
+test('被截断之后的那次仍带着工具调用：不执行，报 max_tokens', async () => {
   const firstCall = toolCall('web_search', { query: 'q' }, 'call-a')
   const lastCall = toolCall('web_fetch', { url: 'https://example.com/x' }, 'call-b')
   const first = message({ content: [firstCall], stopReason: 'length' })
@@ -389,7 +390,7 @@ test('被截断之后不带工具的那次仍带着工具调用：不执行，�
   }
 })
 
-test('达到 maxSteps 后最后再调一次模型，不带工具，报 max_steps', async () => {
+test('达到 maxSteps 后最后再调一次模型：工具照旧声明，结果里写明直接回答，报 max_steps', async () => {
   const call = toolCall('web_search', { query: 'q' })
   const first = message({ content: [call], stopReason: 'toolUse' })
   const second = message({ content: [{ type: 'text', text: '结论' }] })
@@ -399,16 +400,19 @@ test('达到 maxSteps 后最后再调一次模型，不带工具，报 max_steps
   ])
   const outcome = await runChatLoop(baseOptions({ call: script.call, maxSteps: 1 }))
   assert.equal(script.calls(), 2)
-  // 第一次请求带工具，最后那次不带
+  // 两次请求都声明工具：撤掉的话模型会把工具调用写成正文
   assert.ok(Array.isArray(script.contexts[0].tools))
-  assert.equal('tools' in script.contexts[1], false)
+  assert.ok(Array.isArray(script.contexts[1].tools))
+  // 最后一步的工具结果末尾带一句说明
+  const result = script.contexts[1].messages[2] as { content: { text: string }[] }
+  assert.ok(result.content[0].text.endsWith(`\n\n${MAX_STEPS_NOTE}`))
   assert.equal(outcome.type, 'done')
   if (outcome.type === 'done') {
     assert.equal(outcome.stopReason, 'max_steps')
   }
 })
 
-test('最后一次不带工具的调用如果仍带工具调用，不执行，补错误结果', async () => {
+test('最后一次调用如果仍带着工具调用：不执行，补错误结果', async () => {
   const firstCall = toolCall('web_search', { query: 'q' }, 'call-a')
   const lastCall = toolCall('web_fetch', { url: 'https://example.com/x' }, 'call-b')
   const first = message({ content: [firstCall], stopReason: 'toolUse' })
@@ -567,19 +571,21 @@ test('关着联网时模型仍调用工具：不发事件，给一条错误结�
   ])
   const { events, emit } = collect()
   const outcome = await runChatLoop(
-    baseOptions({ call: script.call, emit, tools: null, search: null })
+    baseOptions({ call: script.call, emit, toolsEnabled: false, search: null })
   )
   assert.equal(
     events.some((event_) => event_.type === 'tool_start'),
     false
   )
+  // 第一次请求不声明工具；模型仍然调用后，消息里有了工具调用，后面的请求照旧声明
   assert.equal('tools' in script.contexts[0], false)
+  assert.ok(Array.isArray(script.contexts[1].tools))
   assert.equal(outcome.type, 'done')
   if (outcome.type === 'done') {
     const toolResult = outcome.replay[1] as Record<string, unknown>
     assert.equal(toolResult.isError, true)
     const content = toolResult.content as { text: string }[]
-    assert.match(content[0].text, /没有启用工具/)
+    assert.match(content[0].text, /关闭了联网搜索/)
   }
 })
 

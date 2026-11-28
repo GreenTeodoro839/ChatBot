@@ -3,6 +3,7 @@ import {
   type Api,
   type AssistantMessage,
   type Context,
+  type Message,
   type Model,
   type SimpleStreamOptions,
   type Tool,
@@ -34,8 +35,10 @@ export type LoopOptions = {
   model: Model<Api>
   context: Context
   options: SimpleStreamOptions
-  /** 这一轮可用的工具；null 表示不给模型任何工具 */
-  tools: ChatTool[] | null
+  /** 工具定义。联网开着，或者消息里已经有工具调用时，才声明给模型 */
+  tools: ChatTool[]
+  /** 这一轮的联网开关。关着时模型调用工具只回一条错误结果，不发事件 */
+  toolsEnabled: boolean
   search: SearchAdapter | null
   emit: Emit
   idle?: IdleGuard
@@ -91,12 +94,25 @@ const emptyOutcome = (toolName: string, status: ToolStatus, text: string): ToolO
   pages: toolName === 'web_fetch' ? [] : null,
 })
 
+/** 达到步数上限的那一步，工具结果末尾带上这句，让模型下一步直接给结论。 */
+export const MAX_STEPS_NOTE = '已达到单轮步数上限，请根据已有的信息直接回答，不要再调用工具。'
+
+const TOOLS_OFF_TEXT = '用户关闭了联网搜索，这个工具没有执行。'
+
+/** 消息里有没有工具调用或工具结果。 */
+const hasToolCalls = (messages: Message[]): boolean =>
+  messages.some(
+    (message) =>
+      message.role === 'toolResult' ||
+      (message.role === 'assistant' && message.content.some((block) => block.type === 'toolCall'))
+  )
+
 export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
   const maxSteps = loop.maxSteps ?? DEFAULT_MAX_STEPS
   const now = loop.now ?? Date.now
   const redact = loop.redact ?? ((text: string) => text)
   const allocator = createIndexAllocator()
-  const definitions: Tool[] = loop.tools === null ? [] : loop.tools.map(toToolDefinition)
+  const definitions: Tool[] = loop.tools.map(toToolDefinition)
   const messages = [...loop.context.messages]
   const replay: ReplayItem[] = []
 
@@ -116,15 +132,17 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
 
   let usage = emptyUsage()
   let steps = 0
-  /** 模型以 length 结束却带着工具调用之后，下一步不带工具，让它直接给出结论 */
+  /** 模型以 length 结束却带着工具调用之后，下一步是最后一步，让它直接给出结论 */
   let conclude = false
+  /** 这一步的工具结果末尾要不要带一句说明 */
+  let note = ''
 
   const appendToolResult = (call: ToolCall, outcome: ToolOutcome): void => {
     const result: ToolResultMessage = {
       role: 'toolResult',
       toolCallId: call.id,
       toolName: call.name,
-      content: [{ type: 'text', text: outcome.content }],
+      content: [{ type: 'text', text: outcome.content + note }],
       isError: outcome.status !== 'done',
       timestamp: now(),
     }
@@ -136,14 +154,18 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
     if (loop.signal.aborted) {
       return { type: 'aborted' }
     }
-    const finalStep = steps >= maxSteps || conclude
-    // 达到步数上限的最后一步、被输出上限截断后的下一步、关着联网时，都不带工具
+    const limitReached = steps >= maxSteps
+    const finalStep = limitReached || conclude
+    note = ''
+    // 联网开着，或者消息里已经有工具调用时才声明工具。模型看到过工具调用、请求里却没有声明，
+    // 就会照着格式把调用写成正文，所以到最后一步也不撤掉工具定义，改为在工具结果里写明直接回答。
+    const withTools = loop.toolsEnabled || hasToolCalls(messages)
     const context: Context = {
       ...(loop.context.systemPrompt === undefined
         ? {}
         : { systemPrompt: loop.context.systemPrompt }),
       messages,
-      ...(finalStep || loop.tools === null ? {} : { tools: definitions }),
+      ...(withTools ? { tools: definitions } : {}),
     }
 
     const outcome = await streamTurn(
@@ -174,7 +196,6 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       }
     })
 
-    const limitReached = steps >= maxSteps
     if (finalStep) {
       for (const { call } of calls) {
         appendToolResult(
@@ -182,9 +203,7 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
           emptyOutcome(
             call.name,
             'error',
-            limitReached
-              ? '达到单轮步数上限，没有执行这个工具。'
-              : '这一步不带工具，没有执行这个调用。'
+            limitReached ? '达到单轮步数上限，没有执行这个工具。' : '这一步不再执行工具调用。'
           )
         )
       }
@@ -199,11 +218,15 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       return { type: 'done', stopReason: doneStopReason(message.stopReason), replay, usage }
     }
     if (message.stopReason === 'length') {
-      // 参数可能被截断，不执行。给每个调用返回一条错误结果，下一步不带工具，让模型直接给出结论。
+      // 参数可能被截断，不执行。给每个调用返回一条错误结果，下一步是最后一步，让模型直接给出结论。
       for (const { call } of calls) {
         appendToolResult(
           call,
-          emptyOutcome(call.name, 'error', '模型输出达到长度上限，工具参数可能不完整，没有执行。')
+          emptyOutcome(
+            call.name,
+            'error',
+            '模型输出达到长度上限，工具参数可能不完整，没有执行。请根据已有的信息直接回答。'
+          )
         )
       }
       conclude = true
@@ -211,17 +234,21 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       continue
     }
 
+    // 这一步执行完就到步数上限：在工具结果里写明，下一步是最后一步
+    note = steps + 1 >= maxSteps ? `\n\n${MAX_STEPS_NOTE}` : ''
+
     for (const { call, contentIndex } of calls) {
       if (loop.signal.aborted) {
         return { type: 'aborted' }
       }
       const index = allocator.indexOf(contentIndex)
 
-      let input: JsonValue
-      if (loop.tools === null) {
-        appendToolResult(call, emptyOutcome(call.name, 'error', '这一轮没有启用工具。'))
+      // 联网关着时不声明工具。模型仍然调用的话不发事件，只回一条错误结果。
+      if (!loop.toolsEnabled) {
+        appendToolResult(call, emptyOutcome(call.name, 'error', TOOLS_OFF_TEXT))
         continue
       }
+      let input: JsonValue
       try {
         input = validateToolCall(definitions, call) as JsonValue
       } catch (error) {
