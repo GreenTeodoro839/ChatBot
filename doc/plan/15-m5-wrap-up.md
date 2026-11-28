@@ -24,7 +24,7 @@
 
 ## 文档
 
-- 重写根目录的 `README.md`：功能、准备工作（Node 26、Docker）、配置说明、构建和启动、systemd 单元示例、反向代理和 HTTPS、安全说明（沙箱联网后能访问局域网）、怎么扩展沙箱镜像。
+- 重写根目录的 `README.md`：功能、准备工作（Node 26、Docker）、配置说明、构建和启动、systemd 单元示例、反向代理和 HTTPS、沙箱说明（默认联网，能访问局域网；怎么设资源上限）、怎么扩展沙箱镜像。
 - `deploy/chatbot.service`。
 
 ## 验证

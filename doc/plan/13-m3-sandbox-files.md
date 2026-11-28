@@ -15,9 +15,8 @@
 ```
 docker run -d --name chatbot-sb-<会话id> --label chatbot.sandbox=1 --init
   --cap-drop ALL --cap-add KILL --security-opt no-new-privileges
-  --memory 1g --memory-swap 1g --cpus 2 --pids-limit 256
-  --tmpfs /tmp:rw,size=512m,mode=1777 --tmpfs /dev/shm:rw,size=64m
-  --network none
+  --pids-limit 1024
+  --network chatbot-sandbox-net
   -v <数据目录>/workspaces/<会话id>/files:/home/agent/workspace
   -v <数据目录>/workspaces/<会话id>/uploads:/home/agent/workspace/uploads:ro
   -w /home/agent/workspace
@@ -27,7 +26,8 @@ docker run -d --name chatbot-sb-<会话id> --label chatbot.sandbox=1 --init
 - 主进程以 root 运行 `sleep infinity`。命令以宿主机上运行后端的那个 uid 执行，这样写进工作区的文件归后端的用户所有。`HOME` 指向容器里的 `/tmp/home`。
 - `CAP_KILL` 只用于一件事：超时或用户点停止时，以 root 身份执行 `pkill -KILL -U <uid>`，杀掉沙箱用户的全部进程。一个对话同一时间只跑一条命令，所以这样做不会误伤。
 - 执行命令的写法是 `docker exec --user <uid>:<gid> --workdir /home/agent/workspace -e HOME=/tmp/home -e LANG=C.UTF-8 <容器名> bash -lc <命令>`。命令作为独立的参数传入，宿主机上不过 shell。stdout 和 stderr 分开读，再合并成一路输出。
-- 联网：后端启动时建一个 bridge 网络 `chatbot-sandbox-net`。开关打开时执行 `docker network connect chatbot-sandbox-net <容器名>`，关闭时执行 `docker network disconnect -f`。
+- 联网：后端启动时建一个 bridge 网络 `chatbot-sandbox-net`，容器直接接在里面。开箱就能上网，也能访问局域网。没有联网开关。
+- 资源上限：内存和 CPU 默认不限，进程数上限 1024。配置里可以给内存和 CPU 设上限。
 - 回收：闲置超过 30 分钟（可配置）的容器停掉并删除，工作区目录保留。后端启动时清掉所有带标签的残留容器。删除会话时删除容器和整个工作区目录。
 - 镜像不存在或 Docker 不可用时，沙箱工具不注册，`/api/models` 里 `sandbox.available` 报 `false`，界面上给出提示。
 
@@ -69,10 +69,9 @@ docker run -d --name chatbot-sb-<会话id> --label chatbot.sandbox=1 --init
 - `view.ts` 加 `command` 和 `file` 两种步骤。折叠区的标题加一种「正在运行命令」。
 - `ReplyArea.tsx` 加 `CommandRow` 和 `FileRow`，用现有的 `.tool`、`.toolIcon`、`.toolBody`、`.chip` 类。命令输出默认折叠，点开后用现有的代码块样式（`.md-code-block`）显示。
 - 新增 `WorkspaceFiles.tsx`，放在回答下方显示 `done.files`，样子照现有的 `FileCard`，点击下载。
-- 模型菜单底部加「沙箱允许联网」开关。
 
 ## 验证
 
-`pnpm test` 里，沙箱的路径规则和输出截断有单元测试。Docker 可用时跑一遍真实容器的集成测试：启动、执行、超时杀进程、联网开关。
+`pnpm test` 里，沙箱的路径规则和输出截断有单元测试。Docker 可用时跑一遍真实容器的集成测试：启动、执行、超时杀进程、联网可用。
 
-浏览器里：上传 CSV，让模型统计并画图保存；命令步骤实时滚动输出；产出文件可下载；点停止后命令进程被杀；断网时 `curl` 失败，打开开关后成功；闲置容器被回收；删除对话后容器和工作区被清掉。新加的控件和页面原有风格一致。
+浏览器里：上传 CSV，让模型统计并画图保存；命令步骤实时滚动输出；产出文件可下载；点停止后命令进程被杀；沙箱里 `pip install` 和 `curl` 直接可用；闲置容器被回收；删除对话后容器和工作区被清掉。新加的控件和页面原有风格一致。

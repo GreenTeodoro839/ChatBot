@@ -11,7 +11,6 @@ type ChatRequest = {
   model: { provider: string; id: string }
   reasoning: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   tools: { web: boolean; sandbox: boolean }
-  sandboxNetwork: boolean
   client: { timeZone: string; locale: string; location: string | null }
   history: ChatTurn[]
   question: ChatQuestion
