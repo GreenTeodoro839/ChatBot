@@ -453,8 +453,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
-  const answer =
-    pendingText.length > 0 ? joinTextBlocks(pendingText, registry, streaming) : null
+  const answer = pendingText.length > 0 ? joinTextBlocks(pendingText, registry, streaming) : null
   return {
     steps,
     answer: answer && answer.text ? answer : null,
