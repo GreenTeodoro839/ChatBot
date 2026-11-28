@@ -33,7 +33,7 @@ type ChatQuestion = {
 - `history` 是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时，前端传截断后的路径，和现在 `regenerateReply`、`editMessage` 的做法一致。
 - 没有走完的轮次（出错、中途停止）`replay` 为 `null`，后端只用 `text` 重建上下文。
 - `client.reminder` 是前端用 `createLatestReminder()` 算出来的一行字：日期、星期、位置、平台、语言。后端原样放进系统提示词，这样地区数据不用搬到后端。
-- `reasoning` 是 `'off'` 时，后端不传推理档位。开关打开时带哪个档位，由 `GET /api/models` 里这个模型的 `levels[0]` 决定，优先 `high`。
+- `reasoning` 是 `'off'` 时，后端不传推理档位。开关打开时带用户选的档位。没选过时是 `GET /api/models` 里这个模型的 `levels[0]`，后端按 high、medium、low 的优先顺序排。
 
 ## 流式事件
 
