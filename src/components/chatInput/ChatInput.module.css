@@ -297,7 +297,7 @@
   }
 }
 
-/* 分段方案：胶囊主体负责开关，右侧箭头只负责打开档位菜单 */
+/* 多档位：胶囊主体负责开关，右侧箭头只负责打开档位菜单 */
 .splitToggle {
   gap: 0;
   padding: 0;
@@ -305,6 +305,7 @@
 
 .splitMain,
 .splitArrow {
+  position: relative;
   display: inline-flex;
   align-self: stretch;
   height: 100%;
@@ -315,11 +316,25 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+
+  /* 胶囊高度只有 34px，用不占布局的伪元素把热区补到 44px 高 */
+  &::after {
+    content: '';
+    position: absolute;
+    top: -5px;
+    bottom: -5px;
+  }
 }
 
 .splitMain {
   gap: 4px;
   padding: 0 2px 0 12px;
+
+  /* 向左扩 9px，和模型胶囊留 1px 以上间隙 */
+  &::after {
+    left: -9px;
+    right: 0;
+  }
 
   &:disabled {
     cursor: default;
@@ -329,103 +344,12 @@
 .splitArrow {
   justify-content: center;
   padding: 0 8px 0 2px;
-}
 
-.sliderTrigger {
-  display: inline-flex;
-}
-
-/* 滑块浮层：底色、圆角、阴影和菜单一致 */
-.sliderPopover {
-  position: fixed;
-  z-index: 900;
-  box-sizing: border-box;
-  width: 240px;
-  max-width: calc(100vw - 16px);
-  padding: 12px;
-  border-radius: 12px;
-  background-color: var(--dsw-specific-menu);
-  box-shadow:
-    0 0 1px rgba(0, 0, 0, 0.2),
-    0 0 4px rgba(0, 0, 0, 0.02),
-    0 12px 32px rgba(0, 0, 0, 0.08);
-}
-
-.sliderTrackWrap {
-  padding-top: 8px;
-  padding-bottom: 8px;
-  outline: none;
-  cursor: pointer;
-  touch-action: none;
-}
-
-.sliderTrack {
-  position: relative;
-  height: 4px;
-  border-radius: 2px;
-  background-color: var(--dsw-alias-interactive-bg-active);
-}
-
-.sliderFill {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  border-radius: 2px;
-  background-color: var(--dsw-alias-brand-primary);
-}
-
-.sliderStop {
-  position: absolute;
-  top: 50%;
-  width: 4px;
-  height: 4px;
-  margin: -2px 0 0 -2px;
-  border-radius: 50%;
-  background-color: var(--dsw-alias-border-l3);
-}
-
-.sliderStopPassed {
-  background-color: var(--dsw-static-neutral-bluish-00);
-}
-
-.sliderThumb {
-  position: absolute;
-  top: 50%;
-  box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  margin: -8px 0 0 -8px;
-  border: 2px solid var(--dsw-alias-brand-primary);
-  border-radius: 50%;
-  background-color: var(--dsw-static-neutral-bluish-00);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
-}
-
-.sliderTrackWrap:focus-visible .sliderThumb {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
-}
-
-.sliderLabels {
-  display: grid;
-  margin-top: 2px;
-}
-
-.sliderLabel {
-  overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.sliderLabelActive {
-  color: var(--dsw-alias-brand-text);
-  font-weight: 500;
+  /* 向右扩 9px，和智能搜索胶囊留 1px 以上间隙；两个热区在接缝处不重叠 */
+  &::after {
+    left: 0;
+    right: -9px;
+  }
 }
 
 .right {
