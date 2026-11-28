@@ -14,6 +14,7 @@
   ├ 工具     web_search / web_fetch（DeepSeek 接口）
   │          bash / list_dir / read_file / write_file（沙箱）
   ├ 沙箱     每个对话一个容器，工作区在 data/users/<用户id>/workspaces/<会话id>/
+  ├ 记忆     data/users/<用户id>/memory/memory.json，每轮请求时注入系统提示词
   └ 存储     data/users/<用户id>/{sessions,files,workspaces}
 ```
 
@@ -32,6 +33,7 @@
 | `server/src/search/` | 搜索和读网页的适配器 |
 | `server/src/sandbox/` | Docker 容器管理 |
 | `server/src/storage/` | 会话、附件、导入、工作区 |
+| `server/src/memory/` | 用户记忆的存储、提取和注入 |
 | `sandbox/` | 沙箱镜像的 Dockerfile、入口脚本和 `tools.py` |
 | `data/` | 运行数据，不进 git |
 | `doc/` | 本文档 |
