@@ -748,6 +748,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
   let frame = 0
+  let lastPersist = 0
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
@@ -790,6 +791,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           flush()
         } else {
           frame ||= requestAnimationFrame(flush)
+        }
+        // 定期落盘：刷新页面时 pagehide 里的异步写入来不及完成，已输出的内容会丢。
+        const now = Date.now()
+        if (now - lastPersist >= 500) {
+          lastPersist = now
+          flush()
+          persist(sessionId)
         }
       }
       if (reply.status !== 'error') {
