@@ -11,7 +11,9 @@ import type { ChatTool, ToolContext, ToolOutcome } from './index.ts'
 /** 联网工具：web_search 搜索、web_fetch 读网页正文。 */
 
 const MAX_SUMMARY_CHARS = 800
-const MAX_CONTENT_BYTES = 16 * 1024
+// DeepSeek 读网页接口返回的干净 Markdown 也经常超过 16 KB（实测 MDN 页面约 2.7 万字符），
+// 本地抓取更长，所以给模型看的正文上限提到 32 KB。
+const MAX_CONTENT_BYTES = 32 * 1024
 const MAX_ERROR_CHARS = 300
 
 const reasonOf = (error: unknown): string =>

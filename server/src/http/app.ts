@@ -25,7 +25,7 @@ import type { TurnRegistry } from '../chat/turns.ts'
 import { validateChatRequest } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
-import { createDeepSeekSearch } from '../search/deepseek.ts'
+import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
@@ -74,7 +74,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     deps.search === undefined
       ? config.search?.apiKey === undefined
         ? null
-        : createDeepSeekSearch({ apiKey: config.search.apiKey })
+        : createSearchAdapter(config)
       : deps.search
 
   const app = new Hono<AppEnv>()

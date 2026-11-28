@@ -234,8 +234,8 @@ test('web_fetch：按去掉片段的网址编号，返回标题和正文', async
   assert.equal(outcome.content, '[1] 页面标题\n    https://example.com/x?b=2&a=1\n\n# 正文\n\n内容')
 })
 
-test('web_fetch：正文截到约 16 KB 并标记，失败时 pages 为空', async () => {
-  const ctx = context(adapter({ fetch: async () => ({ title: 'T', content: 'a'.repeat(20_000) }) }))
+test('web_fetch：正文截到约 32 KB 并标记，失败时 pages 为空', async () => {
+  const ctx = context(adapter({ fetch: async () => ({ title: 'T', content: 'a'.repeat(40_000) }) }))
   const outcome = await webFetchTool.execute(
     call('web_fetch', { url: 'https://example.com/big' }),
     ctx,
@@ -243,7 +243,7 @@ test('web_fetch：正文截到约 16 KB 并标记，失败时 pages 为空', asy
   )
   assert.equal(outcome.status, 'done')
   const body = outcome.content.split('\n\n')[1] ?? ''
-  assert.equal(body.length, 16 * 1024)
+  assert.equal(body.length, 32 * 1024)
   assert.match(outcome.content, /（内容已截断）$/)
 
   const failed = await webFetchTool.execute(
