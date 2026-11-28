@@ -148,6 +148,11 @@ export const createModelRegistry = async (
     }
   }
 
+  // 搜索密钥也要从报错和日志里抹掉
+  if (config.search?.apiKey) {
+    apiKeys.push(config.search.apiKey)
+  }
+
   return {
     models: registry,
     providers,
@@ -157,7 +162,7 @@ export const createModelRegistry = async (
     modelsResponse: async () => {
       const result: ModelsResponse = {
         providers: [],
-        web: { available: false },
+        web: { available: config.search?.apiKey !== undefined },
         sandbox: { available: false },
         speech: { available: false },
       }

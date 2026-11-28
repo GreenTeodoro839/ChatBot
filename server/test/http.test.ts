@@ -44,6 +44,7 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
       models: [{ id: 'test-model' }],
     },
   ],
+  search: null,
   limits: {},
   ...overrides,
 })

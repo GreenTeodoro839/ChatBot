@@ -83,6 +83,7 @@ before(async () => {
         ],
       },
     ],
+    search: null,
     limits: {},
   }
   registry = await createModelRegistry(config)

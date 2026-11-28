@@ -51,6 +51,19 @@ export type AuthConfig = {
   password: string
 }
 
+/** 联网搜索用的密钥。没有这一节或没读到密钥时，联网搜索不可用。 */
+export type SearchConfig = {
+  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；没配时为 undefined */
+  apiKey?: string
+}
+
+export type LimitsConfig = {
+  maxTokens?: number
+  idleMs?: number
+  /** 单轮最多调用多少次模型，不写时用 32 */
+  maxSteps?: number
+}
+
 export type Config = {
   /** 配置文件自身的绝对路径 */
   path: string
@@ -61,7 +74,9 @@ export type Config = {
   /** null 表示不需要登录 */
   auth: AuthConfig | null
   providers: ProviderConfig[]
-  limits: { maxTokens?: number; idleMs?: number }
+  /** null 表示没有配置联网搜索 */
+  search: SearchConfig | null
+  limits: LimitsConfig
 }
 
 export class ConfigError extends Error {
@@ -199,6 +214,42 @@ const parseAuth = async (
   return { password: text }
 }
 
+/** 供应商和搜索共用的密钥读取：只认 apiKeyFile、apiKeyEnv。 */
+const parseApiKey = async (
+  record: Record<string, unknown>,
+  label: string,
+  configDir: string,
+  env: NodeJS.ProcessEnv
+): Promise<string | undefined> => {
+  if (record.apiKey !== undefined) {
+    throw new ConfigError(`配置项 ${label}.apiKey 不支持直接写密钥，请用 apiKeyFile 或 apiKeyEnv`)
+  }
+  if (record.apiKeyFile !== undefined && record.apiKeyEnv !== undefined) {
+    throw new ConfigError(`配置项 ${label} 的 apiKeyFile 和 apiKeyEnv 只能写一个`)
+  }
+  if (record.apiKeyFile !== undefined) {
+    const file = resolvePath(configDir, record.apiKeyFile, `${label}.apiKeyFile`)
+    return (await readTextFile(file, `${label}.apiKeyFile`)).trim() || undefined
+  }
+  if (record.apiKeyEnv !== undefined) {
+    const name = expectString(record.apiKeyEnv, `${label}.apiKeyEnv`)
+    return env[name]?.trim() || undefined
+  }
+  return undefined
+}
+
+const parseSearch = async (
+  value: unknown,
+  configDir: string,
+  env: NodeJS.ProcessEnv
+): Promise<SearchConfig | null> => {
+  if (value === undefined || value === null) {
+    return null
+  }
+  const search = expectRecord(value, 'search')
+  return { apiKey: await parseApiKey(search, 'search', configDir, env) }
+}
+
 const parseCost = (value: unknown, label: string): ModelCost => {
   const cost = expectRecord(value, label)
   return {
@@ -288,19 +339,7 @@ const parseProvider = async (
   if (!result.name) {
     result.name = result.id
   }
-  if (provider.apiKey !== undefined) {
-    throw new ConfigError(`配置项 ${label}.apiKey 不支持直接写密钥，请用 apiKeyFile 或 apiKeyEnv`)
-  }
-  if (provider.apiKeyFile !== undefined && provider.apiKeyEnv !== undefined) {
-    throw new ConfigError(`配置项 ${label} 的 apiKeyFile 和 apiKeyEnv 只能写一个`)
-  }
-  if (provider.apiKeyFile !== undefined) {
-    const file = resolvePath(configDir, provider.apiKeyFile, `${label}.apiKeyFile`)
-    result.apiKey = (await readTextFile(file, `${label}.apiKeyFile`)).trim() || undefined
-  } else if (provider.apiKeyEnv !== undefined) {
-    const name = expectString(provider.apiKeyEnv, `${label}.apiKeyEnv`)
-    result.apiKey = env[name]?.trim() || undefined
-  }
+  result.apiKey = await parseApiKey(provider, label, configDir, env)
   if (provider.compat !== undefined) {
     result.compat = expectRecord(provider.compat, `${label}.compat`)
   }
@@ -346,6 +385,7 @@ export const loadConfig = async (
   const staticDir =
     root.staticDir === undefined ? null : resolvePath(configDir, root.staticDir, 'staticDir')
   const auth = await parseAuth(root.auth, configDir, env)
+  const search = await parseSearch(root.search, configDir, env)
 
   if (!Array.isArray(root.providers)) {
     throw new ConfigError('配置项 providers 必须是数组')
@@ -366,7 +406,7 @@ export const loadConfig = async (
     providers.push(provider)
   }
 
-  const limits: Config['limits'] = {}
+  const limits: LimitsConfig = {}
   if (root.limits !== undefined) {
     const value = expectRecord(root.limits, 'limits')
     if (value.maxTokens !== undefined) {
@@ -374,6 +414,9 @@ export const loadConfig = async (
     }
     if (value.idleMs !== undefined) {
       limits.idleMs = expectPositiveInt(value.idleMs, 'limits.idleMs')
+    }
+    if (value.maxSteps !== undefined) {
+      limits.maxSteps = expectPositiveInt(value.maxSteps, 'limits.maxSteps')
     }
   }
 
@@ -383,5 +426,5 @@ export const loadConfig = async (
     throw new ConfigError(`无法创建 dataDir ${dataDir}`)
   }
 
-  return { path: filePath, listen, dataDir, staticDir, auth, providers, limits }
+  return { path: filePath, listen, dataDir, staticDir, auth, providers, search, limits }
 }

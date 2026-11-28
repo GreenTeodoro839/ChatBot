@@ -52,9 +52,17 @@ providers:
         # compat:
         #   supportsMidConvoSystemMessages: true
 
+# 联网搜索用的 DeepSeek 密钥。和供应商密钥一样只从文件或环境变量读，两者只能写一个。
+# 不写这一节、或者密钥读不到，就不提供联网搜索。
+# search:
+#   apiKeyFile: /tmp/api.key
+#   # apiKeyEnv: DEEPSEEK_SEARCH_API_KEY
+
 # 各类上限。
 limits:
   # 单次回答的输出上限，不写时用模型自己的 maxTokens。
   # maxTokens: 8192
   # 上游超过这么久没有任何事件就中止这一轮，单位毫秒，不写时 600000（10 分钟）。
   # idleMs: 600000
+  # 单轮最多调用多少次模型，一次算一步，不写时 32。达到上限后最后再调一次模型，不带工具。
+  # maxSteps: 32

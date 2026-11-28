@@ -1,0 +1,192 @@
+import { isRecord } from '../values.ts'
+import {
+  SearchTimeoutError,
+  type FetchedPageContent,
+  type RequestOptions,
+  type SearchAdapter,
+  type SearchItem,
+  type SearchOptions,
+} from './types.ts'
+
+/** DeepSeek 官方搜索接口。用 node 自带的 fetch，不引依赖。 */
+
+export const DEFAULT_SEARCH_TIMEOUT_MS = 60_000
+export const DEFAULT_SEARCH_COUNT = 10
+const MAX_SEARCH_COUNT = 50
+const MAX_QUERY_LENGTH = 128
+
+export type DeepSeekSearchOptions = {
+  apiKey: string
+  /** 默认 https://api.deepseek.com，测试里指向本地假服务 */
+  baseUrl?: string
+  timeoutMs?: number
+  fetch?: typeof globalThis.fetch
+}
+
+/** 服务返回了非 2xx，带上状态码，读网页的 403、404 据此给出更具体的说明。 */
+class SearchHttpError extends Error {
+  override name = 'SearchHttpError'
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+const secondsOf = (ms: number): string => {
+  const seconds = ms / 1000
+  return Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
+}
+
+const truncate = (text: string, max: number): string =>
+  text.length > max ? text.slice(0, max) : text
+
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+/** 只认 http 和 https 的网址，其余丢弃。 */
+export const isHttpUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+const nullableTextOf = (value: unknown): string | null =>
+  typeof value === 'string' && value !== '' ? value : null
+
+const errorDetail = async (response: Response): Promise<string> => {
+  let raw = ''
+  try {
+    raw = await response.text()
+  } catch {
+    return ''
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string') {
+      return parsed.error.message
+    }
+  } catch {
+    // 不是 JSON，按纯文本处理
+  }
+  return truncate(raw.trim(), 200)
+}
+
+const parseSearchResults = (value: unknown): SearchItem[] => {
+  if (!isRecord(value) || !Array.isArray(value.results)) {
+    throw new Error('搜索服务的响应格式不对')
+  }
+  const items: SearchItem[] = []
+  for (const raw of value.results) {
+    if (!isRecord(raw)) {
+      continue
+    }
+    const url = textOf(raw.url)
+    if (!isHttpUrl(url)) {
+      continue
+    }
+    items.push({
+      url,
+      title: textOf(raw.title),
+      snippet: textOf(raw.snippet),
+      summary: nullableTextOf(raw.summary),
+      siteName: nullableTextOf(raw.site_name),
+      siteIcon: nullableTextOf(raw.site_icon),
+      publishedAt: nullableTextOf(raw.date),
+    })
+  }
+  return items
+}
+
+const parseFetchedPage = (value: unknown): FetchedPageContent => {
+  if (!isRecord(value) || typeof value.content !== 'string') {
+    throw new Error('读取网页的响应格式不对')
+  }
+  return { title: textOf(value.title), content: value.content }
+}
+
+export const createDeepSeekSearch = (options: DeepSeekSearchOptions): SearchAdapter => {
+  const baseUrl = (options.baseUrl ?? 'https://api.deepseek.com').replace(/\/+$/, '')
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS
+  const fetchImpl = options.fetch ?? globalThis.fetch
+
+  const post = async (
+    path: string,
+    body: unknown,
+    label: string,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> => {
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    let response: Response
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${options.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: combined,
+      })
+    } catch (error) {
+      // 外部中止（用户停止）原样抛出，由调用方判断
+      if (signal?.aborted) {
+        throw error
+      }
+      if (timeout.aborted) {
+        throw new SearchTimeoutError(`${label}超时：${secondsOf(timeoutMs)} 秒内没有响应`)
+      }
+      throw new Error(`${label}失败：无法连接搜索服务（${reasonOf(error)}）`)
+    }
+    if (!response.ok) {
+      const detail = await errorDetail(response)
+      const suffix = detail === '' ? '' : `：${detail}`
+      throw new SearchHttpError(`${label}失败（${response.status}）${suffix}`, response.status)
+    }
+    try {
+      return (await response.json()) as unknown
+    } catch {
+      throw new Error(`${label}失败：搜索服务返回的不是合法 JSON`)
+    }
+  }
+
+  return {
+    search: async (query, searchOptions: SearchOptions = {}) => {
+      const length = [...query].length
+      if (length === 0 || length > MAX_QUERY_LENGTH) {
+        throw new Error(`搜索关键词长度必须在 1 到 ${MAX_QUERY_LENGTH} 个字符之间`)
+      }
+      const count = Math.min(
+        MAX_SEARCH_COUNT,
+        Math.max(1, Math.floor(searchOptions.count ?? DEFAULT_SEARCH_COUNT))
+      )
+      const value = await post('/v1/tools/search', { query, count }, '搜索', searchOptions.signal)
+      return parseSearchResults(value)
+    },
+
+    fetch: async (url: string, fetchOptions: RequestOptions = {}) => {
+      if (!isHttpUrl(url)) {
+        throw new Error('只支持 http 和 https 的网址')
+      }
+      try {
+        const value = await post('/v1/tools/fetch', { url }, '读取网页', fetchOptions.signal)
+        return parseFetchedPage(value)
+      } catch (error) {
+        if (error instanceof SearchHttpError && error.status === 403) {
+          throw new Error('读取网页失败：被安全策略拦截')
+        }
+        if (error instanceof SearchHttpError && error.status === 404) {
+          throw new Error('读取网页失败：取不到正文')
+        }
+        throw error
+      }
+    },
+  }
+}

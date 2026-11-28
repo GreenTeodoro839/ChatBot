@@ -1,0 +1,207 @@
+import { strict as assert } from 'node:assert'
+import { after, before, test } from 'node:test'
+import { createDeepSeekSearch, isHttpUrl } from '../src/search/deepseek.ts'
+import { SearchTimeoutError } from '../src/search/types.ts'
+import { startFakeUpstream, type FakeUpstream } from './fake-upstream.ts'
+
+/** 搜索适配器：用本地假服务模拟 DeepSeek 的搜索和读网页接口。 */
+
+let upstream: FakeUpstream
+let search: ReturnType<typeof createDeepSeekSearch>
+
+const json = (value: unknown): string => JSON.stringify(value)
+
+before(async () => {
+  upstream = await startFakeUpstream(async ({ request, res }) => {
+    const query = typeof request.body.query === 'string' ? request.body.query : ''
+    const url = typeof request.body.url === 'string' ? request.body.url : ''
+    if (request.path === '/v1/tools/search') {
+      if (query === 'empty') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(json({ results: [] }))
+        return
+      }
+      if (query === 'badbody') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(json({ nope: true }))
+        return
+      }
+      if (query === 'fail') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(json({ error: { message: 'invalid key', type: 'auth', code: '401' } }))
+        return
+      }
+      if (query === 'slow') {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(json({ results: [] }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        json({
+          results: [
+            {
+              title: '第一条',
+              url: 'https://example.com/a',
+              snippet: '摘要一',
+              summary: '详细摘要一',
+              site_name: 'Example',
+              site_icon: 'https://example.com/icon.png',
+              date: '2026-11-01',
+              rerank_score: 0.9,
+              authority: 1,
+              content: '正文一',
+            },
+            {
+              title: '第二条',
+              url: 'http://example.org/b',
+              snippet: '',
+              summary: null,
+              site_name: null,
+              site_icon: null,
+              date: null,
+            },
+            { title: '不是网页', url: 'ftp://example.com/file', snippet: '', summary: null },
+            { title: '假网址', url: 'javascript:alert(1)', snippet: '', summary: null },
+            { title: '没有网址', snippet: '', summary: null },
+          ],
+        })
+      )
+      return
+    }
+    if (request.path === '/v1/tools/fetch') {
+      if (url === 'https://example.com/blocked') {
+        res.writeHead(403, { 'content-type': 'application/json' })
+        res.end(json({ error: { message: 'blocked' } }))
+        return
+      }
+      if (url === 'https://example.com/missing') {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(json({ error: { message: 'not found' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(json({ title: '读到的标题', content: '# 正文\n\n内容' }))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(json({ error: { message: 'unknown path' } }))
+  })
+  search = createDeepSeekSearch({
+    apiKey: 'search-test-key',
+    baseUrl: upstream.url,
+    timeoutMs: 1000,
+  })
+})
+
+after(async () => {
+  await upstream.close()
+})
+
+test('搜索：请求头和请求体正确，正常响应映射成结果', async () => {
+  const results = await search.search('最新消息', { count: 5 })
+  const request = upstream.requests.filter((item) => item.path === '/v1/tools/search').at(-1)
+  assert.ok(request)
+  assert.equal(request.headers.authorization, 'Bearer search-test-key')
+  assert.equal(request.headers['content-type'], 'application/json')
+  assert.deepEqual(request.body, { query: '最新消息', count: 5 })
+
+  // 只有 http 和 https 的结果保留
+  assert.equal(results.length, 2)
+  assert.deepEqual(results[0], {
+    url: 'https://example.com/a',
+    title: '第一条',
+    snippet: '摘要一',
+    summary: '详细摘要一',
+    siteName: 'Example',
+    siteIcon: 'https://example.com/icon.png',
+    publishedAt: '2026-11-01',
+  })
+  assert.deepEqual(results[1], {
+    url: 'http://example.org/b',
+    title: '第二条',
+    snippet: '',
+    summary: null,
+    siteName: null,
+    siteIcon: null,
+    publishedAt: null,
+  })
+})
+
+test('搜索：不传 count 时默认 10，空结果返回空数组', async () => {
+  assert.deepEqual(await search.search('empty'), [])
+  const request = upstream.requests.filter((item) => item.path === '/v1/tools/search').at(-1)
+  assert.deepEqual(request?.body, { query: 'empty', count: 10 })
+})
+
+test('搜索：错误体里的说明会带上', async () => {
+  await assert.rejects(search.search('fail'), /搜索失败（401）：invalid key/)
+})
+
+test('搜索：响应格式不对时报错', async () => {
+  await assert.rejects(search.search('badbody'), /响应格式不对/)
+})
+
+test('搜索：超时抛 SearchTimeoutError', async () => {
+  const short = createDeepSeekSearch({
+    apiKey: 'search-test-key',
+    baseUrl: upstream.url,
+    timeoutMs: 50,
+  })
+  await assert.rejects(short.search('slow'), (error: unknown) => {
+    assert.ok(error instanceof SearchTimeoutError)
+    assert.match(error.message, /超时/)
+    return true
+  })
+})
+
+test('搜索：网络不通时报出可读的错误', async () => {
+  const broken = createDeepSeekSearch({
+    apiKey: 'search-test-key',
+    baseUrl: 'http://127.0.0.1:1',
+    timeoutMs: 1000,
+  })
+  await assert.rejects(broken.search('任意'), /无法连接搜索服务/)
+})
+
+test('搜索：查询词长度不合格时不发请求', async () => {
+  const before = upstream.requests.length
+  await assert.rejects(search.search(''), /1 到 128/)
+  await assert.rejects(search.search('x'.repeat(129)), /1 到 128/)
+  assert.equal(upstream.requests.length, before)
+})
+
+test('读网页：请求体是网址，返回标题和正文', async () => {
+  const page = await search.fetch('https://example.com/article')
+  const request = upstream.requests.filter((item) => item.path === '/v1/tools/fetch').at(-1)
+  assert.deepEqual(request?.body, { url: 'https://example.com/article' })
+  assert.deepEqual(page, { title: '读到的标题', content: '# 正文\n\n内容' })
+})
+
+test('读网页：403 和 404 有单独的说明', async () => {
+  await assert.rejects(search.fetch('https://example.com/blocked'), /被安全策略拦截/)
+  await assert.rejects(search.fetch('https://example.com/missing'), /取不到正文/)
+})
+
+test('读网页：非 http 和 https 的网址直接拒绝', async () => {
+  await assert.rejects(search.fetch('file:///etc/passwd'), /只支持 http 和 https/)
+})
+
+test('外部中止原样抛出，不算超时', async () => {
+  const controller = new AbortController()
+  const pending = search.search('slow', { signal: controller.signal })
+  controller.abort()
+  await assert.rejects(pending, (error: unknown) => {
+    assert.equal(error instanceof SearchTimeoutError, false)
+    return true
+  })
+})
+
+test('isHttpUrl 只认 http 和 https', () => {
+  assert.equal(isHttpUrl('https://example.com'), true)
+  assert.equal(isHttpUrl('http://example.com'), true)
+  assert.equal(isHttpUrl('ftp://example.com'), false)
+  assert.equal(isHttpUrl('javascript:alert(1)'), false)
+  assert.equal(isHttpUrl('not a url'), false)
+})

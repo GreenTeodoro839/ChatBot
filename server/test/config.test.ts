@@ -64,6 +64,7 @@ providers: []
   const config = await loadConfig(file)
   assert.equal(config.auth, null)
   assert.equal(config.staticDir, null)
+  assert.equal(config.search, null)
   assert.deepEqual(config.limits, {})
   assert.deepEqual(config.listen, { host: '0.0.0.0', port: 1234 })
 })
@@ -233,10 +234,12 @@ listen: 127.0.0.1:8790
 dataDir: ./data
 limits:
   idleMs: 1234
+  maxSteps: 8
 providers: []
 `)
   const config = await loadConfig(ok)
   assert.equal(config.limits.idleMs, 1234)
+  assert.equal(config.limits.maxSteps, 8)
 
   const bad = writeConfig(`
 listen: 127.0.0.1:8790
@@ -246,6 +249,83 @@ limits:
 providers: []
 `)
   await assert.rejects(loadConfig(bad), /limits\.idleMs/)
+
+  const badSteps = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+limits:
+  maxSteps: 0
+providers: []
+`)
+  await assert.rejects(loadConfig(badSteps), /limits\.maxSteps/)
+})
+
+test('search 从文件或环境变量读密钥，缺失时算作未配置', async () => {
+  writeFileSync(path.join(dir, 'search.key'), 'search-file-key\n')
+  const fromFile = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyFile: ./search.key
+providers: []
+`)
+  )
+  assert.deepEqual(fromFile.search, { apiKey: 'search-file-key' })
+
+  const fromEnv = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyEnv: SEARCH_KEY
+providers: []
+`),
+    { SEARCH_KEY: 'env-search-key' }
+  )
+  assert.deepEqual(fromEnv.search, { apiKey: 'env-search-key' })
+
+  const missing = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyEnv: MISSING_SEARCH_KEY
+providers: []
+`),
+    {}
+  )
+  assert.deepEqual(missing.search, { apiKey: undefined })
+})
+
+test('search 的密钥写法和供应商一致：不认 apiKey，两个来源只能写一个', async () => {
+  const direct = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKey: secret
+providers: []
+`)
+  await assert.rejects(loadConfig(direct), /search\.apiKey.*apiKeyFile 或 apiKeyEnv/)
+
+  const both = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyFile: ./search.key
+  apiKeyEnv: SEARCH_KEY
+providers: []
+`)
+  await assert.rejects(loadConfig(both), /search.*只能写一个/)
+
+  const missingFile = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+search:
+  apiKeyFile: ./no-such.key
+providers: []
+`)
+  await assert.rejects(loadConfig(missingFile), /no-such\.key/)
 })
 
 test('配置路径：命令行优先于环境变量，环境变量优先于默认值', () => {

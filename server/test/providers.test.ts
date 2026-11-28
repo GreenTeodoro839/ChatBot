@@ -17,13 +17,18 @@ const provider = (overrides: Partial<ProviderConfig> = {}): ProviderConfig => ({
   ...overrides,
 })
 
-const config = (providers: ProviderConfig[], maxTokens?: number): Config => ({
+const config = (
+  providers: ProviderConfig[],
+  maxTokens?: number,
+  search: Config['search'] = null
+): Config => ({
   path: '/tmp/config.yaml',
   listen: { host: '127.0.0.1', port: 8790 },
   dataDir: '/tmp',
   staticDir: null,
   auth: null,
   providers,
+  search,
   limits: maxTokens === undefined ? {} : { maxTokens },
 })
 
@@ -165,6 +170,18 @@ test('/api/models 的档位、canDisable 和 available', async () => {
   assert.deepEqual(response.web, { available: false })
   assert.deepEqual(response.sandbox, { available: false })
   assert.deepEqual(response.speech, { available: false })
+})
+
+test('配了搜索密钥时 web.available 为 true，密钥也进抹除名单', async () => {
+  const registry = await createModelRegistry(
+    config([provider({ models: [{ id: 'deepseek-flash' }] })], undefined, {
+      apiKey: 'search-key',
+    }),
+    { loadApi, lookupBuiltin: () => deepseekFlash }
+  )
+  const response = await registry.modelsResponse()
+  assert.deepEqual(response.web, { available: true })
+  assert.ok(registry.apiKeys.includes('search-key'))
 })
 
 test('注册表按 provider 和 id 找到模型', async () => {
