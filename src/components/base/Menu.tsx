@@ -34,16 +34,23 @@ export const Menu = ({
   groups,
   side = 'bottom',
   maxHeight,
+  onOpenChange,
   children,
 }: {
   options?: MenuOption[]
   groups?: MenuGroup[]
   side?: Side
   maxHeight?: number
+  /** 展开状态变化时通知调用方，例如让触发元素在菜单打开期间保持可见 */
+  onOpenChange?: (open: boolean) => void
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
 }) => {
   const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    onOpenChange?.(next)
+  }
+  const close = () => changeOpen(false)
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
@@ -65,7 +72,7 @@ export const Menu = ({
         if (option.disabled) {
           return
         }
-        setOpen(false)
+        changeOpen(false)
         option.onSelect()
       }}
     >
@@ -87,7 +94,7 @@ export const Menu = ({
   return (
     <>
       <span ref={anchorRef} className={styles.anchor}>
-        {children({ open, toggle: () => setOpen((value) => !value) })}
+        {children({ open, toggle: () => changeOpen(!open) })}
       </span>
       {open
         ? createPortal(

@@ -45,6 +45,12 @@
   margin-left: 4px;
 }
 
+/* 菜单打开期间保持「…」可见：鼠标移出会话项后它若变回 display: none，
+   锚点会塌成 0×0，浮层被重新定位到视口左上角。 */
+.item.menuOpen .action {
+  display: flex;
+}
+
 .renameInput {
   box-sizing: border-box;
   width: 100%;
