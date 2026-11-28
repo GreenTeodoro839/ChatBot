@@ -54,7 +54,7 @@ type ChatQuestion = {
 | `error`                                            | `kind`、`message`                                                         | 出错，流随即结束                                                                                |
 
 - `index` 在一轮之内连续递增。pi-ai 每次调模型给出的 `contentIndex` 都从 0 开始，后端要换算。
-- `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限时，后端最后再调一次模型，不带工具，让它直接给出结论。
+- `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限，或者模型的输出被截断却带着工具调用时，后端最后再调一次模型，不带工具，让它直接给出结论。
 - `done.files` 是本轮在工作区里新增或修改的文件，每项是 `{ path, size, mtime }`。
 - 用户点停止或断开连接时，后端中止这一轮，流直接结束，不发 `done`，前端把回复标成已停止。停止也可以走 `POST /api/chat/:turnId/stop`，因为反向代理不一定把浏览器的断开及时传到后端。
 - `error.kind` 有这几种：`model_not_found`、`provider_unconfigured`、`provider_auth`、`rate_limited`、`provider_error`、`network`、`context_overflow`、`bad_request`、`sandbox_unavailable`、`search_unavailable`、`internal`。
@@ -62,12 +62,23 @@ type ChatQuestion = {
 
 响应头带 `Cache-Control: no-cache, no-transform` 和 `X-Accel-Buffering: no`。每 15 秒发一条 SSE 注释作心跳，避免反向代理缓冲或掐断连接。
 
+### 工具事件
+
+M2 起有联网的两个工具，细节见 [12-m2-tools-search.md](12-m2-tools-search.md)。
+
+- `tool_start` 在参数校验通过之后才发。没通过校验的调用（未知工具、参数不合法）没有事件，只给模型一条错误结果。
+- 工具调用块的 `index` 是它的 `contentIndex` 首次出现时分配到的序号，`tool_start`、`tool_update`、`tool_end` 用同一个。
+- `web_search`：`input` 是 `{ query }`。成功时 `tool_end` 的 `sources` 是结果数组，没有结果是空数组，`pages` 为 `null`。失败或超时时 `status` 是 `error` 或 `timeout`，`sources` 是空数组。
+- `web_fetch`：`input` 是 `{ url }`。成功时 `pages` 是 `[{ url, title }]`，`url` 是去掉 `#片段` 的请求网址，`sources` 为 `null`。失败时 `pages` 是空数组。
+- 联网工具不发 `tool_update`，`exitCode` 是 `null`。`output` 成功时是空字符串，失败时是一句说明。
+- 搜索密钥无效或余额不足时，先发当前工具的 `tool_end`（`status` 为 `error`），再发 `kind` 为 `search_unavailable` 的 `error`。
+
 ## 历史回放（replay）
 
-一轮正常结束时，后端把这一轮实际发给 pi-ai 的消息原样放进 `done.replay`，包括两类：
+一轮正常结束时，后端把这一轮实际发给 pi-ai 的消息原样放进 `done.replay`。调过工具的一轮里，下面两类按顺序交替出现：
 
 - 模型的输出块：正文、带签名的思考块、工具调用（含签名）。
-- 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断到约 16 KB。
+- 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断，搜索摘要 800 字，网页正文约 16 KB。
 
 前端把它当作不透明数据存在 `AssistantMessage.replay` 上，下次请求原样带回。后端用它重建 `Context.messages`，签名不会丢，Anthropic、Gemini 这些要求回传思考签名的接口也能续上。前端不需要理解里面的内容。
 
