@@ -24,19 +24,42 @@ export type StreamCall = (
 
 export type Emit = (event: ChatEvent) => Promise<void> | void
 
+/** 空闲看门狗：超过 idleMs 没有收到任何 pi-ai 事件时调用 abort。 */
+export type IdleGuard = {
+  idleMs: number
+  abort: () => void
+}
+
 export type TurnOutcome =
   | { type: 'done'; message: AssistantMessage }
   | { type: 'error'; message: AssistantMessage }
   | { type: 'aborted' }
+  | { type: 'idle' }
 
 export const streamTurn = async (
   call: StreamCall,
   model: Model<Api>,
   context: Context,
   options: SimpleStreamOptions,
-  emit: Emit
+  emit: Emit,
+  idle?: IdleGuard
 ): Promise<TurnOutcome> => {
   const stream = call(model, context, options)
+  let idleFired = false
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  const touch = (): void => {
+    if (!idle) {
+      return
+    }
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+    }
+    idleTimer = setTimeout(() => {
+      idleFired = true
+      idle.abort()
+    }, idle.idleMs)
+  }
+  touch()
   /** pi-ai 的 contentIndex 每次调模型都从 0 开始，换算成一轮之内连续的序号。 */
   const indexes = new Map<number, number>()
   let nextIndex = 0
@@ -51,44 +74,55 @@ export const streamTurn = async (
     return assigned
   }
 
-  for await (const event of stream) {
-    switch (event.type) {
-      case 'thinking_start':
-        await emit({ type: 'thinking_start', index: indexOf(event.contentIndex) })
-        break
-      case 'thinking_delta':
-        await emit({
-          type: 'thinking_delta',
-          index: indexOf(event.contentIndex),
-          delta: event.delta,
-        })
-        break
-      case 'thinking_end':
-        await emit({ type: 'thinking_end', index: indexOf(event.contentIndex) })
-        break
-      case 'text_start':
-        await emit({ type: 'text_start', index: indexOf(event.contentIndex) })
-        break
-      case 'text_delta':
-        await emit({ type: 'text_delta', index: indexOf(event.contentIndex), delta: event.delta })
-        break
-      case 'text_end':
-        await emit({ type: 'text_end', index: indexOf(event.contentIndex) })
-        break
-      default:
-        // start / done / toolcall_*：M1 只出文字和思考，工具事件留给 M2
-        break
+  try {
+    for await (const event of stream) {
+      // start、done 这些被 switch 跳过的事件也算活动
+      touch()
+      switch (event.type) {
+        case 'thinking_start':
+          await emit({ type: 'thinking_start', index: indexOf(event.contentIndex) })
+          break
+        case 'thinking_delta':
+          await emit({
+            type: 'thinking_delta',
+            index: indexOf(event.contentIndex),
+            delta: event.delta,
+          })
+          break
+        case 'thinking_end':
+          await emit({ type: 'thinking_end', index: indexOf(event.contentIndex) })
+          break
+        case 'text_start':
+          await emit({ type: 'text_start', index: indexOf(event.contentIndex) })
+          break
+        case 'text_delta':
+          await emit({ type: 'text_delta', index: indexOf(event.contentIndex), delta: event.delta })
+          break
+        case 'text_end':
+          await emit({ type: 'text_end', index: indexOf(event.contentIndex) })
+          break
+        default:
+          // start / done / toolcall_*：M1 只出文字和思考，工具事件留给 M2
+          break
+      }
+    }
+
+    const message = await stream.result()
+    if (idleFired) {
+      return { type: 'idle' }
+    }
+    if (message.stopReason === 'aborted') {
+      return { type: 'aborted' }
+    }
+    if (message.stopReason === 'error') {
+      return { type: 'error', message }
+    }
+    return { type: 'done', message }
+  } finally {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
     }
   }
-
-  const message = await stream.result()
-  if (message.stopReason === 'aborted') {
-    return { type: 'aborted' }
-  }
-  if (message.stopReason === 'error') {
-    return { type: 'error', message }
-  }
-  return { type: 'done', message }
 }
 
 export const usageEvent = (usage: Usage): ChatEvent => ({

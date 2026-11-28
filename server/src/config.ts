@@ -61,7 +61,7 @@ export type Config = {
   /** null 表示不需要登录 */
   auth: AuthConfig | null
   providers: ProviderConfig[]
-  limits: { maxTokens?: number }
+  limits: { maxTokens?: number; idleMs?: number }
 }
 
 export class ConfigError extends Error {
@@ -371,6 +371,9 @@ export const loadConfig = async (
     const value = expectRecord(root.limits, 'limits')
     if (value.maxTokens !== undefined) {
       limits.maxTokens = expectPositiveInt(value.maxTokens, 'limits.maxTokens')
+    }
+    if (value.idleMs !== undefined) {
+      limits.idleMs = expectPositiveInt(value.idleMs, 'limits.idleMs')
     }
   }
 

@@ -179,6 +179,56 @@ test('出错时返回最终消息，交给上层归类', async () => {
   }
 })
 
+test('上游长时间没有事件时触发空闲看门狗', async () => {
+  let release: () => void = () => undefined
+  const final = message({ stopReason: 'aborted' })
+  const stuck: ModelStream = {
+    async *[Symbol.asyncIterator]() {
+      yield event({ type: 'text_delta', contentIndex: 0, delta: '半', partial: message() })
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    },
+    result: async () => final,
+  }
+  const outcome = await streamTurn(
+    () => stuck,
+    model,
+    { messages: [] },
+    {},
+    () => undefined,
+    { idleMs: 20, abort: () => release() }
+  )
+  assert.equal(outcome.type, 'idle')
+})
+
+test('每隔一段时间有事件时看门狗不会触发', async () => {
+  const final = message()
+  const slow: ModelStream = {
+    async *[Symbol.asyncIterator]() {
+      yield event({ type: 'text_start', contentIndex: 0, partial: message() })
+      await new Promise((resolve) => {
+        setTimeout(resolve, 15)
+      })
+      yield event({ type: 'text_delta', contentIndex: 0, delta: 'a', partial: message() })
+      await new Promise((resolve) => {
+        setTimeout(resolve, 15)
+      })
+      yield event({ type: 'text_end', contentIndex: 0, content: 'a', partial: message() })
+    },
+    result: async () => final,
+  }
+  const outcome = await streamTurn(
+    () => slow,
+    model,
+    { messages: [] },
+    {},
+    () => undefined,
+    { idleMs: 50, abort: () => assert.fail('不应触发看门狗') }
+  )
+  assert.equal(outcome.type, 'done')
+})
+
 test('调用参数原样传给模型流', async () => {
   let received:
     | { model: unknown; context: Context; options: SimpleStreamOptions | undefined }

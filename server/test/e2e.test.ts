@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -123,6 +124,8 @@ providers:
     models:
       - id: deepseek-flash
       - id: deepseek-v4-pro
+limits:
+  idleMs: 1000
 `
   )
   const config = await loadConfig(path.join(workDir, 'config.yaml'))
@@ -185,11 +188,15 @@ type SseSession = {
   abort: () => void
 }
 
-const openChat = async (request: ChatRequest): Promise<SseSession> => {
+const openChat = async (
+  request: ChatRequest,
+  base: string = baseUrl,
+  sessionCookie: string = cookie
+): Promise<SseSession> => {
   const controller = new AbortController()
-  const response = await fetch(`${baseUrl}/api/chat`, {
+  const response = await fetch(`${base}/api/chat`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', cookie },
+    headers: { 'content-type': 'application/json', cookie: sessionCookie },
     body: JSON.stringify(request),
     signal: controller.signal,
   })
@@ -444,6 +451,32 @@ test('浏览器断开连接后上游请求被中止', async () => {
   await waitFor(() => turns.size() === 0)
 })
 
+test('上游停滞超过 idleMs：中止上游并报 provider_error', async () => {
+  const session = await openChat(chatRequest('slow idle'))
+  assert.equal((await session.next())?.type, 'start')
+  assert.equal((await session.next())?.type, 'title')
+  assert.equal((await session.next())?.type, 'text_start')
+  assert.equal((await session.next())?.type, 'text_delta')
+
+  const before = slowConnections.filter((record) => record.closed).length
+  const started = Date.now()
+  const error = await session.next()
+  const elapsed = Date.now() - started
+  assert.ok(error, '应该收到 error 事件')
+  assert.equal(error.type, 'error')
+  if (error.type === 'error') {
+    assert.equal(error.kind, 'provider_error')
+    assert.equal(error.message, '上游已经 1 秒没有任何输出')
+  }
+  assert.ok(elapsed >= 800, `应该等满 idleMs 左右，实际 ${elapsed}ms`)
+  assert.equal(
+    session.events.some((event) => event.type === 'done'),
+    false
+  )
+  await waitFor(() => slowConnections.filter((record) => record.closed).length > before)
+  await waitFor(() => turns.size() === 0)
+})
+
 test('各类供应商错误在流里归类', async () => {
   const cases: Array<[string, string]> = [
     ['err401', 'provider_auth'],
@@ -504,4 +537,79 @@ test('deepseek-v4-pro 走同一个供应商', async () => {
   // pro 的档位是 off/high/max，high 的预算是有的
   const thinking = request.thinking as { type?: string }
   assert.equal(thinking.type, 'enabled')
+})
+
+test('服务收到退出信号时中止进行中的轮次', async () => {
+  const serverDir = path.resolve(import.meta.dirname, '..')
+  const childConfig = path.join(workDir, 'shutdown.yaml')
+  writeFileSync(
+    childConfig,
+    `
+listen: 127.0.0.1:0
+dataDir: ./data-shutdown
+auth:
+  password: shutdown-secret
+providers:
+  - id: deepseek
+    name: DeepSeek
+    api: anthropic-messages
+    baseUrl: ${upstream.url}
+    apiKeyFile: ./api.key
+    models:
+      - id: deepseek-flash
+`
+  )
+  const child = spawn(
+    process.execPath,
+    [path.join(serverDir, 'src/main.ts'), '--config', childConfig],
+    { cwd: serverDir, stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+  let output = ''
+  let port = 0
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('exit', (code) => resolve(code))
+  })
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`子进程没有启动：${output}`)), 8000)
+    const onData = (chunk: Buffer): void => {
+      output += chunk.toString()
+      const match = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(output)
+      if (match) {
+        port = Number(match[1])
+        clearTimeout(timer)
+        resolve()
+      }
+    }
+    child.stdout?.on('data', onData)
+    child.stderr?.on('data', onData)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      reject(new Error(`子进程提前退出：${output}`))
+    })
+  })
+
+  const childBase = `http://127.0.0.1:${port}`
+  const login = await fetch(`${childBase}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'shutdown-secret' }),
+  })
+  assert.equal(login.status, 204)
+  const childCookie = (login.headers.getSetCookie()[0] ?? '').split(';')[0]
+
+  const session = await openChat(chatRequest('slow shutdown'), childBase, childCookie)
+  assert.equal((await session.next())?.type, 'start')
+  assert.equal((await session.next())?.type, 'title')
+  assert.equal((await session.next())?.type, 'text_start')
+  assert.equal((await session.next())?.type, 'text_delta')
+  const before = slowConnections.filter((record) => record.closed).length
+
+  child.kill('SIGTERM')
+  assert.equal(await exited, 0)
+  const rest = await drain(session)
+  assert.equal(
+    rest.some((event) => event.type === 'done' || event.type === 'error'),
+    false
+  )
+  await waitFor(() => slowConnections.filter((record) => record.closed).length > before)
 })

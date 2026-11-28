@@ -44,6 +44,7 @@ export type AppDeps = {
   bodyLimit?: number
   heartbeatMs?: number
   timeoutMs?: number
+  idleMs?: number
   now?: () => number
 }
 
@@ -59,6 +60,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const heartbeatMs = deps.heartbeatMs ?? 15_000
   const timeoutMs = deps.timeoutMs ?? 60_000
+  const idleMs = deps.idleMs ?? config.limits.idleMs ?? 600_000
   const now = deps.now ?? Date.now
   const limiter = createLoginLimiter({ now })
   const staticRoot = deps.staticRoot === undefined ? config.staticDir : deps.staticRoot
@@ -234,8 +236,19 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           model,
           context,
           options,
-          emit
+          emit,
+          { idleMs, abort: () => controller.abort() }
         )
+        if (outcome.type === 'idle') {
+          const seconds = idleMs / 1000
+          const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
+          await emit({
+            type: 'error',
+            kind: 'provider_error',
+            message: `上游已经 ${label} 秒没有任何输出`,
+          })
+          return
+        }
         if (outcome.type === 'aborted' || controller.signal.aborted) {
           return
         }

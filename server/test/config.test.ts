@@ -227,6 +227,27 @@ providers:
   await assert.rejects(loadConfig(file), /档位 ultra 不认识/)
 })
 
+test('limits 可以配置 idleMs，类型不对时报错', async () => {
+  const ok = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+limits:
+  idleMs: 1234
+providers: []
+`)
+  const config = await loadConfig(ok)
+  assert.equal(config.limits.idleMs, 1234)
+
+  const bad = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+limits:
+  idleMs: 0
+providers: []
+`)
+  await assert.rejects(loadConfig(bad), /limits\.idleMs/)
+})
+
 test('配置路径：命令行优先于环境变量，环境变量优先于默认值', () => {
   assert.equal(
     resolveConfigPath(['--config', './a.yaml'], { CHATBOT_CONFIG: './b.yaml' }),
