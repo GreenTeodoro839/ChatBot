@@ -1,4 +1,4 @@
-// 同时启动前端开发服务器和后端占位服务；任一进程退出或收到信号时一起结束。
+// 同时启动前端开发服务器和后端；任一进程退出或收到信号时一起结束。
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
