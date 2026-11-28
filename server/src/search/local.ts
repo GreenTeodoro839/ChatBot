@@ -137,12 +137,12 @@ const decodeEntities = (text: string): string =>
     .replace(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(Number(decimal)))
     .replace(/&amp;/gi, '&')
 
-const titleOf = (html: string, fallback: string): string => {
+/** 只取 <title>；没有就留空，由 tools/web.ts 回退到请求的网址（重定向后不会串）。 */
+const titleOf = (html: string): string => {
   const match = /<title[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)
-  const title = decodeEntities(match?.[1] ?? '')
+  return decodeEntities(match?.[1] ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-  return title === '' ? fallback : title
 }
 
 /** Elements that never take a closing tag, so they do not grow the lexical stack. */
@@ -628,10 +628,10 @@ export const createLocalFetch = (options: LocalFetchOptions = {}): FetchProvider
         parseCharset(contentType) ?? (kind === 'html' ? sniffCharset(bytes) : undefined)
       const text = decoderFor(charset).decode(bytes)
       if (kind === 'text') {
-        return { title: current.toString(), content: text }
+        return { title: '', content: text }
       }
       return {
-        title: titleOf(text, current.toString()),
+        title: titleOf(text),
         content: await htmlToMarkdown(text, { maxSourceChars }),
       }
     },

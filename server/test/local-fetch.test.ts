@@ -207,9 +207,9 @@ test('article 里面的 header/footer 保留，页面级的页面框架去掉', 
   }
 })
 
-test('HTML 没有标题时用网址', async () => {
+test('HTML 没有标题时返回空标题，由工具回退到请求网址', async () => {
   const page = await fetchImpl().fetch(`${main.url}/no-title`)
-  assert.equal(page.title, `${main.url}/no-title`)
+  assert.equal(page.title, '')
   assert.match(page.content, /没有标题/)
 })
 
@@ -224,13 +224,14 @@ test('charset 只在 meta 里：GBK 页面正确解码', async () => {
   assert.match(page.content, /中文/)
 })
 
-test('纯文本和 +json 原样返回，标题用网址', async () => {
+test('纯文本和 +json 原样返回，标题为空', async () => {
   const text = await fetchImpl().fetch(`${main.url}/plain`)
   assert.equal(text.content, '原样文本\n第二行')
-  assert.equal(text.title, `${main.url}/plain`)
+  assert.equal(text.title, '')
 
   const json = await fetchImpl().fetch(`${main.url}/json`)
   assert.equal(json.content, '{"ok":true}')
+  assert.equal(json.title, '')
 })
 
 test('重定向：相对地址和跨源都跟，最多 5 跳', async () => {
