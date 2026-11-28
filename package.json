@@ -8,9 +8,12 @@
   "scripts": {
     "dev": "rspack serve -c rspack.config.ts",
     "build": "rm -rf dist && NODE_ENV=production rspack build -c rspack.config.ts",
-    "type": "tsc -p tsconfig.json",
-    "lint": "oxlint src rspack.config.ts",
-    "format": "oxfmt --write ."
+    "start": "node server/src/main.ts",
+    "type": "tsc -p tsconfig.json && pnpm --filter chatbot-server type",
+    "lint": "oxlint src shared server scripts rspack.config.ts",
+    "format": "oxfmt --write .",
+    "test": "pnpm --filter chatbot-server test",
+    "sandbox:build": "docker build -t chatbot-sandbox:local sandbox"
   },
   "dependencies": {
     "@types/katex": "^0.16.5",
