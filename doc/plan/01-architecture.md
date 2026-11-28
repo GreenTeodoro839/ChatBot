@@ -1,0 +1,71 @@
+# 架构、布局和硬性约束
+
+## 整体结构
+
+在现有 clone 上开发，分支 `chatbot`。前端留在仓库根目录，新增 `server/`（后端）和 `sandbox/`（沙箱镜像）。
+
+```
+浏览器（chat-demo 前端，改造）
+  │ 同源 /api/*：登录、会话读写、附件、SSE 聊天流、文件下载
+  ▼
+后端 server/（Node 26 原生运行 TypeScript，node:http，不打包）
+  ├ 模型层   @earendil-works/pi-ai
+  ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答
+  ├ 工具     web_search / web_fetch（DeepSeek 接口）
+  │          bash / list_dir / read_file / write_file（沙箱）
+  ├ 沙箱     每个对话一个容器，工作区在 data/workspaces/<会话id>/
+  └ 存储     data/users/<用户id>/{sessions,files,workspaces}
+```
+
+## 目录布局
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/` | 前端（React 18.3、zustand、rspack），在 chat-demo 基础上改造 |
+| `server/` | 后端。依赖只有 `@earendil-works/pi-ai` 和读配置用的 `yaml` |
+| `server/src/http/` | 路由（Node 26 全局的 `URLPattern`）、请求体、Cookie、静态文件、SSE |
+| `server/src/auth.ts` | 口令登录 |
+| `server/src/providers/` | 把配置里的供应商注册进 pi-ai |
+| `server/src/chat/` | 系统提示词、上下文构造、流式循环 |
+| `server/src/tools/` | 六个工具 |
+| `server/src/search/` | 搜索和读网页的适配器 |
+| `server/src/sandbox/` | Docker 容器管理 |
+| `server/src/storage/` | 会话、附件、工作区 |
+| `sandbox/` | 沙箱镜像的 Dockerfile 和入口脚本 |
+| `data/` | 运行数据，不进 git |
+| `doc/` | 本文档 |
+
+## 配置
+
+`server/config.example.yaml` 是模板。`server/config.local.yaml` 放密钥，不进 git。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索密钥、沙箱参数、各类上限。
+
+每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥有三种给法：直接写、读环境变量（`apiKeyEnv`）、读文件（`apiKeyFile`）。模型列表可以省略，省略时向供应商的 `/models` 接口发现。
+
+验证时用的 DeepSeek 供应商大致如下，字段以 M1 的实现为准：
+
+```yaml
+providers:
+  - id: deepseek
+    name: DeepSeek
+    api: anthropic-messages
+    baseUrl: https://api.deepseek.com/anthropic
+    apiKeyFile: /tmp/api.key
+    models:
+      - id: deepseek-flash
+      - id: deepseek-v4-pro
+```
+
+## 前端硬性约束
+
+前端整体必须保持 chat-demo 现在的样子，不重新设计。
+
+- 不改布局、配色、字体、间距、圆角和动效。颜色和尺寸一律用 `src/app/theme.css` 里现有的 `--dsw-*`、`--ds-*` 变量。
+- 新增的控件（登录页、模型选择、命令行、文件行、产出文件）照现有同类控件的做法写：用 `src/components/base/` 里的基础组件（`Button`、`IconButton`、`Menu`、`Modal`、`Select`、`Tooltip`），用现有的 CSS Module 类，图标沿用 `icons.tsx` 的风格。
+- 不引入 UI 组件库、Tailwind、图标库或路由。
+- 新文案同时加到 `src/i18n/zh.ts` 和 `en.ts`。`zh.ts` 是 key 的来源，`en.ts` 的类型会强制两边一致。
+
+## 安全上的硬规则
+
+- 沙箱默认断网，里面没有任何密钥。联网是用户显式打开的开关。
+- 宿主机不在自己的文件系统上解析工作区里的路径。读文件、列目录都通过容器执行，上传目录以只读方式挂进容器。原因是沙箱里可以造出指向宿主机的符号链接。
+- 密钥只在后端进程里使用，不进浏览器、不进日志、不进沙箱。
