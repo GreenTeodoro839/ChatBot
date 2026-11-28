@@ -61,6 +61,20 @@ registry.setProvider(
 - 工具是 `{ name, description, parameters }`，`parameters` 是普通的 JSON Schema。不要设 `constrainedSampling`。`compat.supportsStrictMode` 不确定时不要设。
 - 工具参数用 `validateToolCall(tools, toolCall)` 校验，未知工具或 JSON 不合法会抛错。它返回的是按 schema 修正后的 `arguments`（例如把 `"2"` 转成数字），不是修正后的工具调用。到 `toolcall_end` 参数才是完整的。
 
+## 工具调用
+
+M2 起用到。2026-11-28 对着 1.7.0 的 `.d.ts` 核对，并用 DeepSeek 的两个模型在思考开和关两种情况下实测过。
+
+- 工具放在 `context.tools` 里传给 `streamSimple`。不传就是这次调用不带工具；`options.toolChoice` 设成 `'none'` 也一样。
+- 模型输出的工具调用块 `type` 是 `'toolCall'`，带 `id`、`name`、`arguments`，对应的 `stopReason` 是 `'toolUse'`。参数 JSON 不完整时 `arguments` 是 `{}`，原因在 `argumentsError` 里。
+- `contentIndex` 就是这条消息 `content` 数组的下标，所以一次调用里思考、正文、工具调用共用一个序号。
+- `validateToolCall` 从包的根入口导出。这些情况会抛错：工具名不在 `tools` 里、缺必填字段、`additionalProperties: false` 时多了字段、`argumentsError` 非空。数字和布尔的字符串会被强转成数字和布尔，传给字符串字段的数字也会强转成字符串。
+- 思考开着时 DeepSeek 的端点有一条硬性要求：请求以工具结果结尾时，紧挨着的那条 assistant 消息如果带工具调用，就必须带着同一个模型产出的思考块，否则返回 400，报 `The content[].thinking in the thinking mode must be passed back to the API`。循环里回放的是模型的真实输出，天然满足；自己拼 assistant 消息的地方不要丢思考块。
+- 换过模型的历史里，pi-ai 会丢掉别的模型的思考块（`api/transform-messages.js`）。实测只要那条带工具调用的消息不在请求末尾，端点照常接受。一轮之内模型不变，循环里碰不到这个问题。
+- 思考块可能没有文字、只有签名，pi-ai 回放时照样带上。
+- DeepSeek 的两个模型常在调用工具前先说一句话，并且一次给出两个调用，例如中英文各搜一次。按顺序执行、结果一起回给模型，实测被接受。模型也会主动去读搜索结果里的网址。
+- 工具结果是错误时，模型会先告诉用户失败了，再换个查询重试。错误持续下去会一直重试到单轮步数上限。
+
 ## 深度思考
 
 - 不传 `reasoning` 时，`anthropic-messages` 适配器会显式发 `thinking: { type: "disabled" }`，前提是 `model.reasoning` 为 true 且 `thinkingLevelMap.off` 不是 null。DeepSeek 默认开启思考，所以开关关着时就不要传。
