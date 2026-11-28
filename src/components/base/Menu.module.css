@@ -7,13 +7,31 @@
   z-index: 900;
   box-sizing: border-box;
   min-width: 124px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border-radius: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: var(--dsw-specific-menu);
   box-shadow:
     0 0 1px rgba(0, 0, 0, 0.2),
     0 0 4px rgba(0, 0, 0, 0.02),
     0 12px 32px rgba(0, 0, 0, 0.08);
+}
+
+.group + .group {
+  margin-top: 4px;
+  padding-top: 4px;
+  box-shadow: inset 0 1px 0 0 var(--dsw-alias-border-l1);
+}
+
+.groupLabel {
+  padding: 6px 10px 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  user-select: none;
 }
 
 .option {
@@ -31,6 +49,47 @@
   &:hover {
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
+}
+
+.optionText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.optionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.optionDescription {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disabled {
+  color: var(--dsw-alias-label-caption);
+  cursor: not-allowed;
+
+  &:hover {
+    background-color: transparent;
+  }
+
+  .optionDescription {
+    color: var(--dsw-alias-label-caption);
+  }
+}
+
+.check {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--dsw-alias-brand-text);
 }
 
 .icon {

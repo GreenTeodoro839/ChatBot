@@ -1,18 +1,144 @@
-import type { Message, Session } from './types.js'
+import type { ModelRef, ReplayItem } from '../../../shared/protocol.js'
+import type { AssistantMessage, Message, ReplyErrorKind, ReplyUsage, Session } from './types.js'
 
-/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
-export const normalizeSession = (session: Session): Session =>
-  session.rootMessageId !== undefined
-    ? session
-    : {
-        ...session,
-        rootMessageId: session.messages[0]?.id ?? null,
-        messages: session.messages.map((message, index, messages) => ({
+const ERROR_KINDS: readonly ReplyErrorKind[] = [
+  'model_not_found',
+  'provider_unconfigured',
+  'provider_auth',
+  'rate_limited',
+  'provider_error',
+  'network',
+  'context_overflow',
+  'bad_request',
+  'sandbox_unavailable',
+  'search_unavailable',
+  'internal',
+  'http',
+  'protocol',
+  'disconnected',
+]
+
+/** 旧版本自行分类的错误类型，读取会话时映射到新类型。 */
+const LEGACY_ERROR_KINDS: Record<string, ReplyErrorKind> = {
+  http: 'http',
+  network: 'network',
+  protocol: 'protocol',
+  interrupted: 'disconnected',
+  stream: 'provider_error',
+  upload: 'http',
+}
+
+const normalizeErrorKind = (kind: unknown): ReplyErrorKind =>
+  typeof kind === 'string' && (ERROR_KINDS as readonly string[]).includes(kind)
+    ? (kind as ReplyErrorKind)
+    : (LEGACY_ERROR_KINDS[String(kind)] ?? 'http')
+
+/** 旧版本把模型存成字符串；M1 开始存 { provider, id }。 */
+const normalizeModel = (value: unknown): ModelRef | null => {
+  if (typeof value === 'string') {
+    const slash = value.indexOf('/')
+    return slash > 0
+      ? { provider: value.slice(0, slash), id: value.slice(slash + 1) }
+      : { provider: 'deepseek', id: value }
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as ModelRef).provider === 'string' &&
+    typeof (value as ModelRef).id === 'string'
+  ) {
+    return value as ModelRef
+  }
+  return null
+}
+
+/** 旧版本的用量字段名不同，保留数值并换成新结构。 */
+const normalizeUsage = (value: unknown): ReplyUsage | undefined => {
+  if (typeof value !== 'object' || value === null) {
+    return undefined
+  }
+  if ('input_tokens' in value) {
+    const usage = value as Record<string, number>
+    return {
+      input: usage.input_tokens ?? 0,
+      output: usage.output_tokens ?? 0,
+      cacheRead: usage.cache_read_input_tokens ?? 0,
+      cacheWrite: usage.cache_creation_input_tokens ?? 0,
+      cost: 0,
+    }
+  }
+  if (
+    ['input', 'output', 'cacheRead', 'cacheWrite', 'cost'].every(
+      (key) => typeof (value as Record<string, unknown>)[key] === 'number'
+    )
+  ) {
+    return value as ReplyUsage
+  }
+  return undefined
+}
+
+/**
+ * 旧会话里的回复可能是字符串 model、没有 replay、带 prefix / latestReminder / stopDetails，
+ * 错误类型和用量结构也不一样。读取时归一化，保存时按新结构写回；已经是新结构时原样返回。
+ */
+const normalizeAssistant = (message: AssistantMessage): AssistantMessage => {
+  const raw = message as AssistantMessage & {
+    model?: unknown
+    replay?: unknown
+    usage?: unknown
+    error?: { kind?: unknown }
+    prefix?: unknown
+    latestReminder?: unknown
+    stopDetails?: unknown
+  }
+  const model = normalizeModel(raw.model)
+  const replay: ReplayItem[] | null = Array.isArray(raw.replay) ? raw.replay : null
+  const usage = normalizeUsage(raw.usage)
+  const errorKind = raw.error ? normalizeErrorKind(raw.error.kind) : undefined
+  const error =
+    raw.error && errorKind !== raw.error.kind
+      ? { ...raw.error, kind: errorKind as ReplyErrorKind }
+      : raw.error
+  const changed =
+    model !== raw.model ||
+    !('replay' in raw) ||
+    raw.replay !== replay ||
+    usage !== raw.usage ||
+    error !== raw.error ||
+    'prefix' in raw ||
+    'latestReminder' in raw ||
+    'stopDetails' in raw
+  if (!changed) {
+    return message
+  }
+  const rest = { ...raw } as Record<string, unknown>
+  delete rest.prefix
+  delete rest.latestReminder
+  delete rest.stopDetails
+  return { ...rest, model, replay, usage, error } as unknown as AssistantMessage
+}
+
+/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间；同时升级旧版本的回复结构。 */
+export const normalizeSession = (session: Session): Session => {
+  const messages = session.messages.map((message) =>
+    message.role === 'assistant' ? normalizeAssistant(message) : message
+  )
+  const linear = session.rootMessageId === undefined
+  if (!linear && messages.every((message, index) => message === session.messages[index])) {
+    return session
+  }
+  return {
+    ...session,
+    rootMessageId: linear ? (messages[0]?.id ?? null) : session.rootMessageId,
+    messages: linear
+      ? messages.map((message, index) => ({
           ...message,
           parentId: messages[index - 1]?.id ?? null,
           selectedChildId: messages[index + 1]?.id,
-        })),
-      }
+        }))
+      : messages,
+  }
+}
 
 /** 展示内容与请求上下文共用当前选中的分支路径。 */
 export const getVisibleMessages = (session: Session): Message[] => {

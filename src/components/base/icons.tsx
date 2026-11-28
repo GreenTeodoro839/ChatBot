@@ -543,3 +543,27 @@ export const IconToastError16 = () => (
     />
   </svg>
 )
+
+/** 模型选择：方形芯片，四边各三根引脚，中间镂空 */
+export const IconModelOutline14 = () => (
+  <svg width={14} height={14} viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M4.55 0.55H5.85V2.15H4.55V0.55Z" fill="currentColor" />
+    <path d="M6.35 0.55H7.65V2.15H6.35V0.55Z" fill="currentColor" />
+    <path d="M8.15 0.55H9.45V2.15H8.15V0.55Z" fill="currentColor" />
+    <path d="M4.55 11.85H5.85V13.45H4.55V11.85Z" fill="currentColor" />
+    <path d="M6.35 11.85H7.65V13.45H6.35V11.85Z" fill="currentColor" />
+    <path d="M8.15 11.85H9.45V13.45H8.15V11.85Z" fill="currentColor" />
+    <path d="M0.55 4.55H2.15V5.85H0.55V4.55Z" fill="currentColor" />
+    <path d="M0.55 6.35H2.15V7.65H0.55V6.35Z" fill="currentColor" />
+    <path d="M0.55 8.15H2.15V9.45H0.55V8.15Z" fill="currentColor" />
+    <path d="M11.85 4.55H13.45V5.85H11.85V4.55Z" fill="currentColor" />
+    <path d="M11.85 6.35H13.45V7.65H11.85V6.35Z" fill="currentColor" />
+    <path d="M11.85 8.15H13.45V9.45H11.85V8.15Z" fill="currentColor" />
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M3.05 3.05H10.95V10.95H3.05V3.05ZM4.45 4.45V9.55H9.55V4.45H4.45Z"
+      fill="currentColor"
+    />
+  </svg>
+)

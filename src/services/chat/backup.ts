@@ -1,4 +1,5 @@
 import { formatDate } from '../../utils/format.js'
+import { normalizeSession } from './branches.js'
 import * as db from './db.js'
 import type { ImportProgressCallback } from './history/importArchive.js'
 import { replaceHistory, useChatStore } from './store.js'
@@ -31,7 +32,8 @@ export const exportHistory = (): Promise<{ name: string; blob: Blob }> =>
           throw new Error(`History session disappeared during export: ${summary.id}`)
         }
         // 详情读取期间可能重命名，归档标题与开始时的列表保持一致。
-        yield { ...session, ...summary }
+        // 未打开的旧会话直接从 IndexedDB 读出，导出前同样升级成新的回复结构。
+        yield normalizeSession({ ...session, ...summary })
       }
     }
     const { exportArchive } = await import('./history/exportArchive.js')
@@ -51,7 +53,7 @@ export const importHistory = (file: File, onProgress?: ImportProgressCallback): 
     return replaceHistory(() => importArchive(file, onProgress))
   })
 
-/** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留 API Key 和其他设置。 */
+/** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留登录状态和其他设置。 */
 export const clearHistory = (): Promise<void> =>
   enqueueBackup(async () => {
     await replaceHistory(async () => {})

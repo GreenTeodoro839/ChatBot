@@ -9,12 +9,13 @@ import {
   selectSession,
   useChatStore,
 } from '../services/chat/store.js'
+import { initializeAuth, refreshAuth, useAuth } from '../services/auth.js'
+import { loadCapabilities, useCapabilities } from '../services/capabilities.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
-import { ensureApiKey } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
@@ -24,6 +25,7 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { LoginScreen } from '../components/auth/LoginScreen.js'
 import styles from './App.module.css'
 
 export const App = () => {
@@ -49,6 +51,12 @@ export const App = () => {
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
+  const authStatus = useAuth((state) => state.status)
+  const authRequired = useAuth((state) => state.authRequired)
+  const loggedIn = useAuth((state) => state.loggedIn)
+  const modelsStatus = useCapabilities((state) => state.status)
+  const modelsReady = modelsStatus === 'ready'
+  const modelsError = modelsStatus === 'error'
 
   usePreventPageScroll(isMobile)
 
@@ -67,11 +75,46 @@ export const App = () => {
   // 移动端选中会话、切换布局后收起抽屉
   useEffect(closeMobileSider, [activeId, isMobile])
 
+  // 打开页面先确认是否需要登录；后端连不上时留在错误状态，由界面重试。
   useEffect(() => {
-    void initChat()
-    // 首次打开先在设置里输入 API Key
-    ensureApiKey()
+    void initializeAuth()
   }, [])
+
+  // 已登录（或不需要登录）后准备本地会话和模型列表；登录页成功后会再调用一次 initChat。
+  useEffect(() => {
+    if (authStatus === 'ready' && (!authRequired || loggedIn)) {
+      void initChat()
+      void loadCapabilities()
+    }
+  }, [authStatus, authRequired, loggedIn])
+
+  const startupError = !ready ? initError : modelsError
+  const startupMessage = startupError
+    ? t(!ready ? 'sessionListLoadFailed' : 'modelsLoadFailed')
+    : t('sessionLoading')
+
+  if (authStatus !== 'ready') {
+    return (
+      <div className={styles.frame}>
+        <main className={styles.main}>
+          <div className={styles.loadingView}>
+            <div className={styles.loadingState} role="status" aria-live="polite">
+              <span>{authStatus === 'error' ? t('serverUnavailable') : t('sessionLoading')}</span>
+              {authStatus === 'error' ? (
+                <Button variant="outlined" size="m" onClick={() => void refreshAuth()}>
+                  {t('retry')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </main>
+      </div>
+    )
+  }
+
+  if (authRequired && !loggedIn) {
+    return <LoginScreen />
+  }
 
   return (
     <>
@@ -93,23 +136,29 @@ export const App = () => {
           ) : null}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
-            {!ready || (activeId !== null && !session) ? (
+            {!ready || !modelsReady || (activeId !== null && !session) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
                 <div className={styles.loadingState} role="status" aria-live="polite">
                   <span>
-                    {(!ready ? initError : sessionLoadError)
-                      ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
-                      : t('sessionLoading')}
+                    {!ready || !modelsReady
+                      ? startupMessage
+                      : sessionLoadError
+                        ? t('sessionLoadFailed')
+                        : t('sessionLoading')}
                   </span>
-                  {(!ready ? initError : sessionLoadError) ? (
+                  {(!ready || !modelsReady ? startupError : sessionLoadError) ? (
                     <Button
                       variant="outlined"
                       size="m"
                       onClick={() => {
                         if (!ready) {
                           void initChat()
-                        } else if (activeId !== null) {
+                        }
+                        if (modelsError) {
+                          void loadCapabilities(true)
+                        }
+                        if (ready && !modelsError && activeId !== null) {
                           selectSession(activeId)
                         }
                       }}

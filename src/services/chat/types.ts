@@ -1,18 +1,11 @@
+import type { ChatErrorKind, ModelRef, ReplayItem } from '../../../shared/protocol.js'
 import type { TranslationMessage } from '../../i18n/index.js'
-import type { ApiErrorKind } from '../api/client.js'
-import type {
-  ChatModel,
-  MessageUsage,
-  ServerToolBlock,
-  StopDetails,
-  StopReason,
-  TextCitation,
-} from '../api/types.js'
+import type { ServerToolBlock, TextCitation } from '../api/types.js'
 
 /**
  * 消息附件。id 是本地标识（IndexedDB files 表的主键，原件按它存储，所有引用同一 id 的消息共用一份），
  * 导入的附件沿用导出产物里的文件 ID；本地没有原件的附件只展示文件名，不进入请求。
- * serverId 是 Files API 返回的 file_id，导入的数据或尚未上传成功的文件为 null，发送前补传。
+ * serverId 预留给 M3 的后端附件，M1 不会产生新的附件。
  */
 export type FileAttachment = {
   id: string
@@ -42,66 +35,79 @@ export type UserMessage = MessageBranch & {
   createdAt: number
 }
 
-/** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */
+/** 思考块：thinking_delta 累积；用时由 thinking_start / thinking_end 的时间算出来 */
 export type ThinkingPart = {
   type: 'thinking'
   thinking: string
   signature?: string
-  /** content_block_start 的时间；没有事件时间的历史块缺省 */
+  /** 思考开始的时间；没有事件时间的历史块缺省 */
   startedAt?: number
-  /** content_block_stop（或回复结束）的时间 */
+  /** 思考结束的时间 */
   endedAt?: number
   /** 仅有耗时、没有事件时间时保存秒数。 */
   elapsedSeconds?: number
 }
 
-/** 文本块：text_delta 累积，citations_delta 追加引用 */
+/** 文本块：text_delta 累积 */
 export type TextPart = {
   type: 'text'
   text: string
   citations?: TextCitation[]
-  /** 服务端提示文案，仅用于展示，不作为模型回答参与上下文或续写。 */
+  /** 服务端模板提示，仅用于展示，不作为模型回答参与上下文。 */
   isTemplate?: boolean
 }
 
-/** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
+/** 旧版本保存的服务端工具块；M1 不再产生，但旧会话仍要照常展示 */
 export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；
- * done：收到 message_stop；stopped：用户停止或页面关闭；error：请求或流出错
+ * done：收到 done；stopped：用户停止或页面关闭；error：请求或流出错
  */
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
+
+/** 新协议只有三种结束原因；refusal / tool_use 只出现在旧版本保存的回复里 */
+export type ReplyStopReason = 'end_turn' | 'max_tokens' | 'max_steps' | 'refusal' | 'tool_use'
+
+/** 本轮累计用量，对应流里的 usage 事件 */
+export type ReplyUsage = {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  cost: number
+}
+
+/**
+ * 后端的 ChatErrorKind，外加前端自己识别的几种：
+ * http（受理前的 HTTP 错误）、protocol（响应不符合协议）、disconnected（流在 done 之前断开）。
+ * 旧版本保存的 error.kind 在读取会话时归一化为这些值。
+ */
+export type ReplyErrorKind = ChatErrorKind | 'http' | 'protocol' | 'disconnected'
 
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
   createdAt: number
-  /** 未记录模型时为 null，续写使用当前默认模型。 */
-  model: ChatModel | null
-  /** 请求时是否开启深度思考 */
+  /** 未记录模型时为 null；请求历史里用 replay 和正文重建，不依赖模型名 */
+  model: ModelRef | null
+  /** 请求时实际是否开启了深度思考 */
   thinking?: boolean
-  /** 请求时是否声明 deepseek_web_search；关闭时仍声明 deepseek_read_url */
+  /** 请求时的智能搜索开关 */
   search?: boolean
-  /** 本轮请求的系统信息快照；各回答版本独立保存，续写沿用。历史消息中缺省的快照保持为空。 */
-  latestReminder?: string
-  /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
-  prefix: boolean
   status: ReplyStatus
-  /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
+  /** 可识别的内容块按接收顺序排列 */
   blocks: ReplyBlock[]
-  stopReason?: StopReason
-  stopDetails?: StopDetails
-  /** 最近一次请求的用量，续写后更新 */
-  usage?: MessageUsage
+  stopReason?: ReplyStopReason
+  usage?: ReplyUsage
+  /** 后端原样回传的消息，下次请求时原样带回；旧版本保存的回答为 null */
+  replay: ReplayItem[] | null
   error?: {
-    /** upload：发送前补传附件失败，请求没有发出 */
-    kind: ApiErrorKind | 'upload'
+    kind: ReplyErrorKind
     message: string
     status?: number
+    /** 旧版本保存的提示文案，读取时保留，展示时优先使用 */
     localMessage?: TranslationMessage
-    /** 仅 upload：重新上传是否可能成功（网络、限流、服务端繁忙）；过大、格式不支持为 false */
-    retryable?: boolean
   }
 }
 

@@ -4,12 +4,11 @@ import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconEditOutline16 } from '../base/icons.js'
 import { getFileViewType, isImage } from '../../services/attachments.js'
-import { editMessage, retryUpload } from '../../services/chat/store.js'
+import { editMessage } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
-import { ensureApiKey } from '../settings/settingsDialogState.js'
 import {
   BranchSwitcher,
   type MessageVersions,
@@ -22,7 +21,6 @@ import styles from './UserMessage.module.css'
 export const UserMessage = memo(function UserMessage({
   sessionId,
   message,
-  retryUploadId,
   isFirst,
   isLast,
   busy,
@@ -31,8 +29,6 @@ export const UserMessage = memo(function UserMessage({
 }: {
   sessionId: string
   message: UserMessageType
-  /** 回答因补传附件失败可重试时为该回答 id */
-  retryUploadId: string | null
   isFirst: boolean
   isLast: boolean
   busy: boolean
@@ -44,7 +40,7 @@ export const UserMessage = memo(function UserMessage({
   const [draft, setDraft] = useState(message.content)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isMobile = useIsMobile()
-  const canSend = !busy && (draft.trim() !== '' || message.files.length > 0)
+  const canSend = !busy && draft.trim() !== ''
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current
@@ -55,7 +51,7 @@ export const UserMessage = memo(function UserMessage({
   }, [editing, draft])
 
   const sendEdit = () => {
-    if (canSend && ensureApiKey() && editMessage(sessionId, message.id, draft.trim())) {
+    if (canSend && editMessage(sessionId, message.id, draft.trim())) {
       stopReadAloud()
       setEditing(false)
     }
@@ -72,11 +68,7 @@ export const UserMessage = memo(function UserMessage({
           )}
         >
           {message.files.map((file) => (
-            <MessageFile
-              key={file.id}
-              file={file}
-              onRetry={retryUploadId ? () => retryUpload(sessionId, retryUploadId) : null}
-            />
+            <MessageFile key={file.id} file={file} onRetry={null} />
           ))}
         </div>
       ) : null}

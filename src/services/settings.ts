@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { ModelRef } from '../../shared/protocol.js'
 import type { TtsVoice } from './api/speech.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
@@ -7,9 +8,10 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
+/** 本机设置，存 localStorage：默认模型、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
 type Settings = {
-  apiKey: string | null
+  /** 上次选择的模型；不在模型列表里时回退到第一个可用模型 */
+  defaultModel: ModelRef | null
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -20,7 +22,7 @@ type Settings = {
 }
 
 const KEYS = {
-  apiKey: 'chat-demo:api-key',
+  defaultModel: 'chat-demo:default-model',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -29,6 +31,14 @@ const KEYS = {
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
+
+/** 旧版本把 API Key 存在浏览器里，现在密钥只留在服务器；打开页面时顺手清掉。 */
+const LEGACY_API_KEY = 'chat-demo:api-key'
+try {
+  localStorage.removeItem(LEGACY_API_KEY)
+} catch {
+  // 存储不可用时无需迁移
+}
 
 const read = (key: string) => {
   try {
@@ -87,8 +97,26 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+/** 只接受结构完整的 { provider, id }，损坏的内容按未选择处理。 */
+const readDefaultModel = (): ModelRef | null => {
+  try {
+    const value: unknown = JSON.parse(read(KEYS.defaultModel) ?? 'null')
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      typeof (value as ModelRef).provider === 'string' &&
+      typeof (value as ModelRef).id === 'string'
+    ) {
+      return { provider: (value as ModelRef).provider, id: (value as ModelRef).id }
+    }
+  } catch {
+    // 非 JSON 的旧数据忽略
+  }
+  return null
+}
+
 export const useSettings = create<Settings>(() => ({
-  apiKey: read(KEYS.apiKey),
+  defaultModel: readDefaultModel(),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -119,9 +147,9 @@ export const setTtsVoice = (ttsVoice: TtsVoice) => {
   useSettings.setState({ ttsVoice })
 }
 
-export const setApiKey = (apiKey: string | null) => {
-  write(KEYS.apiKey, apiKey)
-  useSettings.setState({ apiKey })
+export const setDefaultModel = (defaultModel: ModelRef | null) => {
+  write(KEYS.defaultModel, defaultModel ? JSON.stringify(defaultModel) : null)
+  useSettings.setState({ defaultModel })
 }
 
 export const setThinking = (thinking: boolean) => {
