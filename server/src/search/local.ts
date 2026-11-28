@@ -1,7 +1,7 @@
 import type TurndownService from 'turndown'
-import { isHttpUrl } from './deepseek.ts'
 import { reasonOf, secondsOf } from './http.ts'
 import {
+  isHttpUrl,
   SearchTimeoutError,
   type FetchedPageContent,
   type FetchProvider,

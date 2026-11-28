@@ -1,7 +1,12 @@
 import { strict as assert } from 'node:assert'
 import { after, before, test } from 'node:test'
-import { createDeepSeekSearch, isHttpUrl } from '../src/search/deepseek.ts'
-import { normalizeUrl, SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
+import { createDeepSeekSearch } from '../src/search/deepseek.ts'
+import {
+  isHttpUrl,
+  normalizeUrl,
+  SearchRequestError,
+  SearchTimeoutError,
+} from '../src/search/types.ts'
 import { startFakeUpstream, type FakeUpstream } from './fake-upstream.ts'
 
 /** 搜索适配器：用本地假服务模拟 DeepSeek 的搜索和读网页接口。 */

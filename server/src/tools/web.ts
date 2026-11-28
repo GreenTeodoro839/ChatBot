@@ -1,6 +1,6 @@
 import type { SearchSource } from '../../../shared/protocol.ts'
-import { isHttpUrl } from '../search/deepseek.ts'
 import {
+  isHttpUrl,
   normalizeUrl,
   SearchRequestError,
   SearchTimeoutError,

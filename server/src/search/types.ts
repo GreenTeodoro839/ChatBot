@@ -53,6 +53,16 @@ export class SearchRequestError extends Error {
   }
 }
 
+/** 只认 http 和 https 的网址，其余丢弃。 */
+export const isHttpUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /** 去掉 #fragment。搜索结果的网址普遍带 #1、#2，同一页面会重复出现。 */
 export const normalizeUrl = (value: string): string => {
   const url = new URL(value)

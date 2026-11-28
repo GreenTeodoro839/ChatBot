@@ -1,6 +1,7 @@
 import { isRecord } from '../values.ts'
 import { errorDetail, reasonOf, secondsOf, statusLabel } from './http.ts'
 import {
+  isHttpUrl,
   normalizeUrl,
   SearchRequestError,
   SearchTimeoutError,
@@ -24,16 +25,6 @@ export type DeepSeekSearchOptions = {
   baseUrl?: string
   timeoutMs?: number
   fetch?: typeof globalThis.fetch
-}
-
-/** 只认 http 和 https 的网址，其余丢弃。 */
-export const isHttpUrl = (value: string): boolean => {
-  try {
-    const url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:'
-  } catch {
-    return false
-  }
 }
 
 const textOf = (value: unknown): string => (typeof value === 'string' ? value : '')

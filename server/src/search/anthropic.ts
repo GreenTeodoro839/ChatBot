@@ -1,7 +1,7 @@
 import { isRecord } from '../values.ts'
-import { isHttpUrl } from './deepseek.ts'
 import { errorDetail, reasonOf, secondsOf, statusLabel } from './http.ts'
 import {
+  isHttpUrl,
   normalizeUrl,
   SearchRequestError,
   SearchTimeoutError,
