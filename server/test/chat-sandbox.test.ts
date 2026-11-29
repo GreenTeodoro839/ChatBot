@@ -246,6 +246,8 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
   const user = userDir(dataDir)
   const store = createFileStore(user)
   await store.save('notes-1', Buffer.from('笔记'), 'notes.txt', 'text/plain')
+  const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await store.save('pic-1', imageBytes, 'pic.png', 'image/png')
   const manager = new FakeSandboxManager({
     userDir: user,
     exec: async (sessionId) => {
@@ -271,6 +273,7 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
       tools: { web: false, sandbox: true },
       question: userMessage('跑命令', [
         { id: 'notes-1', name: 'notes.txt', size: 6, isImage: false, mimeType: 'text/plain' },
+        { id: 'pic-1', name: 'pic.png', size: 8, isImage: true, mimeType: 'image/png' },
       ]),
     })
   )
@@ -310,6 +313,11 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
   assert.equal(
     await readFile(path.join(workspaceDir(user, session), 'uploads', 'notes.txt'), 'utf8'),
     '笔记'
+  )
+  // 图片也是附件，虽然内联给模型，也要照常放进 uploads/
+  assert.deepEqual(
+    await readFile(path.join(workspaceDir(user, session), 'uploads', 'pic.png')),
+    imageBytes
   )
 })
 
