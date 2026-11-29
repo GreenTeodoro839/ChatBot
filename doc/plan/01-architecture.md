@@ -13,9 +13,8 @@
   ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答；一轮在后端跑完，回复写进会话
   ├ 工具     web_search / web_fetch（后端可选，见 15-web-backends.md）
   │          bash / list_dir / read_file / write_file（沙箱）
-  │          remember（用户记忆）
   ├ 沙箱     每个对话一个容器，工作区在 data/users/<用户id>/workspaces/<会话id>/
-  ├ 记忆     data/users/<用户id>/memory/memory.json，每轮请求时注入系统提示词
+  ├ 记忆     data/users/<用户id>/memory/memory.json，用户在设置里手动维护，每轮请求时注入系统提示词
   └ 存储     data/users/<用户id>/chat.db 存会话，files/ 存附件，workspaces/ 是沙箱工作区
 ```
 
@@ -36,7 +35,7 @@
 | `server/src/search/`    | 搜索和读网页的适配器                                         |
 | `server/src/sandbox/`   | Docker 容器管理                                              |
 | `server/src/storage/`   | 会话、附件、导入、工作区                                     |
-| `server/src/memory/`    | 用户记忆的存储、提取和注入                                   |
+| `server/src/memory/`    | 用户记忆的存储和注入                                         |
 | `sandbox/`              | 沙箱镜像的 Dockerfile、入口脚本和 `tools.py`                 |
 | `data/`                 | 运行数据，不进 git                                           |
 | `doc/`                  | 本文档                                                       |

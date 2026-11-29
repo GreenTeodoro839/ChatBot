@@ -47,7 +47,6 @@ type ChatCommand = TurnSettings &
 | `usage`                                            | `input`、`output`、`cacheRead`、`cacheWrite`、`cost`                      | 本轮累计用量                                                                                    |
 | `title`                                            | `title`                                                                   | 会话标题，首轮出现                                                                              |
 | `done`                                             | `stopReason`、`replay`、`files`                                           | 正常结束                                                                                        |
-| `memory`                                           | `added`、`updated`、`deleted`                                             | 这一轮改变了用户记忆。在 `done` 之后发送，没有变化就不发。见 [16-m5-memory.md](16-m5-memory.md) |
 | `error`                                            | `kind`、`message`                                                         | 出错，流随即结束                                                                                |
 
 - `index` 在一轮之内连续递增。pi-ai 每次调模型给出的 `contentIndex` 都从 0 开始，后端要换算。
@@ -110,7 +109,7 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 | `PUT /api/files/:id`、`GET /api/files/:id`                                                                           | 附件内容                                                                                                                                                                                          |
 | `POST /api/imports` 及其下的 `sessions`、`files`、`commit`                                                           | 导入历史用的暂存区，见 [14-m4-storage.md](14-m4-storage.md)                                                                                                                                       |
 | `GET /api/workspaces/:sessionId/file?path=`                                                                          | 下载工作区里的文件                                                                                                                                                                                |
-| `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`、`PUT /api/memory/settings` | 用户记忆的查看、添加、修改、删除和开关                                                                                                                                                            |
+| `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`                             | 用户记忆的查看、添加、修改和删除，见 [16-m5-memory.md](16-m5-memory.md)                                                                                                                           |
 | `POST /api/speech/asr`、`POST /api/speech/tts`                                                                       | 语音识别和合成，后端转发到 DeepSeek                                                                                                                                                               |
 
 ### 会话存储
