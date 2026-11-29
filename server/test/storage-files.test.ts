@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -47,6 +48,19 @@ test('保存、读取和覆盖附件', async () => {
   assert.equal(second.data.toString('utf8'), '第二版')
   assert.equal(second.name, 'another.txt')
   assert.equal(second.type, 'text/plain')
+})
+
+test('getMeta 只读 meta.json，不需要文件内容', async () => {
+  const store = createFileStore(dir)
+  await store.save('meta-1', Buffer.from('内容'), 'a.txt', 'text/plain')
+  assert.deepEqual(await store.getMeta('meta-1'), { name: 'a.txt', type: 'text/plain' })
+  assert.equal(await store.getMeta('missing'), null)
+  assert.equal(await store.getMeta('../bad'), null)
+
+  // 把 data 删掉，getMeta 仍然能拿到名字，get 拿不到
+  await unlink(path.join(dir, 'files', 'meta-1', 'data'))
+  assert.deepEqual(await store.getMeta('meta-1'), { name: 'a.txt', type: 'text/plain' })
+  assert.equal(await store.get('meta-1'), null)
 })
 
 test('没存过的 id 返回 null，非法 id 既不保存也不读取', async () => {

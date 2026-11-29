@@ -6,7 +6,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { SandboxError, workspaceDir } from '../src/sandbox/types.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
-import { removeSessionWorkspace, syncUploads } from '../src/storage/workspace.ts'
+import { createTurnSync, removeSessionWorkspace, syncUploads } from '../src/storage/workspace.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-workspace-'))
@@ -48,6 +48,43 @@ test('syncUploads：同名文件先删掉旧的链接再连新的，名字只返
   assert.deepEqual(names, ['a.txt'])
   assert.equal(await readFile(path.join(uploads, 'a.txt'), 'utf8'), '新的')
   assert.equal((await lstat(path.join(uploads, 'a.txt'))).isSymbolicLink(), false)
+})
+
+test('syncUploads 只读 meta.json，不读附件内容', async () => {
+  const store = createFileStore(user)
+  await store.save('file-meta', Buffer.from('内容'), 'a.txt', 'text/plain')
+  let contentReads = 0
+  const guarded = {
+    ...store,
+    get: async (id: string) => {
+      contentReads += 1
+      return store.get(id)
+    },
+  }
+  const names = await syncUploads({ userDir: user, store: guarded }, 'session-meta', [
+    { fileId: 'file-meta', name: 'a.txt' },
+  ])
+  assert.deepEqual(names, ['a.txt'])
+  assert.equal(contentReads, 0)
+})
+
+test('createTurnSync 一轮里只同步一次', async () => {
+  const store = createFileStore(user)
+  await store.save('file-once', Buffer.from('内容'), 'a.txt', 'text/plain')
+  let metaReads = 0
+  const counting = {
+    ...store,
+    getMeta: async (id: string) => {
+      metaReads += 1
+      return store.getMeta(id)
+    },
+  }
+  const sync = createTurnSync({ userDir: user, store: counting }, 'session-once')
+  const first = await sync([{ fileId: 'file-once', name: 'a.txt' }])
+  const second = await sync([{ fileId: 'file-once', name: 'a.txt' }])
+  assert.deepEqual(first, ['a.txt'])
+  assert.deepEqual(second, first)
+  assert.equal(metaReads, 1)
 })
 
 test('removeSessionWorkspace：先删容器，再删工作区；符号链接指向的目录不动', async () => {

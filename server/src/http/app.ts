@@ -42,7 +42,7 @@ import {
 import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
 import { createFileStore, isFileId, safeUploadName, userDir } from '../storage/files.ts'
-import { syncUploads, type WorkspaceAttachment } from '../storage/workspace.ts'
+import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody, readRawBody } from './body.ts'
@@ -376,12 +376,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           })
           return
         }
+        // 一轮只同步一次附件：完整模式在调模型前先同步，提示模式在第一次用到沙箱时同步。
+        const syncForTurn = createTurnSync({ userDir: user, store }, request.sessionId)
         // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
         let turnStartedAt = now()
         if (sandboxMode === 'full' && manager !== null) {
           try {
             await manager.ensure(request.sessionId)
-            await syncUploads({ userDir: user, store }, request.sessionId, attachments)
+            await syncForTurn(attachments)
           } catch (error) {
             const safe = sanitizeMessage(
               error instanceof Error ? error.message : String(error),
@@ -416,8 +418,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
                   sessionId: request.sessionId,
                   manager,
                   attachments,
-                  syncUploads: (list) =>
-                    syncUploads({ userDir: user, store }, request.sessionId, list),
+                  syncUploads: syncForTurn,
                 },
               }
             : undefined

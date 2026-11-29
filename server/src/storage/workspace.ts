@@ -48,11 +48,12 @@ export const syncUploads = async (
     if (!isFileId(attachment.fileId)) {
       continue
     }
-    const stored = await deps.store.get(attachment.fileId)
-    if (stored === null) {
+    // 只需要文件名，不读附件内容
+    const meta = await deps.store.getMeta(attachment.fileId)
+    if (meta === null) {
       continue
     }
-    const name = safeUploadName(attachment.name || stored.name)
+    const name = safeUploadName(attachment.name || meta.name)
     const target = path.join(dir, name)
     await rm(target, { recursive: true, force: true })
     const source = deps.store.dataPath(attachment.fileId)
@@ -70,6 +71,21 @@ export const syncUploads = async (
     }
   }
   return names
+}
+
+/**
+ * 一轮里的附件同步。第一次调用真正同步，之后返回同一个 promise，
+ * 这样 create_sandbox 和每个沙箱工具共用一次同步。
+ */
+export const createTurnSync = (
+  deps: WorkspaceDeps,
+  sessionId: string
+): ((attachments: readonly WorkspaceAttachment[]) => Promise<string[]>) => {
+  let pending: Promise<string[]> | null = null
+  return (attachments) => {
+    pending ??= syncUploads(deps, sessionId, attachments)
+    return pending
+  }
 }
 
 /**

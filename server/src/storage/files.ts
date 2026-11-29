@@ -17,10 +17,13 @@ export const FILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 
 export const isFileId = (value: string): boolean => FILE_ID_PATTERN.test(value)
 
-export type StoredFile = {
-  data: Buffer
+export type FileMeta = {
   name: string
   type: string
+}
+
+export type StoredFile = FileMeta & {
+  data: Buffer
 }
 
 export type FileStore = {
@@ -28,12 +31,26 @@ export type FileStore = {
   save: (id: string, data: Uint8Array, name: string, type: string) => Promise<void>
   /** 不存在或内容坏了时返回 null */
   get: (id: string) => Promise<StoredFile | null>
+  /** 只读 meta.json，不读文件内容；不存在时返回 null */
+  getMeta: (id: string) => Promise<FileMeta | null>
   /** 原始字节的路径，放附件到工作区时用它做硬链接；id 必须是合法的 */
   dataPath: (id: string) => string
 }
 
 const DATA_FILE = 'data'
 const META_FILE = 'meta.json'
+
+const parseMeta = (text: string): FileMeta | null => {
+  try {
+    const meta = JSON.parse(text) as unknown
+    if (!isRecord(meta) || typeof meta.name !== 'string' || typeof meta.type !== 'string') {
+      return null
+    }
+    return { name: meta.name, type: meta.type }
+  } catch {
+    return null
+  }
+}
 
 const truncateUtf8 = (text: string, maxBytes: number): string => {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
@@ -145,11 +162,18 @@ export const createFileStore = (root: string): FileStore => {
           readFile(path.join(dirOf(id), DATA_FILE)),
           readFile(path.join(dirOf(id), META_FILE), 'utf8'),
         ])
-        const meta = JSON.parse(metaText) as unknown
-        if (!isRecord(meta) || typeof meta.name !== 'string' || typeof meta.type !== 'string') {
-          return null
-        }
-        return { data, name: meta.name, type: meta.type }
+        const meta = parseMeta(metaText)
+        return meta === null ? null : { data, ...meta }
+      } catch {
+        return null
+      }
+    },
+    getMeta: async (id) => {
+      if (!isFileId(id)) {
+        return null
+      }
+      try {
+        return parseMeta(await readFile(path.join(dirOf(id), META_FILE), 'utf8'))
       } catch {
         return null
       }
