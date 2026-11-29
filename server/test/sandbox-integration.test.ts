@@ -1,0 +1,223 @@
+import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import { runDocker } from '../src/sandbox/docker.ts'
+import { createSandboxManager } from '../src/sandbox/manager.ts'
+import type { SandboxManager, SandboxOptions } from '../src/sandbox/types.ts'
+
+/**
+ * 真实 Docker + 镜像的集成测试。Docker 不可用或镜像没建时整组跳过。
+ * 网络和标签每次都不一样，不会碰到默认标签 chatbot.sandbox=1 的容器。
+ */
+
+const image = 'chatbot-sandbox:local'
+const runId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+const network = `chatbot-sandbox-test-${runId}`
+const label = `chatbot.sandbox.test=${runId}`
+const session = 'it'
+
+const dockerReady =
+  spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { stdio: 'ignore' })
+    .status === 0
+const imageReady =
+  dockerReady && spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0
+const skip: false | string = !dockerReady
+  ? 'Docker 不可用，跳过沙箱集成测试'
+  : !imageReady
+    ? '镜像 chatbot-sandbox:local 不存在，先执行 pnpm sandbox:build'
+    : false
+
+let userDir = ''
+let manager: SandboxManager
+const logs: string[] = []
+const uid = process.getuid?.() ?? 1000
+const gid = process.getgid?.() ?? 1000
+
+const options = (): SandboxOptions => ({
+  image,
+  userDir,
+  uid,
+  gid,
+  network,
+  label,
+  pidsLimit: 256,
+  idleMs: 800,
+  maxOutputBytes: 4096,
+  log: (message) => logs.push(message),
+})
+
+const inspectRunning = async (name: string): Promise<boolean | null> => {
+  const result = await runDocker(['inspect', '--format', '{{.State.Running}}', name])
+  if (result.exitCode !== 0) {
+    return null
+  }
+  return result.stdout.toString('utf8').trim() === 'true'
+}
+
+const containerOf = (id: string): string => `chatbot-sb-${id}`
+
+before(async () => {
+  if (skip !== false) {
+    return
+  }
+  userDir = await mkdtemp(path.join(tmpdir(), 'sb-integration-'))
+  manager = createSandboxManager(options())
+  await manager.startup()
+})
+
+after(async () => {
+  if (skip !== false) {
+    return
+  }
+  try {
+    await manager.remove(session)
+  } catch {
+    // 已经删掉了，或者从没建过。
+  }
+  await runDocker(['network', 'rm', network])
+  manager.dispose()
+  if (userDir !== '') {
+    await rm(userDir, { recursive: true, force: true })
+  }
+})
+
+test('startup 建网络，重复调用也没问题', { skip }, async () => {
+  const inspected = await runDocker(['network', 'inspect', network])
+  assert.equal(inspected.exitCode, 0, inspected.stderr.toString('utf8'))
+  await manager.startup()
+  await manager.startup()
+  const again = await runDocker(['network', 'inspect', network])
+  assert.equal(again.exitCode, 0)
+})
+
+test('exec：流式回调、退出码、stdout 和 stderr 合并', { skip }, async () => {
+  const chunks: string[] = []
+  const result = await manager.exec(
+    session,
+    'echo 标准输出; echo 标准错误 >&2; echo 第二行; exit 3',
+    { timeoutMs: 10_000, onOutput: (chunk) => chunks.push(chunk) }
+  )
+  assert.equal(result.status, 'error')
+  assert.equal(result.exitCode, 3)
+  assert.ok(result.output.includes('标准输出'))
+  assert.ok(result.output.includes('标准错误'))
+  assert.ok(result.output.includes('第二行'))
+  assert.equal(chunks.join(''), result.output)
+  assert.equal(result.outputBytes, Buffer.byteLength(result.output))
+})
+
+test('exec：超时后杀掉进程，2 秒内返回', { skip }, async () => {
+  const started = Date.now()
+  const result = await manager.exec(session, 'sleep 60', { timeoutMs: 500 })
+  const elapsed = Date.now() - started
+  assert.equal(result.status, 'timeout')
+  assert.equal(result.exitCode, null)
+  assert.ok(elapsed < 2_500, `超时后 ${elapsed}ms 才返回`)
+  const ps = await manager.exec(session, 'ps -u $(id -u) -o pid=,comm= || true', {
+    timeoutMs: 5_000,
+  })
+  assert.equal(/\bsleep\b/.test(ps.output), false, ps.output)
+})
+
+test('exec：中止后沙箱进程被杀，状态是 killed', { skip }, async () => {
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 300)
+  const started = Date.now()
+  const result = await manager.exec(session, 'sleep 60', {
+    timeoutMs: 60_000,
+    signal: controller.signal,
+  })
+  const elapsed = Date.now() - started
+  assert.equal(result.status, 'killed')
+  assert.equal(result.exitCode, null)
+  assert.ok(elapsed < 2_500, `中止后 ${elapsed}ms 才返回`)
+  const ps = await manager.exec(session, 'ps -u $(id -u) -o pid=,comm= || true', {
+    timeoutMs: 5_000,
+  })
+  assert.equal(/\bsleep\b/.test(ps.output), false, ps.output)
+})
+
+test('容器里能联网', { skip }, async () => {
+  const result = await manager.exec(
+    session,
+    "curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://example.com",
+    { timeoutMs: 30_000 }
+  )
+  assert.equal(result.status, 'done', result.output)
+  assert.equal(result.output.trim(), '200')
+})
+
+test('pip install --user 的东西在停掉再启动后还在', { skip }, async () => {
+  const installed = await manager.exec(session, 'pip install --user --quiet six', {
+    timeoutMs: 60_000,
+  })
+  assert.equal(installed.status, 'done', installed.output)
+
+  await manager.stop(session)
+  assert.equal(await inspectRunning(containerOf(session)), false)
+
+  const imported = await manager.exec(session, 'python3 -c "import six; print(six.__version__)"', {
+    timeoutMs: 10_000,
+  })
+  assert.equal(imported.status, 'done', imported.output)
+  assert.match(imported.output, /^\d+\.\d+/)
+  assert.equal(await inspectRunning(containerOf(session)), true)
+})
+
+test('闲置后自动停掉，下一次使用时自动启动', { skip }, async () => {
+  await manager.exec(session, 'true', { timeoutMs: 5_000 })
+  const deadline = Date.now() + 4_000
+  let running: boolean | null = true
+  while (Date.now() < deadline && running !== false) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    running = await inspectRunning(containerOf(session))
+  }
+  assert.equal(running, false, '闲置后容器没有被停掉')
+
+  const revived = await manager.exec(session, 'echo 回来了', { timeoutMs: 5_000 })
+  assert.equal(revived.status, 'done')
+  assert.equal(revived.output.trim(), '回来了')
+  assert.equal(await inspectRunning(containerOf(session)), true)
+})
+
+test('文件：uploads 只读，宿主机上的文件归后端 uid', { skip }, async () => {
+  const denied = await manager.exec(session, 'echo x > uploads/from-sandbox.txt; echo code=$?', {
+    timeoutMs: 5_000,
+  })
+  assert.ok(denied.output.includes('Read-only file system'), denied.output)
+  assert.equal(denied.output.includes('code=0'), false)
+
+  await manager.writeFile(session, 'owned.txt', '写进去的内容')
+  assert.equal((await manager.readFile(session, 'owned.txt')).toString('utf8'), '写进去的内容')
+  const hostFile = path.join(userDir, 'workspaces', session, 'files', 'owned.txt')
+  assert.equal((await stat(hostFile)).uid, uid)
+
+  const direct = await manager.exec(session, 'echo hi > direct.txt', { timeoutMs: 5_000 })
+  assert.equal(direct.status, 'done')
+  const directHost = path.join(userDir, 'workspaces', session, 'files', 'direct.txt')
+  assert.equal((await stat(directHost)).uid, uid)
+
+  const entries = await manager.list(session, { path: '.', depth: 1 })
+  assert.ok(entries.some((entry) => entry.path === 'owned.txt'))
+  const stream = await manager.openFile(session, 'owned.txt')
+  assert.equal(await new Response(stream).text(), '写进去的内容')
+
+  await assert.rejects(manager.openFile(session, 'missing.txt'), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'not_found')
+    return true
+  })
+  await assert.rejects(manager.readFile(session, 'uploads/nope.txt'), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'not_found')
+    return true
+  })
+})
+
+test('remove 删掉容器', { skip }, async () => {
+  await manager.ensure(session)
+  assert.equal(await inspectRunning(containerOf(session)), true)
+  await manager.remove(session)
+  assert.equal(await inspectRunning(containerOf(session)), null)
+})
