@@ -173,7 +173,7 @@ const sandboxLoop = (
   context: {
     sessionId: 'session',
     manager: {
-      ensure: async () => undefined,
+      ensure: async () => 'reused' as const,
       exec: async (_session: string, command: string, options: ExecOptions) =>
         exec(command, options),
       list: async () => [],

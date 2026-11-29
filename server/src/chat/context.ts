@@ -50,16 +50,25 @@ export const WEB_TOOLS_OFF_AFTER_SEARCH_PROMPT =
 /** 沙箱的三种模式，见 doc/plan/13-m3-sandbox-files.md 的「按需加载」。 */
 export type SandboxMode = 'off' | 'hint' | 'full'
 
-/** 按 need、开关和沙箱能不能用选这一轮的模式。 */
+/**
+ * 按开关、沙箱能不能用、历史里有没有用过沙箱和容器在不在运行选这一轮的模式。
+ * 闲置回收之后容器是停着的：这时历史里的沙箱轮次只用正文重建，等模型重新
+ * create_sandbox，不会因为看过历史就把容器悄悄启动。
+ */
 export const sandboxModeFor = (options: {
   available: boolean
   requested: boolean
   history: ChatTurn[]
+  /** 这个会话的容器现在在不在运行；调用方只在历史里用过沙箱时去问 */
+  sandboxRunning: boolean
 }): SandboxMode => {
   if (!options.available) {
     return 'off'
   }
-  return options.requested || historyUsesSandbox(options.history) ? 'full' : 'hint'
+  if (options.requested) {
+    return 'full'
+  }
+  return historyUsesSandbox(options.history) && options.sandboxRunning ? 'full' : 'hint'
 }
 
 type ToolFamilies = { web: boolean; sandbox: boolean }

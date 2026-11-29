@@ -23,7 +23,7 @@ import {
   verifySessionToken,
 } from '../auth.ts'
 import type { Config } from '../config.ts'
-import { buildContext, isInlineText, sandboxModeFor } from '../chat/context.ts'
+import { buildContext, historyUsesSandbox, isInlineText, sandboxModeFor } from '../chat/context.ts'
 import { classifyChatError, redactSecrets, sanitizeMessage } from '../chat/errors.ts'
 import { DEFAULT_MAX_STEPS, runChatLoop, type LoopSandbox } from '../chat/loop.ts'
 import { usageEvent } from '../chat/stream.ts'
@@ -364,10 +364,26 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           return
         }
         const status = await sandboxStatus(false)
+        // 历史里用过沙箱且开关关着时，问一下容器还在不在运行。闲置回收之后是停着的，
+        // 这一轮按提示模式走：模型重新 create_sandbox 才会启动它。
+        let sandboxRunning = false
+        if (
+          manager !== null &&
+          status.available &&
+          !request.tools.sandbox &&
+          historyUsesSandbox(request.history)
+        ) {
+          try {
+            sandboxRunning = (await manager.state(request.sessionId)) === 'running'
+          } catch {
+            sandboxRunning = false
+          }
+        }
         const sandboxMode = sandboxModeFor({
           available: status.available,
           requested: request.tools.sandbox,
           history: request.history,
+          sandboxRunning,
         })
         // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
         if (manager !== null && sandboxMode !== 'off') {

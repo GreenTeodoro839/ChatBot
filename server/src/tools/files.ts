@@ -1,3 +1,4 @@
+import type { SandboxManager } from '../sandbox/types.ts'
 import type { ChatTool, ToolContext, ToolOutcome } from './index.ts'
 import {
   prepareSandbox,
@@ -14,6 +15,8 @@ const MAX_READ_LINES = 2000
 const MAX_READ_BYTES = 256 * 1024
 // 单行太长时截断，照 dsh 的说法注明。否则一行就能把整个字节预算用光。
 const MAX_LINE_CHARS = 2000
+/** create_sandbox 结果里最多列出多少个 output/ 里的文件 */
+const MAX_OUTPUT_NAMES = 40
 
 const failure = (tool: string, message: string, ctx: ToolContext): ToolOutcome => {
   const text = truncateMessage(ctx.redact(`${tool} 失败：${message}`))
@@ -277,6 +280,44 @@ export const writeFileTool: ChatTool = {
   },
 }
 
+/** output/ 里的文件名（相对 output/，按路径排序）。没有 output/ 或列不到时返回空。 */
+const outputNames = async (manager: SandboxManager, sessionId: string): Promise<string[]> => {
+  try {
+    const entries = await manager.list(sessionId, { path: 'output', depth: 2 })
+    return entries.map((entry) =>
+      entry.path.startsWith('output/') ? entry.path.slice('output/'.length) : entry.path
+    )
+  } catch {
+    // 没有 output/ 或列目录失败都按空目录处理，不让它变成错误
+    return []
+  }
+}
+
+/**
+ * create_sandbox 结果里的状态行：新建的说工作区是空的；复用的说文件都还在，
+ * 并列出 output/ 里已有的文件，模型不用再猜闲置回收之后还剩什么。
+ */
+const sandboxStateLine = async (
+  ctx: ToolContext,
+  ensured: 'created' | 'reused'
+): Promise<string> => {
+  const sandbox = ctx.sandbox
+  if (sandbox === null) {
+    return ''
+  }
+  if (ensured === 'created') {
+    return '沙箱是刚创建的，工作区是空的。'
+  }
+  const head = '沙箱是之前创建的，现在已启动，里面的文件都还在。'
+  const names = await outputNames(sandbox.manager, sandbox.sessionId)
+  if (names.length === 0) {
+    return `${head}output/ 目录是空的。`
+  }
+  const list = names.slice(0, MAX_OUTPUT_NAMES).join('、')
+  const more = names.length > MAX_OUTPUT_NAMES ? ` 等 ${names.length} 个文件` : ''
+  return `${head}output/ 里已有：${list}${more}。`
+}
+
 export const createSandboxTool: ChatTool = {
   name: 'create_sandbox',
   description:
@@ -293,11 +334,12 @@ export const createSandboxTool: ChatTool = {
         throw new Error('这一轮没有启用沙箱')
       }
       sandbox.activate()
-      await sandbox.manager.ensure(sandbox.sessionId)
+      const ensured = await sandbox.manager.ensure(sandbox.sessionId)
       const names = await sandbox.syncUploads(sandbox.attachments)
       const uploads =
         names.length > 0 ? `uploads/ 里的文件：${names.join('、')}` : 'uploads/ 目录是空的。'
-      return success(`${SANDBOX_PROMPT}\n\n${uploads}`)
+      const state = await sandboxStateLine(ctx, ensured)
+      return success(`${SANDBOX_PROMPT}\n\n${uploads}\n${state}`)
     } catch (error) {
       if (ctx.signal.aborted) {
         throw error

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { serve } from '@hono/node-server'
-import type { ChatEvent, ChatRequest } from '../../shared/protocol.ts'
+import type { ChatEvent, ChatRequest, ReplayItem } from '../../shared/protocol.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
@@ -14,11 +14,14 @@ import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { runDocker } from '../src/sandbox/docker.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from '../src/sandbox/manager.ts'
-import type { SandboxManager } from '../src/sandbox/types.ts'
+import type { SandboxManager, SandboxState } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { SANDBOX_PROMPT } from '../src/tools/sandbox.ts'
 import {
+  lastToolName,
   lastUserText,
   replyWithText,
+  replyWithToolUse,
   sleep,
   startFakeUpstream,
   type FakeUpstream,
@@ -26,8 +29,8 @@ import {
 
 /**
  * 闲置回收的端到端测试：真实 Docker 和真实管理器，模型一侧由假上游驱动。
- * 覆盖轮次租约（进行中不回收、done 之后才回收），以及下载中途取消不会拖垮后端。
- * Docker 或镜像不可用时整组跳过。
+ * 覆盖轮次租约（进行中不回收、done 之后才回收）、回收后按需重新创建沙箱，
+ * 以及下载中途取消不会拖垮后端。Docker 或镜像不可用时整组跳过。
  * 网络和标签每次都不一样，不碰默认标签的容器和其他测试的容器。
  */
 
@@ -39,7 +42,10 @@ const idleMs = 600
 const uid = process.getuid?.() ?? 1000
 const gid = process.getgid?.() ?? 1000
 
-const SESSIONS = ['lease', 'download'] as const
+const createdLine = '沙箱是刚创建的，工作区是空的。'
+const reusedHead = '沙箱是之前创建的，现在已启动，里面的文件都还在。'
+
+const SESSIONS = ['lease', 'reclaim', 'toggle', 'download'] as const
 const sessionOf = (name: (typeof SESSIONS)[number]): string => `${name}-e2e`
 
 const dockerReady =
@@ -59,9 +65,11 @@ let manager: SandboxManager
 let server: Server
 let baseUrl = ''
 let dataDir = ''
+/** turn 2 的第一个请求到达时容器还在不在运行，由假上游在请求里记下 */
+let reclaimStartState: SandboxState | null = null
 
 const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRequest => ({
-  sessionId: sessionOf('lease'),
+  sessionId: sessionOf('reclaim'),
   replyId: `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
@@ -71,6 +79,17 @@ const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRe
   question: { text, images: [], files: [] },
   ...overrides,
 })
+
+const toolsOf = (body: Record<string, unknown>): string[] => {
+  const tools = Array.isArray(body.tools) ? body.tools : []
+  return tools.map((tool) => {
+    const record = tool as Record<string, unknown>
+    return typeof record.name === 'string' ? record.name : ''
+  })
+}
+
+const requestWith = (text: string): Record<string, unknown> | undefined =>
+  upstream.requests.find((request) => lastUserText(request.body).startsWith(text))?.body
 
 type SseSession = { events: ChatEvent[]; next: () => Promise<ChatEvent | null> }
 
@@ -152,6 +171,17 @@ const waitFor = async (condition: () => Promise<boolean>, timeoutMs = 5000): Pro
   }
 }
 
+/** 从 replay 里取某个工具结果给模型看的文字。 */
+const toolResultText = (replay: ReplayItem[], toolName: string): string => {
+  for (const item of replay) {
+    if (item.role === 'toolResult' && item.toolName === toolName) {
+      const content = item.content as { text?: string }[] | undefined
+      return content?.[0]?.text ?? ''
+    }
+  }
+  return ''
+}
+
 before(async () => {
   if (skip !== false) {
     return
@@ -160,7 +190,47 @@ before(async () => {
   upstream = await startFakeUpstream(async ({ request, res }) => {
     const body = request.body
     const model = 'deepseek-flash'
+    const tool = lastToolName(body)
+    const conversation = JSON.stringify(body.messages ?? [])
     const text = lastUserText(body)
+
+    // 工具结果那一步 lastUserText 是空的，用整段对话认场景
+    if (conversation.includes('回收测试') || conversation.includes('回收续')) {
+      const reused = conversation.includes(reusedHead)
+      if (tool === 'bash') {
+        await replyWithText(res, { model, text: '写好了。' })
+        return
+      }
+      if (tool === 'create_sandbox') {
+        if (reused) {
+          await replyWithText(res, { model, text: '续好了。' })
+        } else {
+          await replyWithToolUse(res, {
+            model,
+            text: '写文件。',
+            toolCalls: [
+              { id: 'q1-bash', name: 'bash', input: { command: "printf 'hi\\n' > output/q1.txt" } },
+            ],
+          })
+        }
+        return
+      }
+      // turn 2 的第一个请求：记下容器此时的状态，证明没有提前 ensure
+      if (conversation.includes('回收续')) {
+        reclaimStartState = await manager.state(sessionOf('reclaim'))
+      }
+      await replyWithToolUse(res, {
+        model,
+        text: '建沙箱。',
+        toolCalls: [{ id: 'q1-create', name: 'create_sandbox', input: {} }],
+      })
+      return
+    }
+
+    if (text.startsWith('切换')) {
+      await replyWithText(res, { model, text: '好了。' })
+      return
+    }
 
     if (text.startsWith('保持')) {
       // 把这一轮拖得比 idleMs 长：租约期间容器不该被回收
@@ -270,6 +340,87 @@ test('一轮生成进行中超过 idleMs 也不回收，done 之后才停掉', {
   const events = await drain(chat)
   assert.equal(events.at(-1)?.type, 'done')
   await waitFor(async () => (await manager.state(session)) !== 'running')
+})
+
+test(
+  '闲置回收后：先只声明 create_sandbox，不启动容器；复用时带上 output/ 清单',
+  { skip },
+  async () => {
+    const session = sessionOf('reclaim')
+
+    // 第一轮：新建沙箱并写一个产出
+    const first = await openChat(chatRequest('回收测试', { sessionId: session }))
+    const firstEvents = await drain(first)
+    const done = firstEvents.at(-1)
+    assert.equal(done?.type, 'done')
+    if (done?.type !== 'done') {
+      return
+    }
+    const created = toolResultText(done.replay, 'create_sandbox')
+    assert.ok(created.startsWith(SANDBOX_PROMPT))
+    assert.ok(created.endsWith(createdLine), created)
+
+    // 等闲置回收把容器停掉
+    await waitFor(async () => (await manager.state(session)) === 'stopped')
+    reclaimStartState = null
+
+    // 第二轮带上真实 replay：模式应是提示模式，请求里只声明 create_sandbox
+    const second = await openChat(
+      chatRequest('回收续', {
+        sessionId: session,
+        history: [
+          {
+            user: { text: '回收测试', files: [], images: [] },
+            assistant: { replay: done.replay, text: '写好了。' },
+          },
+        ],
+      })
+    )
+    const secondEvents = await drain(second)
+    assert.equal(secondEvents.at(-1)?.type, 'done')
+
+    assert.equal(reclaimStartState, 'stopped', 'turn 2 的模型请求之前不该启动容器')
+
+    const turn2 = upstream.requests.slice(-2)
+    assert.equal(turn2.length, 2)
+    const [planning, afterCreate] = turn2
+    assert.ok(planning !== undefined && afterCreate !== undefined)
+
+    // 第一步：提示模式，只有 create_sandbox
+    assert.deepEqual(toolsOf(planning.body), ['create_sandbox'])
+    assert.doesNotMatch(JSON.stringify(planning.body.system), /uploads\//)
+    assert.match(JSON.stringify(planning.body.system), /先调用 create_sandbox/)
+
+    // 第二步：create_sandbox 的结果说明是复用的，并列出 output/
+    assert.match(JSON.stringify(afterCreate.body.messages), new RegExp(reusedHead))
+    assert.match(JSON.stringify(afterCreate.body.messages), /output\/ 里已有：q1\.txt。/)
+    assert.deepEqual(toolsOf(afterCreate.body).sort(), [
+      'bash',
+      'create_sandbox',
+      'list_dir',
+      'read_file',
+      'write_file',
+    ])
+  }
+)
+
+test('开关打开而容器停着：直接完整模式并在这一轮启动容器', { skip }, async () => {
+  const session = sessionOf('toggle')
+  await manager.ensure(session)
+  await manager.stop(session)
+  assert.equal(await manager.state(session), 'stopped')
+
+  const chat = await openChat(
+    chatRequest('切换开关', { sessionId: session, tools: { web: false, sandbox: true } })
+  )
+  const events = await drain(chat)
+  assert.equal(events.at(-1)?.type, 'done')
+
+  const request = requestWith('切换开关')
+  assert.ok(request)
+  assert.deepEqual(toolsOf(request).sort(), ['bash', 'list_dir', 'read_file', 'write_file'])
+  assert.match(JSON.stringify(request.system), /uploads\//)
+  assert.equal(await manager.state(session), 'running')
 })
 
 test('下载中途用 AbortController 取消，后端不会崩溃，之后还能响应', { skip }, async () => {

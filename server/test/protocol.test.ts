@@ -367,7 +367,7 @@ const questionWith = (
   images: ChatQuestion['images'] = []
 ): ChatQuestion => ({ text, files, images })
 
-test('沙箱模式：不可用时 off，开关或历史用过沙箱时 full，其余 hint', () => {
+test('沙箱模式：不可用时 off，开关打开时 full；历史用过沙箱时看容器在不在运行', () => {
   const sandboxReplay = [
     { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },
     {
@@ -380,13 +380,38 @@ test('沙箱模式：不可用时 off，开关或历史用过沙箱时 full，�
   const sandboxHistory = [
     { user: question('旧问题'), assistant: { replay: sandboxReplay, text: '答' } },
   ]
-  assert.equal(sandboxModeFor({ available: false, requested: true, history: [] }), 'off')
-  assert.equal(sandboxModeFor({ available: true, requested: true, history: [] }), 'full')
   assert.equal(
-    sandboxModeFor({ available: true, requested: false, history: sandboxHistory }),
+    sandboxModeFor({ available: false, requested: true, history: [], sandboxRunning: false }),
+    'off'
+  )
+  assert.equal(
+    sandboxModeFor({ available: true, requested: true, history: [], sandboxRunning: false }),
     'full'
   )
-  assert.equal(sandboxModeFor({ available: true, requested: false, history: [] }), 'hint')
+  // 开关关着：历史用过沙箱，容器还在运行才是完整模式
+  assert.equal(
+    sandboxModeFor({
+      available: true,
+      requested: false,
+      history: sandboxHistory,
+      sandboxRunning: true,
+    }),
+    'full'
+  )
+  // 闲置回收之后容器停着：只用正文重建历史，回到提示模式
+  assert.equal(
+    sandboxModeFor({
+      available: true,
+      requested: false,
+      history: sandboxHistory,
+      sandboxRunning: false,
+    }),
+    'hint'
+  )
+  assert.equal(
+    sandboxModeFor({ available: true, requested: false, history: [], sandboxRunning: false }),
+    'hint'
+  )
 })
 
 test('系统提示词：完整模式带工作区说明，提示模式只有一句', () => {

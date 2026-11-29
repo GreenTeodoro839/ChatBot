@@ -334,7 +334,7 @@ test('write_file：写进沙箱并回一行确认；uploads/ 只读', async () =
   assert.equal(manager.execCalls.length, 0)
 })
 
-test('create_sandbox：启动容器、放进附件，返回工作区说明和文件名', async () => {
+test('create_sandbox：启动容器、放进附件，返回工作区说明、文件名和新建状态', async () => {
   const session = 'create-sandbox'
   const { ctx, store, manager, activated } = makeContext({
     sessionId: session,
@@ -348,8 +348,10 @@ test('create_sandbox：启动容器、放进附件，返回工作区说明和文
   assert.equal(outcome.status, 'done')
   assert.equal(activated(), true)
   assert.deepEqual(manager.ensured, [session])
-  assert.ok(outcome.content.startsWith(SANDBOX_PROMPT))
-  assert.match(outcome.content, /uploads\/ 里的文件：报告\.csv/)
+  assert.equal(
+    outcome.content,
+    `${SANDBOX_PROMPT}\n\nuploads/ 里的文件：报告.csv\n沙箱是刚创建的，工作区是空的。`
+  )
   assert.equal(
     await readFile(path.join(workspaceDir(user, session), 'uploads', '报告.csv'), 'utf8'),
     'a,b\n'
@@ -357,11 +359,77 @@ test('create_sandbox：启动容器、放进附件，返回工作区说明和文
   assert.equal(existsSync(path.join(workspaceDir(user, session), 'uploads', 'x.txt')), false)
 })
 
-test('create_sandbox：没有附件时说明 uploads/ 是空的', async () => {
+test('create_sandbox：没有附件时说明 uploads/ 和 output/ 都是空的', async () => {
   const { ctx } = makeContext({ sessionId: 'create-empty' })
   const outcome = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
   assert.equal(outcome.status, 'done')
-  assert.match(outcome.content, /uploads\/ 目录是空的/)
+  assert.equal(
+    outcome.content,
+    `${SANDBOX_PROMPT}\n\nuploads/ 目录是空的。\n沙箱是刚创建的，工作区是空的。`
+  )
+})
+
+test('create_sandbox：容器已存在时说明是复用的，output/ 为空时照实说', async () => {
+  const session = 'create-reused-empty'
+  const { ctx } = makeContext({ sessionId: session })
+  const first = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(first.status, 'done')
+  assert.match(first.content, /沙箱是刚创建的，工作区是空的。$/)
+
+  const second = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(second.status, 'done')
+  assert.match(
+    second.content,
+    /沙箱是之前创建的，现在已启动，里面的文件都还在。output\/ 目录是空的。$/
+  )
+})
+
+test('create_sandbox：复用且 output/ 有文件时列出文件名', async () => {
+  const session = 'create-reused-files'
+  const { ctx, manager } = makeContext({ sessionId: session })
+  await manager.ensure(session)
+  await manager.writeFile(session, 'output/a.png', 'x')
+  await manager.writeFile(session, 'output/sub/b.csv', 'y')
+
+  const outcome = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(outcome.status, 'done')
+  assert.match(
+    outcome.content,
+    /沙箱是之前创建的，现在已启动，里面的文件都还在。output\/ 里已有：a\.png、sub\/b\.csv。$/
+  )
+})
+
+test('create_sandbox：output/ 超过 40 个文件时只列 40 个再写总数', async () => {
+  const session = 'create-reused-many'
+  const { ctx, manager } = makeContext({ sessionId: session })
+  await manager.ensure(session)
+  for (let index = 0; index < 42; index += 1) {
+    await manager.writeFile(session, `output/f${String(index).padStart(2, '0')}.txt`, 'x')
+  }
+
+  const outcome = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(outcome.status, 'done')
+  const listed = Array.from({ length: 40 }, (_, index) => `f${String(index).padStart(2, '0')}.txt`)
+  assert.ok(
+    outcome.content.endsWith(`output/ 里已有：${listed.join('、')} 等 42 个文件。`),
+    outcome.content
+  )
+})
+
+test('create_sandbox：列 output/ 失败时按空目录写，不影响复用结果', async () => {
+  const session = 'create-reused-list-error'
+  const { ctx, manager } = makeContext({ sessionId: session })
+  await manager.ensure(session)
+  manager.list = async () => {
+    throw new SandboxError('unavailable', 'output', '列目录失败')
+  }
+
+  const outcome = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(outcome.status, 'done')
+  assert.match(
+    outcome.content,
+    /沙箱是之前创建的，现在已启动，里面的文件都还在。output\/ 目录是空的。$/
+  )
 })
 
 test('create_sandbox：沙箱不可用是致命错误', async () => {
