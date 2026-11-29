@@ -444,7 +444,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           idle: { idleMs, abort: () => controller.abort() },
           signal: controller.signal,
           maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
-          redact: (text) => sanitizeMessage(text, registry.apiKeys),
+          redact: (text) => redactSecrets(text, registry.apiKeys),
           now,
         })
         if (outcome.type === 'idle') {

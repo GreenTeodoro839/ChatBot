@@ -301,6 +301,34 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
   )
 })
 
+test('bash 的长输出原样交给模型，不被错误消息的 500 字上限截掉', async () => {
+  const output = `BEGIN-LONG-${'x'.repeat(10_000)}-END-LONG`
+  const manager = new FakeSandboxManager({
+    userDir: userDir(dataDir),
+    exec: async () => ({
+      status: 'done',
+      exitCode: 0,
+      output,
+      outputBytes: Buffer.byteLength(output),
+      durationMs: 1,
+    }),
+  })
+  const app = await makeApp(manager)
+  const before = upstream.requests.length
+  const events = await sendChat(
+    app,
+    chatRequest('跑命令', {
+      sessionId: 'session-long-output',
+      tools: { web: false, sandbox: true },
+    })
+  )
+  assert.equal(events.at(-1)?.type, 'done')
+  const forwarded = upstream.requests
+    .slice(before)
+    .some((request) => JSON.stringify(request.body).includes(output))
+  assert.equal(forwarded, true)
+})
+
 test('提示模式只声明 create_sandbox，调过之后后面的步骤切到完整模式', async () => {
   const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
   const app = await makeApp(manager)
