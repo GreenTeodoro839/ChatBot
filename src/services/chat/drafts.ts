@@ -47,7 +47,7 @@ export const setDraftText = (sessionId: string | null, text: string) =>
 
 const upload = (attachment: DraftAttachment) => {
   // 上传任务负责记录错误，输入框的附件卡片展示失败及重试入口。
-  void uploadAttachment(attachment.id).catch(() => {})
+  void uploadAttachment(attachment.id, attachment.file, attachment.isImage).catch(() => {})
 }
 
 /** 整批校验通过后才加入草稿并开始上传。 */
@@ -87,15 +87,14 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
   if (!text && draft.attachments.length === 0) {
     return null
   }
-  const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
+  const files: (FileAttachment & { blob: Blob })[] = []
   for (const attachment of draft.attachments) {
     const task = tasks[attachment.id]
-    if (task?.status !== 'done' || !task.serverId) {
+    if (task?.status !== 'done') {
       return null
     }
     files.push({
       id: attachment.id,
-      serverId: task.serverId,
       name: attachment.file.name,
       size: attachment.file.size,
       isImage: attachment.isImage,
@@ -118,7 +117,7 @@ export const removeDraftAttachment = (sessionId: string | null, attachmentId: st
   }))
 }
 
-/** 发送成功后原件与 serverId 已交给会话，保留上传完成态。 */
+/** 发送成功后原件已交给会话，保留上传完成态。 */
 export const clearSentDraft = (sessionId: string | null) => {
   updateDraft(sessionId, () => EMPTY_DRAFT)
 }

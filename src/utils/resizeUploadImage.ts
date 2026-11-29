@@ -1,7 +1,7 @@
 import { throwIfAborted } from './abort.js'
 
 // 上传图片的长边上限，单位为像素。
-const MAX_IMAGE_EDGE = 4096
+const MAX_IMAGE_EDGE = 2000
 
 const readUploadImage = async (blob: Blob) => {
   const image = new Image()
@@ -15,10 +15,6 @@ const readUploadImage = async (blob: Blob) => {
     URL.revokeObjectURL(url)
   }
 }
-
-/** 复用旧 file_id 前，用本地原件检查当时上传的图片是否超限。 */
-export const isUploadImageOversized = async (blob: Blob): Promise<boolean> =>
-  (await readUploadImage(blob)).longestEdge > MAX_IMAGE_EDGE
 
 /** 图片在尺寸上限内时返回原文件，超限时生成按比例缩小的上传副本。 */
 export const resizeUploadImage = async (file: File, signal?: AbortSignal): Promise<File> => {

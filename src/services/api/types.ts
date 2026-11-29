@@ -233,22 +233,6 @@ export type MessageStreamEvent =
   | { type: 'message_stop' }
   | { type: 'ping' }
 
-/**
- * POST /anthropic/v1/files 的 purpose：PDF 与 Word、PPT 需要服务端做版面解析；
- * 纯文本、代码、表格与电子书不需要解析，用 user_data。
- */
-export type FilePurpose = 'rich_layout_recognition' | 'user_data'
-
-/** POST /anthropic/v1/files 的响应 */
-export type FileObject = {
-  id: string
-  type: 'file'
-  size_bytes: number
-  created_at: string
-  filename: string
-  mime_type: string
-}
-
 /** 非 2xx 响应体；流中出现只含 error 的无名 data 帧时同样按此解析 */
 export type ApiErrorBody = {
   error: {

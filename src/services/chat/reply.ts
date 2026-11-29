@@ -222,14 +222,20 @@ const getRequestText = (reply: AssistantMessage) => {
 
 const toQuestion = (message: UserMessage): ChatQuestion => ({
   text: message.content,
-  // M1 后端还没有附件
-  images: [],
-  files: [],
+  images: message.files
+    .filter((file) => file.isImage)
+    .map((file) => ({
+      fileId: file.id,
+      mimeType: file.mimeType || 'application/octet-stream',
+    })),
+  files: message.files
+    .filter((file) => !file.isImage)
+    .map((file) => ({ fileId: file.id, name: file.name, size: file.size })),
 })
 
 /**
  * 当前路径上的历史：本次提问之前的每一轮都带上，顺序不变。
- * 回答有可用正文时带 replay 和正文；没有时 assistant 传 null。提问完全没有文字的轮次整个跳过。
+ * 回答有可用正文时带 replay 和正文；没有时 assistant 传 null。没有文字也没有附件的轮次整个跳过。
  */
 const toHistory = (messages: Message[]): ChatTurn[] => {
   const turns: ChatTurn[] = []
@@ -242,7 +248,7 @@ const toHistory = (messages: Message[]): ChatTurn[] => {
     if (reply?.role === 'assistant') {
       index += 1
     }
-    if (!user.content) {
+    if (!user.content && user.files.length === 0) {
       continue
     }
     turns.push({

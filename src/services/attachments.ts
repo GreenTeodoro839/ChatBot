@@ -1,23 +1,22 @@
 import { create } from 'zustand'
-import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
+import type { TranslationMessage } from '../i18n/index.js'
 import { throwIfAborted } from '../utils/abort.js'
-import { isUploadImageOversized } from '../utils/resizeUploadImage.js'
-import { ApiError } from './api/client.js'
-import { classifyApiError } from './api/errors.js'
-import type { FilePurpose } from './api/types.js'
-import { loadFile } from './chat/db.js'
-import type { FileAttachment } from './chat/types.js'
+import { resizeUploadImage } from '../utils/resizeUploadImage.js'
+import { request } from './api/client.js'
+import { classifyApiError, isRetryableApiError } from './api/errors.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
 /** 允许上传的扩展名，按扩展名白名单过滤，清单见 uploadExts.ts */
 export const ACCEPTED_EXTS = ACCEPT_FILE_EXTS
 /** 选择文件对话框的过滤条件 */
 export const ACCEPT = ACCEPTED_EXTS.map((ext) => `.${ext}`).join(',')
-/** 单文件大小上限与 Files API 一致 */
+/** 单文件大小上限，与后端 PUT /api/files/:id 的上限一致 */
 export const MAX_SIZE_MB = 64
-/** 按 user_data 上传的文件（纯文本、代码、表格、电子书）原文件上限更小 */
+/** 纯文本、代码、表格、电子书原文件上限更小 */
 export const MAX_USER_DATA_SIZE_MB = 32
 export const MAX_COUNT = 50
+/** 同时上传的文件数 */
+const MAX_CONCURRENT = 3
 
 /** 文件扩展名（小写，不含点）；没有扩展名时为空 */
 export const getFileExt = (name: string) => {
@@ -27,20 +26,12 @@ export const getFileExt = (name: string) => {
 
 export const isAcceptedExt = (name: string) => ACCEPTED_EXTS.includes(getFileExt(name))
 
-/** 需要服务端做版面解析的文档；其余非图片文件（纯文本、代码、表格、电子书）无需解析 */
-const LAYOUT_RECOGNITION_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx'])
+/** 需要按整份文档处理的格式；其余非图片文件（纯文本、代码、表格、电子书）上限更小 */
+const DOCUMENT_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx'])
 
-/** 上传时的 purpose：图片不传，PDF 与 Word、PPT 做版面解析，其余按 user_data 上传 */
-export const getUploadPurpose = (name: string, isImage: boolean): FilePurpose | null => {
-  if (isImage) {
-    return null
-  }
-  return LAYOUT_RECOGNITION_EXTS.has(getFileExt(name)) ? 'rich_layout_recognition' : 'user_data'
-}
-
-/** 文件允许的最大体积（MB），按上传时的 purpose 区分 */
+/** 文件允许的最大体积（MB），文档和图片用较大的上限 */
 const getMaxSizeMB = (file: File) =>
-  getUploadPurpose(file.name, isImage(resolveMimeType(file))) === 'user_data'
+  !isImage(resolveMimeType(file)) && !DOCUMENT_EXTS.has(getFileExt(file.name))
     ? MAX_USER_DATA_SIZE_MB
     : MAX_SIZE_MB
 
@@ -60,7 +51,7 @@ export const validateFiles = (files: File[], currentCount: number): TranslationM
 }
 
 /**
- * 上传失败在附件上显示的文案：与设计稿状态对应的用具体原因，其余统一「上传失败」。
+ * 上传失败在附件上显示的文案：能具体说明原因的用具体原因，其余统一「上传失败」。
  * 服务端原文多为英文且较长，不直接展示。
  */
 export const describeUploadError = (error: unknown): TranslationMessage => {
@@ -70,26 +61,15 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
   return { key: 'uploadFileStatusFailed' }
 }
 
-type NoticeListener = (notice: LinkedMessage) => void
-const noticeListeners = new Set<NoticeListener>()
-
-/** 配额提示的订阅入口；M1 没有上传接口，不会产生通知，M3 接入后恢复发送。 */
-export const onUploadNotice = (listener: NoticeListener) => {
-  noticeListeners.add(listener)
-  return () => {
-    noticeListeners.delete(listener)
-  }
-}
-
 type UploadTaskState = { tasks: Record<string, UploadTask> }
 
 /**
  * 上传任务按附件的本地 id 登记，供界面显示进度。
- * M1 后端还没有附件接口，这里只保留状态形状；M3 接入后改回真正的上传。
+ * 上传用本地 id 作为后端文件 id，完成后不再需要额外的服务端标识。
  */
 export type UploadTask =
   | { status: 'uploading' }
-  | { status: 'done'; serverId: string }
+  | { status: 'done' }
   | { status: 'error'; error: TranslationMessage; retryable: boolean }
 
 export const useUploads = create<UploadTaskState>(() => ({ tasks: {} }))
@@ -101,43 +81,90 @@ const setTask = (id: string, task: UploadTask | null) =>
       : Object.fromEntries(Object.entries(state.tasks).filter(([key]) => key !== id)),
   }))
 
-/** 开始上传附件；M1 没有后端接口，直接标记失败并返回同一个错误。 */
-export const uploadAttachment = (id: string): Promise<string> => {
-  const error = new ApiError('protocol', 'Attachment upload is not available in M1')
-  setTask(id, {
-    status: 'error',
-    error: describeUploadError(error),
-    retryable: false,
+type Job = () => Promise<void>
+const queue: Job[] = []
+let running = 0
+
+const next = () => {
+  while (running < MAX_CONCURRENT) {
+    const job = queue.shift()
+    if (!job) {
+      return
+    }
+    running++
+    void job().finally(() => {
+      running--
+      next()
+    })
+  }
+}
+
+/** 排队上传，最多同时上传 MAX_CONCURRENT 个；排队期间中止的任务不会发出请求 */
+const enqueue = (job: Job) =>
+  new Promise<void>((resolve, reject) => {
+    queue.push(async () => {
+      try {
+        await job()
+        resolve()
+      } catch (error) {
+        reject(error)
+      }
+    })
+    next()
   })
-  return Promise.reject(error)
+
+/** PUT /api/files/:id：请求体是原始字节，文件名和类型放在请求头里，成功返回 204 */
+const putFile = async (id: string, file: File, signal: AbortSignal) => {
+  await request(`/api/files/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name),
+    },
+    body: file,
+    signal,
+  })
+}
+
+const pending = new Map<string, { promise: Promise<void>; controller: AbortController }>()
+
+/** 开始（或复用进行中的）上传；图片先按长边上限缩小，失败时任务记为 error 并抛出原错误 */
+export const uploadAttachment = (id: string, file: File, isImage: boolean): Promise<void> => {
+  const current = pending.get(id)
+  if (current) {
+    return current.promise
+  }
+  const controller = new AbortController()
+  setTask(id, { status: 'uploading' })
+  const promise = enqueue(async () => {
+    throwIfAborted(controller.signal)
+    const upload = isImage ? await resizeUploadImage(file, controller.signal) : file
+    throwIfAborted(controller.signal)
+    await putFile(id, upload, controller.signal)
+  })
+    .then(() => {
+      setTask(id, { status: 'done' })
+    })
+    .catch((error: unknown) => {
+      if (controller.signal.aborted) {
+        setTask(id, null)
+      } else {
+        setTask(id, {
+          status: 'error',
+          error: describeUploadError(error),
+          retryable: isRetryableApiError(error),
+        })
+      }
+      throw error
+    })
+    .finally(() => pending.delete(id))
+  pending.set(id, { promise, controller })
+  return promise
 }
 
 export const cancelUpload = (id: string) => {
+  pending.get(id)?.controller.abort()
   setTask(id, null)
-}
-
-/** 检查旧图片的 file_id。超限返回 null 以触发补传，无法读取原件时保留原 ID。 */
-export const checkImageFileIds = async (files: FileAttachment[], signal: AbortSignal) => {
-  const checked = new Map<string, string | null>()
-  for (const file of files) {
-    if (!file.isImage || !file.serverId || file.imageSizeChecked || checked.has(file.id)) {
-      continue
-    }
-    throwIfAborted(signal)
-    const oversized = await loadFile(file.id)
-      .then((blob) => blob && isUploadImageOversized(blob))
-      .catch(() => undefined)
-    if (oversized === undefined) {
-      continue
-    }
-    throwIfAborted(signal)
-    const task = useUploads.getState().tasks[file.id]
-    if (oversized && task?.status === 'done' && task.serverId === file.serverId) {
-      cancelUpload(file.id)
-    }
-    checked.set(file.id, oversized ? null : file.serverId)
-  }
-  return checked
 }
 
 /** 各扩展名对应的 MIME：部分系统（如 Windows）给不出 file.type，按扩展名补齐 */

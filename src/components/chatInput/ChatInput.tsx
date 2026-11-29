@@ -40,8 +40,6 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
-/** M1 后端还没有附件接口，M3 接入后改回 true，并同时恢复拖拽、粘贴和附件按钮 */
-const ATTACHMENTS_ENABLED = false
 /** M1 后端还没有语音接口，M6 接入后改回 true */
 const VOICE_ENABLED = false
 
@@ -114,7 +112,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     },
     [sessionId]
   )
-  const dragging = useFileDrop(acceptFiles, ATTACHMENTS_ENABLED)
+  const dragging = useFileDrop(acceptFiles)
 
   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
   const voice = useVoiceInput((transcript) => {
@@ -189,9 +187,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         }
       }}
     >
-      {ATTACHMENTS_ENABLED ? (
-        <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
-      ) : null}
+      <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
       <div className={styles.textareaWrapper}>
         <textarea
           ref={textareaRef}
@@ -217,10 +213,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             }
           }}
           onPaste={(event) => {
-            // M1 没有附件接口，粘贴文件不接管；M3 接入后恢复
-            if (!ATTACHMENTS_ENABLED) {
-              return
-            }
             const files = Array.from(event.clipboardData.files)
             if (files.length > 0) {
               event.preventDefault()
@@ -285,29 +277,25 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               }}
             />
           ) : null}
-          {ATTACHMENTS_ENABLED ? (
-            <>
-              <IconButton
-                size="m"
-                tone="primary"
-                icon={<IconPaperclipOutline16 />}
-                tooltip={t('uploadFile')}
-                disabled={importingHistory}
-                onClick={() => fileInputRef.current?.click()}
-              />
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                hidden
-                accept={ACCEPT}
-                onChange={(event) => {
-                  acceptFiles(Array.from(event.target.files ?? []))
-                  event.target.value = ''
-                }}
-              />
-            </>
-          ) : null}
+          <IconButton
+            size="m"
+            tone="primary"
+            icon={<IconPaperclipOutline16 />}
+            tooltip={t('uploadFile')}
+            disabled={importingHistory}
+            onClick={() => fileInputRef.current?.click()}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            accept={ACCEPT}
+            onChange={(event) => {
+              acceptFiles(Array.from(event.target.files ?? []))
+              event.target.value = ''
+            }}
+          />
           {streaming && sessionId ? (
             <button
               type="button"

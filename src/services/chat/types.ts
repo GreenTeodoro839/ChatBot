@@ -11,15 +11,12 @@ import type { TranslationMessage } from '../../i18n/index.js'
 import type { ServerToolBlock, TextCitation } from '../api/types.js'
 
 /**
- * 消息附件。id 是本地标识（IndexedDB files 表的主键，原件按它存储，所有引用同一 id 的消息共用一份），
- * 导入的附件沿用导出产物里的文件 ID；本地没有原件的附件只展示文件名，不进入请求。
- * serverId 预留给 M3 的后端附件，M1 不会产生新的附件。
+ * 消息附件。id 同时是本地标识（IndexedDB files 表的主键，原件按它存储，所有引用同一 id 的消息共用一份）
+ * 和后端文件 id（上传到 /api/files/:id）；导入的附件沿用导出产物里的文件 ID。
+ * 本地没有原件的附件只展示文件名，不进入请求。
  */
 export type FileAttachment = {
   id: string
-  serverId: string | null
-  /** 当前 serverId 对应的上传图片已确认符合长边限制。旧记录缺少此字段。 */
-  imageSizeChecked?: boolean
   name: string
   size: number
   /** 附件类别；导入时沿用归档的 is_image，不由 MIME 识别结果决定。 */

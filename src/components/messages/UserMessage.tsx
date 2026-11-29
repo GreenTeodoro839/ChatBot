@@ -68,7 +68,7 @@ export const UserMessage = memo(function UserMessage({
           )}
         >
           {message.files.map((file) => (
-            <MessageFile key={file.id} file={file} onRetry={null} />
+            <MessageFile key={file.id} file={file} />
           ))}
         </div>
       ) : null}

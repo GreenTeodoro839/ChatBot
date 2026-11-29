@@ -1,5 +1,13 @@
 import type { ModelRef, ReplayItem } from '../../../shared/protocol.js'
-import type { AssistantMessage, Message, ReplyErrorKind, ReplyUsage, Session } from './types.js'
+import type {
+  AssistantMessage,
+  FileAttachment,
+  Message,
+  ReplyErrorKind,
+  ReplyUsage,
+  Session,
+  UserMessage,
+} from './types.js'
 
 const ERROR_KINDS: readonly ReplyErrorKind[] = [
   'model_not_found',
@@ -118,10 +126,32 @@ const normalizeAssistant = (message: AssistantMessage): AssistantMessage => {
   return { ...rest, model, replay, usage, error } as unknown as AssistantMessage
 }
 
+/** 旧版本给附件存了服务端 id 和图片尺寸检查标记；M3 用本地 id 直接作为文件 id，读取时去掉多余字段。 */
+const normalizeFile = (file: FileAttachment): FileAttachment => {
+  if (!('serverId' in file) && !('imageSizeChecked' in file)) {
+    return file
+  }
+  const next = { ...file }
+  delete (next as Record<string, unknown>).serverId
+  delete (next as Record<string, unknown>).imageSizeChecked
+  return next
+}
+
+const normalizeUser = (message: UserMessage): UserMessage => {
+  const files = message.files.map(normalizeFile)
+  return files.every((file, index) => file === message.files[index])
+    ? message
+    : { ...message, files }
+}
+
 /** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间；同时升级旧版本的回复结构。 */
 export const normalizeSession = (session: Session): Session => {
   const messages = session.messages.map((message) =>
-    message.role === 'assistant' ? normalizeAssistant(message) : message
+    message.role === 'assistant'
+      ? normalizeAssistant(message)
+      : message.role === 'user'
+        ? normalizeUser(message)
+        : message
   )
   const linear = session.rootMessageId === undefined
   if (!linear && messages.every((message, index) => message === session.messages[index])) {
