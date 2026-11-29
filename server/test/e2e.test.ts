@@ -740,6 +740,104 @@ test('浏览器断开连接后这一轮照常跑完，存下来的回复是 done
   assert.equal(text, '断开也写完了。')
 })
 
+test('生成中改名：这一轮结束时会话标题还是改后的', async () => {
+  const command = chatCommand('断开后改名')
+  const session = await openChat(command)
+  assert.equal((await session.next())?.type, 'start')
+  assert.equal((await session.next())?.type, 'title')
+  assert.equal((await session.next())?.type, 'text_start')
+  assert.equal((await session.next())?.type, 'text_delta')
+
+  const patch = await fetch(`${baseUrl}/api/sessions/${command.sessionId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ title: '生成中改的名字' }),
+  })
+  assert.equal(patch.status, 204)
+
+  const events = await drain(session)
+  assert.equal(events.at(-1)?.type, 'done')
+  const stored = await getSession(command.sessionId)
+  assert.equal(stored.title, '生成中改的名字')
+  assert.equal(replyIn(stored, command.replyId).status, 'done')
+})
+
+test('标题为空但有历史：第二轮不再发 title', async () => {
+  const sessionId = nextSessionId()
+  const first = await openChat(chatCommand('第一句', { sessionId }))
+  const firstEvents = await drain(first)
+  assert.equal(
+    firstEvents.some((event) => event.type === 'title'),
+    true
+  )
+
+  const patch = await fetch(`${baseUrl}/api/sessions/${sessionId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ title: '' }),
+  })
+  assert.equal(patch.status, 204)
+
+  const second = await openChat(chatCommand('第二句', { sessionId }))
+  const secondEvents = await drain(second)
+  assert.equal(secondEvents.at(-1)?.type, 'done')
+  assert.equal(
+    secondEvents.some((event) => event.type === 'title'),
+    false,
+    '有回答的历史上不该再补标题'
+  )
+  assert.equal((await getSession(sessionId)).title, '')
+})
+
+test('导入替换全部时中止进行中的一轮，旧会话不会再被写回来', async () => {
+  const command = chatCommand('slow import')
+  const session = await openChat(command)
+  assert.equal((await session.next())?.type, 'start')
+  assert.equal((await session.next())?.type, 'title')
+  assert.equal((await session.next())?.type, 'text_start')
+  assert.equal((await session.next())?.type, 'text_delta')
+
+  // 暂存一份新会话并替换全部
+  const created = await fetch(`${baseUrl}/api/imports`, { method: 'POST', headers: { cookie } })
+  assert.equal(created.status, 200)
+  const { id: importId } = (await created.json()) as { id: string }
+  const staged = await fetch(`${baseUrl}/api/imports/${importId}/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify([
+      { id: 'imported-e2e', title: '导入的', createdAt: 1, updatedAt: 1, messages: [] },
+    ]),
+  })
+  assert.equal(staged.status, 204)
+  const committed = await fetch(`${baseUrl}/api/imports/${importId}/commit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ replace: true }),
+  })
+  assert.equal(committed.status, 200)
+  const summaries = (await committed.json()) as { sessions: { id: string }[] }
+  assert.deepEqual(
+    summaries.sessions.map((item) => item.id),
+    ['imported-e2e']
+  )
+
+  // 这一轮被中止，流里没有 done；旧会话已经删掉，不会被这一轮写回来
+  const events = await drain(session)
+  assert.equal(
+    events.some((event) => event.type === 'done' || event.type === 'error'),
+    false
+  )
+  assert.equal(
+    (await fetch(`${baseUrl}/api/sessions/${command.sessionId}`, { headers: { cookie } })).status,
+    404
+  )
+  await sleep(200)
+  assert.equal(
+    (await fetch(`${baseUrl}/api/sessions/${command.sessionId}`, { headers: { cookie } })).status,
+    404
+  )
+})
+
 test('每个模型请求结束后写盘：第二个模型请求到来时能读到第一步的正文', async () => {
   const command = chatCommand('写盘检查', {
     tools: { web: true, sandbox: false },

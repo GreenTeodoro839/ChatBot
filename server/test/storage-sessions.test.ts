@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
-import type { Session, UserMessage } from '../../shared/session.ts'
+import type { AssistantMessage, Session, UserMessage } from '../../shared/session.ts'
 import { createFileStore, userDir, type FileStore } from '../src/storage/files.ts'
 import {
   applyImportTypes,
@@ -376,6 +376,88 @@ test('重新打开库会清掉没完成的导入', async () => {
   } finally {
     db.close()
   }
+})
+
+test('saveReply：只替换这一条消息，标题不覆盖，行或消息没了就什么也不做', async () => {
+  await withStore((store) => {
+    const user: UserMessage = {
+      id: 'u1',
+      role: 'user',
+      content: '问',
+      files: [],
+      createdAt: 1,
+      parentId: null,
+      selectedChildId: 'a1',
+    }
+    const pending: AssistantMessage = {
+      id: 'a1',
+      role: 'assistant',
+      createdAt: 2,
+      model: { provider: 'deepseek', id: 'deepseek-flash' },
+      thinking: false,
+      search: false,
+      sandbox: false,
+      replay: null,
+      status: 'pending',
+      blocks: [],
+      parentId: 'u1',
+    }
+    const session: Session = {
+      id: 's1',
+      title: '',
+      createdAt: 1,
+      updatedAt: 2,
+      rootMessageId: 'u1',
+      messages: [user, pending],
+    }
+    store.save(session)
+    const done: AssistantMessage = {
+      ...pending,
+      status: 'done',
+      stopReason: 'end_turn',
+      blocks: [{ type: 'text', text: '答' }],
+    }
+
+    store.saveReply('s1', done, '标题')
+    const stored = store.get('s1')
+    assert.ok(stored)
+    assert.equal(stored.title, '标题')
+    // 摘要里的时间不动
+    assert.equal(stored.updatedAt, 2)
+    const reply = stored.messages[1]
+    assert.equal(reply.role, 'assistant')
+    if (reply.role === 'assistant') {
+      assert.equal(reply.status, 'done')
+      assert.deepEqual(reply.blocks, [{ type: 'text', text: '答' }])
+      // 分支关系沿用存着的那条
+      assert.equal(reply.parentId, 'u1')
+    }
+
+    // 标题已经不为空，后面的写入不覆盖
+    store.saveReply('s1', { ...done, status: 'stopped' }, '别的标题')
+    const renamed = store.get('s1')
+    assert.ok(renamed)
+    assert.equal(renamed.title, '标题')
+    const stopped = renamed.messages[1]
+    assert.equal(stopped.role, 'assistant')
+    if (stopped.role === 'assistant') {
+      assert.equal(stopped.status, 'stopped')
+    }
+
+    // 存着的会话里没有这条消息：什么都不改
+    store.saveReply('s1', { ...done, id: 'missing' }, '再一个标题')
+    assert.deepEqual(store.get('s1'), renamed)
+
+    // 这一轮没产生标题时不补
+    store.save({ ...session, title: '' })
+    store.saveReply('s1', done, null)
+    assert.equal(store.get('s1')?.title, '')
+
+    // 行已经被删掉（例如导入替换了全部）：不写回来
+    store.remove('s1')
+    store.saveReply('s1', done, '标题')
+    assert.equal(store.get('s1'), null)
+  })
 })
 
 test('FileStore.remove：删掉附件，重复删和不合法 id 都什么也不做', async () => {

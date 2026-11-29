@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, type Dirent } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { Session, SessionSummary } from '../../../shared/session.ts'
+import type { Message, Session, SessionSummary } from '../../../shared/session.ts'
 import { isSessionId } from '../sandbox/types.ts'
 import { isRecord } from '../values.ts'
 import { createFileStore, isFileId, type FileStore } from './files.ts'
@@ -169,6 +169,13 @@ export type SessionStore = {
   get: (id: string) => Session | null
   /** 写入整份会话：摘要列和附件引用在同一个事务里更新 */
   save: (session: Session) => void
+  /**
+   * 一轮生成中间的写入：在一个事务里读当前行，只替换 id 为 reply.id 的消息；
+   * 标题只在存着的标题为空且这一轮产生了标题时写入。
+   * 行已经没了（例如被导入替换）或者不再有这条消息时什么也不做，
+   * 不会把别的标签页的改名或整份替换盖回去。
+   */
+  saveReply: (sessionId: string, reply: Message, title: string | null) => void
   /** 只改标题；会话不存在时返回 false */
   rename: (id: string, title: string) => boolean
   /** 删除行和引用，返回需要跟着删的附件 */
@@ -355,6 +362,41 @@ export const createSessionStore = (userDir: string): SessionStore => {
       for (const fileId of collectFileIds(value.value)) {
         insertFile.run(value.id, fileId)
       }
+    })
+  }
+
+  const saveReply = (sessionId: string, reply: Message, title: string | null): void => {
+    transaction(() => {
+      const row = db.prepare('SELECT title, data FROM sessions WHERE id = ?').get(sessionId)
+      if (row === undefined) {
+        return
+      }
+      const value = JSON.parse(stringColumn(row, 'data')) as unknown
+      if (!isRecord(value) || !Array.isArray(value.messages)) {
+        return
+      }
+      const index = value.messages.findIndex(
+        (message) => isRecord(message) && message.id === reply.id
+      )
+      if (index === -1) {
+        return
+      }
+      // 分支关系以存着的那条为准，别的操作可能在这期间改过路径选择
+      const current = value.messages[index] as unknown
+      const messages = [...value.messages]
+      messages[index] = {
+        ...reply,
+        ...(isRecord(current)
+          ? { parentId: current.parentId, selectedChildId: current.selectedChildId }
+          : {}),
+      }
+      const storedTitle = stringColumn(row, 'title')
+      const nextTitle = title !== null && storedTitle === '' ? title : storedTitle
+      db.prepare('UPDATE sessions SET title = ?, data = ? WHERE id = ?').run(
+        nextTitle,
+        JSON.stringify({ ...value, title: nextTitle, messages }),
+        sessionId
+      )
     })
   }
 
@@ -567,6 +609,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
     list,
     get,
     save,
+    saveReply,
     rename,
     remove,
     beginImport,

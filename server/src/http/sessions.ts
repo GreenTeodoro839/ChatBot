@@ -347,6 +347,12 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     }
     // 不写 replace 时替换全部会话；replace 为 false 时只补后端没有的。
     const replace = body.value.replace !== false
+    if (replace) {
+      // 替换全部会话前中止所有进行中的一轮并等它们收尾。前端只能停自己这个标签页的，
+      // 别的标签页正在跑的轮次会继续写一份马上要被替换掉的回复。
+      turns.abortAll()
+      await turns.waitForAll()
+    }
     try {
       const summaries = await sessions.commitImport(importId, files, replace, (message) =>
         logger.error(message)

@@ -573,6 +573,51 @@ test('接上实时输出：从头重发再接着发，两个观看者都收到�
   }
 })
 
+test('会话在轮次中途被删掉后，这一轮结束不会把它写回来', async () => {
+  const upstream = await startFakeUpstream(async ({ res }) => {
+    await replyWithText(res, {
+      model: 'deepseek-flash',
+      text: '一二三',
+      parts: 3,
+      delayMs: 120,
+    })
+  })
+  try {
+    await withApp(upstream.url, async ({ app, sessions, turns }) => {
+      const request = command('gone-s1', '慢慢答')
+      const response = await app.request(
+        '/api/chat',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(request),
+        },
+        fakeEnv
+      )
+      const sse = await openSse(response)
+      for (;;) {
+        const event = await sse.next()
+        if (event?.type === 'text_delta') {
+          break
+        }
+      }
+      // 模拟导入替换掉这一行；不经过 DELETE，所以这一轮不会被中止
+      sessions.remove('gone-s1')
+      const events = await drain(sse)
+      assert.equal(events.at(-1)?.type, 'done')
+      const deadline = Date.now() + 3000
+      while (turns.isRunning('gone-s1') && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      assert.equal(turns.isRunning('gone-s1'), false)
+      // 这一轮照常跑完，但不会把删掉的会话写回来
+      assert.equal(sessions.get('gone-s1'), null)
+    })
+  } finally {
+    await upstream.close()
+  }
+})
+
 test('接上实时输出：没有进行中的一轮时 404，观看者离开只丢掉他自己', async () => {
   const upstream = await startFakeUpstream(async ({ res }) => {
     await replyWithText(res, {

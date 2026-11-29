@@ -368,7 +368,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       )
     }
     const { history, question } = applied.value
-    let session = applied.value.session
+    const initialSession = applied.value.session
 
     let response: Response
     try {
@@ -382,35 +382,29 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           void viewer.ping()
         }, heartbeatMs)
         // 回复从会话里的占位开始，每来一条事件合并一次；终止事件先压住，写完盘再发。
-        const initial = session.messages.find((message) => message.id === command.replyId)
+        const initial = initialSession.messages.find((message) => message.id === command.replyId)
         let reply: AssistantMessage =
           initial?.role === 'assistant' ? initial : placeholderReply(command, now())
         const blockIndexes = new Map<number, number>()
         // 终止事件在写盘之前先压在这里；用对象属性保存，闭包里赋值后外面读得到。
         const terminalRef: { event: ChatEvent | null } = { event: null }
-        const foldReply = (): void => {
-          session = {
-            ...session,
-            messages: session.messages.map((message) =>
-              message.id === reply.id
-                ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
-                : message
-            ),
-          }
-        }
-        /** 把当前回复合并进会话并写盘；写盘失败只记日志，这一轮照常结束。 */
+        /** 这一轮产生的标题；没有产生时是 null */
+        let turnTitle: string | null = null
+        /**
+         * 写这一轮的回复。只替换存着的那一条消息，标题只在不覆盖时写入，
+         * 所以别的标签页改的名字和导入的整份替换都不会被这一轮盖回去。
+         */
         const persist = (): void => {
-          foldReply()
           try {
-            sessions.save(session)
+            sessions.saveReply(command.sessionId, reply, turnTitle)
           } catch (error) {
             logger.error(`保存会话失败：${error instanceof Error ? error.message : String(error)}`)
           }
         }
         const emit = async (event: ChatEvent): Promise<void> => {
           reply = applyEvent(reply, event, now(), blockIndexes)
-          if (event.type === 'title' && session.title === '') {
-            session = { ...session, title: event.title }
+          if (event.type === 'title') {
+            turnTitle = event.title
           }
           if (event.type === 'done' || event.type === 'error') {
             terminalRef.event = event
@@ -422,7 +416,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
         try {
           await emit({ type: 'start', turnId, model: command.model })
-          if (session.title === '') {
+          // 和原来一样：历史里已经有回答的轮次不再补标题，只有首轮才发。
+          if (!history.some((turn) => turn.assistant !== null)) {
             const title = generateTitle(question.text)
             if (title !== null) {
               await emit({ type: 'title', title })

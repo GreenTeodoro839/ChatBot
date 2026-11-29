@@ -23,6 +23,8 @@ export type TurnRegistry = {
   abortSession: (sessionId: string) => boolean
   /** 等这个会话进行中的轮次收尾；没有时立即返回 */
   waitForSession: (sessionId: string) => Promise<void>
+  /** 等所有进行中的轮次收尾；没有时立即返回 */
+  waitForAll: () => Promise<void>
   /** 这个会话有没有进行中的轮次 */
   isRunning: (sessionId: string) => boolean
   /** 这个会话进行中的轮次 id；没有时返回 null */
@@ -143,6 +145,9 @@ export const createTurnRegistry = (): TurnRegistry => {
         }
       }
       await Promise.all(pending)
+    },
+    waitForAll: async () => {
+      await Promise.all([...turns.values()].map((turn) => turn.done))
     },
     isRunning: (sessionId) => (bySession.get(sessionId)?.size ?? 0) > 0,
     currentTurn: (sessionId) => {
