@@ -3,9 +3,9 @@ import type { ToolContext, ToolOutcome } from './index.ts'
 
 /** 沙箱工具共用：系统提示词、输出截断、错误结果。 */
 
-/** 完整模式才给的一句：在回答里内联展示沙箱里产出的图片（照 dsh 的 file references）。 */
+/** 完整模式才给的一句：把为用户产出的图片放进回答（照 dsh 的 file references）。 */
 export const SANDBOX_IMAGE_HINT =
-  '想在回答里展示沙箱里生成的图片时，用 ![说明](</workspace/文件路径>) 的写法，图片会直接显示在回答里。'
+  '优先把主要结果放在最终回答里，为用户生成的图片要用 ![说明](</workspace/文件路径>) 展示，并配一句简短说明。'
 
 /** 完整模式的系统提示词，也是 create_sandbox 的工具结果。 */
 export const SANDBOX_PROMPT = [
