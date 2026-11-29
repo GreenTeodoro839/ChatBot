@@ -7,7 +7,7 @@ const createViewUrl = (original: Blob, type: string) => {
   if (type !== 'image/svg+xml') {
     return URL.createObjectURL(blob)
   }
-  // SVG 缩略图用 data: 地址，单独打开图片时也与应用隔离。
+  // SVG 缩略图用 data: 地址，与应用页面隔离。
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result as string)
@@ -43,7 +43,8 @@ export const useFileView = (source: File | string, name: string) => {
 
   const url = state?.source === source && state.type === type ? state.url : undefined
   const image = isImage(type)
-  const openInTab = type === 'application/pdf' || (image && type !== 'image/svg+xml')
-  const action = openInTab ? { target: '_blank', rel: 'noreferrer' } : { download: name }
-  return { url, image, link: url ? { href: url, ...action } : undefined }
+  // 图片由调用方打开页内预览，不需要链接；PDF 在新标签页打开，其余下载。
+  const action =
+    type === 'application/pdf' ? { target: '_blank', rel: 'noreferrer' } : { download: name }
+  return { url, image, link: url && !image ? { href: url, ...action } : undefined }
 }
