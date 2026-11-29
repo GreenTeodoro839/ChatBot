@@ -73,7 +73,7 @@ export type PreambleStep = { type: 'text'; key: string; markdown: string }
 export type CommandStep = {
   type: 'command'
   key: string
-  /** 完整命令；界面用首行作标签，完整内容放在悬停提示里 */
+  /** 完整命令；界面把换行压成空格显示在一行，展开后按原文显示 */
   command: string
   status: 'wip' | 'done' | 'failed' | 'timeout' | 'stopped'
   exitCode: number | null

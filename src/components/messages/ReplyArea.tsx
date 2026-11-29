@@ -296,16 +296,17 @@ const ToolRow = ({
   </div>
 )
 
-/** 命令标签只显示首行，完整命令放在悬停提示里 */
-const firstLine = (command: string) => command.split(/\r?\n/, 1)[0]
+/** 标题在一行里显示完整命令：换行连同两侧缩进合成一个空格，制表符换成空格 */
+const commandTitle = (command: string) => command.replace(/\s*[\r\n]+\s*/g, ' ').replace(/\t/g, ' ')
 
 /** 用时：不足一秒按毫秒，超过按秒保留一位小数 */
 const formatDuration = (ms: number) =>
   ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 
 /**
- * 命令步骤：首行命令 + 运行指示；结束后显示退出码或超时，用时在右侧。
- * 输出默认折叠，点开后用现有代码块样式显示；流式输出时跟随到底部，用户往上滚动后暂停跟随。
+ * 命令步骤：压成一行的完整命令 + 运行指示；结束后显示退出码或超时，用时在右侧。
+ * 命令有换行或有输出时可展开，点开后用现有代码块样式先显示完整命令再显示输出；
+ * 流式输出时跟随到底部，用户往上滚动后暂停跟随。
  */
 const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) => {
   const t = useTranslate()
@@ -326,7 +327,8 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
             ? t('commandFailed')
             : null
   const hasOutput = step.output.length > 0
-  const expandable = hasOutput
+  const multiline = /[\r\n]/.test(step.command)
+  const expandable = hasOutput || multiline
   const toggle = () => {
     if (!expandable) {
       return
@@ -352,7 +354,6 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
         <div
           className={clsx(styles.commandHeader, expandable && styles.commandExpandable)}
           onClick={toggle}
-          title={step.command}
           role={expandable ? 'button' : undefined}
           tabIndex={expandable ? 0 : undefined}
           aria-expanded={expandable ? open : undefined}
@@ -364,7 +365,7 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
           }}
         >
           <span className={clsx(styles.commandText, running && styles.shimmer)}>
-            {firstLine(step.command)}
+            {commandTitle(step.command)}
           </span>
           {running ? <span className={styles.commandSpinner} aria-hidden /> : null}
           {outcome ? (
@@ -375,8 +376,13 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
           {step.durationMs !== null ? (
             <span className={styles.commandDuration}>{formatDuration(step.durationMs)}</span>
           ) : null}
-          {hasOutput ? open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 /> : null}
+          {expandable ? open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 /> : null}
         </div>
+        {open ? (
+          <div className={clsx('md-code-block', styles.commandSource)}>
+            <pre>{step.command}</pre>
+          </div>
+        ) : null}
         {open && hasOutput ? (
           <div
             ref={outputRef}

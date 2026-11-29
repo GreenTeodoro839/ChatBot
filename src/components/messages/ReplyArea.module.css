@@ -315,7 +315,7 @@
   white-space: nowrap;
 }
 
-/* 命令步骤：首行命令 + 状态，输出展开后沿用代码块样式 */
+/* 命令步骤：压成一行的完整命令 + 状态，展开后先显示完整命令再显示输出 */
 .commandBlock {
   width: 100%;
   min-width: 0;
@@ -379,6 +379,13 @@
   flex-shrink: 0;
   color: var(--dsw-alias-label-tertiary);
   font-variant: tabular-nums;
+}
+
+.commandSource {
+  max-height: 320px;
+  margin-top: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .commandOutput {
