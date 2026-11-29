@@ -16,9 +16,12 @@ export type JsonValue =
 /** 深度思考的档位。`off` 表示请求里不带推理档位。 */
 export type ReasoningLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+/**
+ * 模型的名字。前端只认名字，不知道供应商 id 和模型 id。
+ * 模型名在全部供应商里唯一，后端启动时检查，见 doc/plan/23-model-names.md。
+ */
 export type ModelRef = {
-  provider: string
-  id: string
+  name: string
 }
 
 export type StatusResponse = {
@@ -32,8 +35,7 @@ export type LoginRequest = {
 }
 
 export type ModelInfo = {
-  provider: string
-  id: string
+  /** 和 ModelRef.name 是同一个名字 */
   name: string
   /** 支持的思考档位，第一项是开关打开时用的档位。空数组表示这个模型不思考。 */
   levels: Exclude<ReasoningLevel, 'off'>[]
@@ -44,8 +46,8 @@ export type ModelInfo = {
 }
 
 export type ModelsResponse = {
+  /** 按供应商分组。供应商名在全部供应商里唯一，这里没有供应商 id。 */
   providers: {
-    id: string
     name: string
     models: ModelInfo[]
   }[]
@@ -85,6 +87,7 @@ export type UpdateImportTypesRequest = {
 
 /** 一轮生成用的设置。前端每次操作都带上。 */
 export type TurnSettings = {
+  /** 要用的模型，按名字 */
   model: ModelRef
   reasoning: ReasoningLevel
   tools: { web: boolean }
