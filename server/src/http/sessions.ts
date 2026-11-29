@@ -64,7 +64,7 @@ const readObjectBody = async (
 }
 
 /** PUT /api/files/:id 和暂存附件共用的上传处理：请求头和返回码一样。 */
-const handleFileUpload = async (
+export const handleFileUpload = async (
   c: Context<AppEnv>,
   store: FileStore,
   fileId: string,

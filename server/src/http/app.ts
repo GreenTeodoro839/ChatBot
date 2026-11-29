@@ -41,16 +41,16 @@ import {
 } from '../sandbox/types.ts'
 import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
-import { createFileStore, isFileId, safeUploadName, userDir } from '../storage/files.ts'
+import { createFileStore, isFileId, userDir } from '../storage/files.ts'
 import { createSessionStore, type SessionStore } from '../storage/sessions.ts'
 import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
-import { DEFAULT_BODY_LIMIT, readJsonBody, readRawBody } from './body.ts'
+import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
 import { clientAddress, isSameOrigin, isSecureRequest } from './origin.ts'
 import { jsonError } from './responses.ts'
-import { registerSessionRoutes } from './sessions.ts'
+import { handleFileUpload, registerSessionRoutes } from './sessions.ts'
 import { createSseWriter } from './sse.ts'
 import { contentTypeFor, resolveStaticPath, staticCacheControl } from './static.ts'
 
@@ -582,42 +582,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     return c.body(null, 204)
   })
 
-  app.put('/api/files/:id', async (c) => {
-    const id = c.req.param('id')
-    if (!isFileId(id)) {
-      return jsonError(c, 400, '文件 id 不合法', 'bad_request')
-    }
-    const rawName = c.req.header('x-file-name')
-    if (rawName === undefined || rawName === '') {
-      return jsonError(c, 400, '缺少 X-File-Name', 'bad_request')
-    }
-    let decoded: string
-    try {
-      decoded = decodeURIComponent(rawName)
-    } catch {
-      return jsonError(c, 400, 'X-File-Name 不是合法的编码', 'bad_request')
-    }
-    const body = await readRawBody(c.req.raw, bodyLimit)
-    if (!body.ok) {
-      return jsonError(
-        c,
-        body.status,
-        body.message,
-        body.status === 400 ? 'bad_request' : undefined
-      )
-    }
-    const type = c.req.header('content-type') ?? 'application/octet-stream'
-    try {
-      await store.save(id, body.data, safeUploadName(decoded), type)
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      logger.error(`save file failed: ${sanitizeMessage(reason, registry.apiKeys)}`)
-      return jsonError(c, 500, '保存附件失败')
-    }
-    c.header('X-Content-Type-Options', 'nosniff')
-    c.header('Content-Security-Policy', 'sandbox')
-    return c.body(null, 204)
-  })
+  app.put('/api/files/:id', (c) => handleFileUpload(c, store, c.req.param('id'), bodyLimit, logger))
 
   app.get('/api/files/:id', async (c) => {
     const id = c.req.param('id')

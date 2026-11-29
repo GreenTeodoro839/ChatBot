@@ -122,6 +122,7 @@ test('readSessionEnvelope：id 对不上或字段不合格时给出说明', () =
     { value: null, message: /对象/ },
     { value: [], message: /对象/ },
     { value: { ...valid, id: undefined }, message: /缺少 id/ },
+    { value: { ...valid, id: 'a:b' }, message: /会话 id 不合法/ },
     { value: { ...valid, id: 'other' }, pathId: 's1', message: /路径不一致/ },
     { value: { ...valid, title: 1 }, message: /title/ },
     { value: { ...valid, createdAt: 'x' }, message: /createdAt/ },
@@ -267,13 +268,20 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
   const files = createFileStore(user)
   try {
     await files.save('old-file', Buffer.from('旧'), 'old.txt', 'text/plain')
-    store.save('old', 0, envelopeOf(makeSession('old', { files: [[{ id: 'old-file' }]] })))
+    await files.save('shared', Buffer.from('共用'), 'shared.txt', 'text/plain')
+    store.save(
+      'old',
+      0,
+      envelopeOf(makeSession('old', { files: [[{ id: 'shared' }, { id: 'old-file' }]] }))
+    )
 
     const importId = store.beginImport()
     assert.equal(store.isCurrentImport(importId), true)
     const staged = createFileStore(path.join(user, 'imports', importId))
     await staged.save('new-file', Buffer.from('新'), 'new.txt', 'text/plain')
-    const newSession = makeSession('new', { files: [[{ id: 'new-file' }]] })
+    const newSession = makeSession('new', {
+      files: [[{ id: 'shared' }, { id: 'new-file' }]],
+    })
     assert.deepEqual(store.stageSessions(importId, [newSession]), { type: 'ok' })
 
     const summaries = await store.commitImport(importId, files)
@@ -281,8 +289,12 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
     assert.deepEqual(store.list(), summaries)
     assert.equal(store.get('new')?.rev, 1)
     assert.equal(store.get('old'), null)
-    assert.equal(await files.get('old-file'), null)
+    assert.equal(await files.get('old-file'), null, '提交后没人引用的旧附件要删掉')
+    // 导入的会话也引用它，导入后仍然有人引用
+    assert.equal((await files.get('shared'))?.data.toString('utf8'), '共用')
     assert.equal((await files.get('new-file'))?.data.toString('utf8'), '新')
+    // 导入时写进了 session_files，删这份会话时才知道哪些附件没人用了
+    assert.deepEqual(new Set(store.remove('new').orphanFileIds), new Set(['shared', 'new-file']))
     assert.equal(existsSync(path.join(user, 'imports', importId)), false)
     assert.equal(store.isCurrentImport(importId), false)
     assert.equal(await store.commitImport(importId, files), null)

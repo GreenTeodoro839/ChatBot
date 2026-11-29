@@ -311,13 +311,14 @@ test('删除会话只删没人引用的附件，共用的那份还在', async ()
 
 test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', async () => {
   await withContext({}, async ({ app }) => {
-    // 提交前的旧会话和旧附件
+    // 提交前的旧会话和旧附件；shared 在导入后仍被新会话引用
     await app.request('/api/files/old', uploadFile('旧'), fakeEnv)
+    await app.request('/api/files/shared', uploadFile('共用'), fakeEnv)
     await app.request(
       '/api/sessions/old',
       jsonRequest('PUT', {
         rev: 0,
-        session: makeSession('old', '旧会话', [[{ id: 'old' }]]),
+        session: makeSession('old', '旧会话', [[{ id: 'shared' }, { id: 'old' }]]),
       }),
       fakeEnv
     )
@@ -329,7 +330,7 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
 
     const staged = await app.request(
       `/api/imports/${importId}/sessions`,
-      jsonRequest('POST', [makeSession('i1', '导入的会话', [[{ id: 'new' }]])]),
+      jsonRequest('POST', [makeSession('i1', '导入的会话', [[{ id: 'shared' }, { id: 'new' }]])]),
       fakeEnv
     )
     assert.equal(staged.status, 204)
@@ -343,7 +344,10 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
 
     const patched = await app.request(
       `/api/imports/${importId}/sessions`,
-      jsonRequest('PATCH', { types: { new: 'image/png' }, sessionIds: ['i1'] }),
+      jsonRequest('PATCH', {
+        types: { shared: 'image/png', new: 'image/png' },
+        sessionIds: ['i1'],
+      }),
       fakeEnv
     )
     assert.equal(patched.status, 204)
@@ -367,6 +371,8 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
     )
     assert.equal((await app.request('/api/sessions/old', {}, fakeEnv)).status, 404)
     assert.equal((await app.request('/api/files/old', {}, fakeEnv)).status, 404)
+    // 导入后没人引用的才删；新会话还引用 shared
+    assert.equal((await app.request('/api/files/shared', {}, fakeEnv)).status, 200)
     assert.equal((await app.request('/api/files/new', {}, fakeEnv)).status, 200)
 
     const stored = (await (await app.request('/api/sessions/i1', {}, fakeEnv)).json()) as {
@@ -374,7 +380,15 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
       session: { messages: { files: { id: string; mimeType: string }[] }[] }
     }
     assert.equal(stored.rev, 1)
-    assert.equal(stored.session.messages[0].files[0].mimeType, 'image/png')
+    assert.deepEqual(
+      stored.session.messages[0].files.map((file) => file.mimeType),
+      ['image/png', 'image/png']
+    )
+
+    // 导入时写了引用，删除这份会话时附件跟着删掉
+    await app.request('/api/sessions/i1', { method: 'DELETE' }, fakeEnv)
+    assert.equal((await app.request('/api/files/shared', {}, fakeEnv)).status, 404)
+    assert.equal((await app.request('/api/files/new', {}, fakeEnv)).status, 404)
   })
 })
 
@@ -408,6 +422,17 @@ test('导入：id 不是当前的返回 404，同一批重复 id 返回 409', as
       fakeEnv
     )
     assert.equal(notArray.status, 400)
+
+    // id 要能当工作区目录名，和 PUT 的路径校验一致
+    const badId = await app.request(
+      `/api/imports/${second.id}/sessions`,
+      jsonRequest('POST', [makeSession('a:b')]),
+      fakeEnv
+    )
+    assert.equal(badId.status, 400)
+    assert.deepEqual(await badId.json(), {
+      error: { message: '会话 id 不合法', kind: 'bad_request' },
+    })
 
     const commitOld = await app.request(
       `/api/imports/${first.id}/commit`,

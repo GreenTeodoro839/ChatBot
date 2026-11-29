@@ -4,6 +4,7 @@ import { readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { SessionSummary } from '../../../shared/protocol.ts'
+import { isSessionId } from '../sandbox/types.ts'
 import { isRecord } from '../values.ts'
 import { createFileStore, isFileId, type FileStore } from './files.ts'
 
@@ -54,6 +55,10 @@ export const readSessionEnvelope = (value: unknown, expectedId?: string): Envelo
   }
   if (expectedId !== undefined && value.id !== expectedId) {
     return { ok: false, message: 'session.id 和路径不一致' }
+  }
+  // 导入的会话 id 也要能当工作区目录名，否则导入后打不开、删不掉
+  if (!isSessionId(value.id)) {
+    return { ok: false, message: '会话 id 不合法' }
   }
   if (typeof value.title !== 'string') {
     return { ok: false, message: '会话缺少 title 字符串' }
@@ -550,8 +555,14 @@ export const createSessionStore = (
       const insert = db.prepare(
         'INSERT INTO sessions (id, rev, title, created_at, updated_at, data) VALUES (?, 1, ?, ?, ?, ?)'
       )
+      const insertFile = db.prepare(
+        'INSERT OR IGNORE INTO session_files (session_id, file_id) VALUES (?, ?)'
+      )
       for (const { envelope, data } of sessions) {
         insert.run(envelope.id, envelope.title, envelope.createdAt, envelope.updatedAt, data)
+        for (const fileId of collectFileIds(envelope.value)) {
+          insertFile.run(envelope.id, fileId)
+        }
       }
       db.prepare('DELETE FROM import_sessions').run()
     })
