@@ -50,7 +50,7 @@
 - **「智能搜索」开关**：`web.available` 为 false 时禁用，tooltip 写「联网搜索暂未接入」。M2 的后端把它改成 true 就能用，前端不用再动。
 - **退出登录**：放在设置弹窗「通用设置」的最下面，只在需要登录时出现。
 - **模型菜单**：扩展现有的 `Menu` 组件，加了可选的分组、向上展开和限高滚动。原有调用方不传这些选项，行为不变。`anchored.ts` 的限高分支改成按 `align` 对齐，`Select` 用的是 `end`，结果和原来一样。
-- **旧会话**：DeepSeek 版本存在浏览器里的会话在读取时归一化（`branches.ts` 的 `normalizeSession`）。模型从字符串变成 `{ provider, id }`，补上 `replay: null`，旧的错误类型和用量字段做映射，保存时按新结构写回。
+- **旧会话**：DeepSeek 版本存在浏览器里的会话在读取时归一化（`branches.ts` 的 `normalizeSession`）。补上 `replay: null`，旧的错误类型和用量字段做映射；回答的 `model` 只认 `{ provider, name }`，别的形状读成 null。
 - **流式期间落盘**：每 500 毫秒保存一次。只在页面关闭时保存的话，刷新时异步写入来不及完成，已输出的内容会丢。
 - **附件和语音**：`ChatInput.tsx` 里用 `ATTACHMENTS_ENABLED`、`VOICE_ENABLED` 两个常量关掉，朗读按钮按 `speech.available` 隐藏。M3、M6 接到后端后改回。
 - **后端**：
