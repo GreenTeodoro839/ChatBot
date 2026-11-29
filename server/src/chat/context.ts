@@ -9,7 +9,8 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai'
 import type { ChatQuestion, ChatTurn, ReplayItem } from '../../../shared/protocol.ts'
-import { safeUploadName, type StoredFile } from '../storage/files.ts'
+import type { StoredFile } from '../storage/files.ts'
+import { uploadPaths, type NamedUpload } from '../storage/workspace.ts'
 import { isSandboxTool } from '../tools/index.ts'
 import { SANDBOX_HINT, SANDBOX_PROMPT } from '../tools/sandbox.ts'
 import { isRecord } from '../values.ts'
@@ -229,6 +230,24 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     return loaded
   }
 
+  // 完整模式下模型看到的图片路径必须和 syncUploads 写进工作区的路径一致。按 history、
+  // 本次提问的顺序，只算存过的图片；提示模式和关沙箱时不用给模型路径。
+  const imagePaths = new Map<string, string>()
+  if (sandboxMode === 'full') {
+    const storedImages: NamedUpload[] = []
+    for (const turn of [...input.history.map((item) => item.user), input.question]) {
+      for (const image of turn.images) {
+        const stored = await readStored(image.fileId)
+        if (stored !== null) {
+          storedImages.push({ fileId: image.fileId, name: stored.name, isImage: true })
+        }
+      }
+    }
+    for (const [fileId, relative] of uploadPaths(storedImages)) {
+      imagePaths.set(fileId, relative)
+    }
+  }
+
   const buildUserMessage = async (question: ChatQuestion, unanswered = false): Promise<Message> => {
     const parts: string[] = []
     if (question.text !== '') {
@@ -263,14 +282,16 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     for (const image of question.images) {
       const stored = await readStored(image.fileId)
       if (supportsImages && stored !== null) {
-        // 完整模式下每张图片前面写明它在 uploads/image/ 里的文件名：图片已经内联，
+        // 完整模式下每张图片前面写明它在 uploads/ 里的路径：图片已经内联，
         // 模型要把它交给代码处理时不用再问用户要文件。提示模式没有沙箱，不加这句。
         if (sandboxMode === 'full') {
-          const fileName = safeUploadName(stored.name)
-          images.push({
-            type: 'text',
-            text: `图片 ${stored.name}：uploads/image/${fileName}（只读）。这张图已经加载进你的上下文，回答图片内容时直接看图，不要用工具去读取或检查它；只有需要用代码处理这张图时才读取这个文件。`,
-          })
+          const relative = imagePaths.get(image.fileId)
+          if (relative !== undefined) {
+            images.push({
+              type: 'text',
+              text: `图片 ${stored.name}：uploads/${relative}（只读）。这张图已经加载进你的上下文，回答图片内容时直接看图，不要用工具去读取或检查它；只有需要用代码处理这张图时才读取这个文件。`,
+            })
+          }
         }
         images.push({
           type: 'image',

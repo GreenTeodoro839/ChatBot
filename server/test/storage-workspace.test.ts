@@ -6,7 +6,12 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { SandboxError, workspaceDir } from '../src/sandbox/types.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
-import { createTurnSync, removeSessionWorkspace, syncUploads } from '../src/storage/workspace.ts'
+import {
+  createTurnSync,
+  removeSessionWorkspace,
+  syncUploads,
+  uploadPaths,
+} from '../src/storage/workspace.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-workspace-'))
@@ -97,6 +102,76 @@ test('syncUploads：没有图片时不建 uploads/image/', async () => {
     existsSync(path.join(workspaceDir(user, 'session-no-image'), 'uploads', 'image')),
     false
   )
+})
+
+test('uploadPaths：同名第一个保留原名，后面加 -2、-3，同一个 fileId 只算一次', () => {
+  const paths = uploadPaths([
+    { fileId: 'a', name: 'image.png', isImage: true },
+    { fileId: 'b', name: 'image.png', isImage: true },
+    { fileId: 'a', name: 'image.png', isImage: true },
+    { fileId: 'c', name: 'image.png', isImage: true },
+  ])
+  assert.equal(paths.get('a'), 'image/image.png')
+  assert.equal(paths.get('b'), 'image/image-2.png')
+  assert.equal(paths.get('c'), 'image/image-3.png')
+  assert.equal(paths.size, 3)
+})
+
+test('uploadPaths：图片和其余文件各自计数', () => {
+  const paths = uploadPaths([
+    { fileId: 'img', name: 'image.png', isImage: true },
+    { fileId: 'doc', name: 'image.png', isImage: false },
+    { fileId: 'img2', name: 'image.png', isImage: true },
+    { fileId: 'doc2', name: 'image.png', isImage: false },
+  ])
+  assert.equal(paths.get('img'), 'image/image.png')
+  assert.equal(paths.get('doc'), 'image.png')
+  assert.equal(paths.get('img2'), 'image/image-2.png')
+  assert.equal(paths.get('doc2'), 'image-2.png')
+})
+
+test('uploadPaths：加后缀的长名字仍然不超过 safeUploadName 的长度上限', () => {
+  const long = `${'a'.repeat(195)}.txt`
+  const paths = uploadPaths([
+    { fileId: 'a', name: long, isImage: false },
+    { fileId: 'b', name: long, isImage: false },
+  ])
+  const first = paths.get('a') ?? ''
+  const second = paths.get('b') ?? ''
+  assert.notEqual(first, second)
+  assert.equal(Buffer.byteLength(first, 'utf8') <= 200, true)
+  assert.equal(Buffer.byteLength(second, 'utf8') <= 200, true)
+  assert.match(second, /-2\.txt$/)
+})
+
+test('syncUploads：两个同名图片写进两个路径，都列出来', async () => {
+  const store = createFileStore(user)
+  const first = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  const second = Buffer.from([1, 2, 3, 4])
+  await store.save('dup-img-a', first, 'image.png', 'image/png')
+  await store.save('dup-img-b', second, 'image.png', 'image/png')
+  const names = await syncUploads({ userDir: user, store }, 'session-dup-image', [
+    { fileId: 'dup-img-a', name: 'image.png', isImage: true },
+    { fileId: 'dup-img-b', name: 'image.png', isImage: true },
+  ])
+  assert.deepEqual(names, ['image/image.png', 'image/image-2.png'])
+  const dir = path.join(workspaceDir(user, 'session-dup-image'), 'uploads', 'image')
+  assert.deepEqual(await readFile(path.join(dir, 'image.png')), first)
+  assert.deepEqual(await readFile(path.join(dir, 'image-2.png')), second)
+})
+
+test('syncUploads：两个同名普通文件写进两个路径', async () => {
+  const store = createFileStore(user)
+  await store.save('dup-doc-a', Buffer.from('一'), 'a.txt', 'text/plain')
+  await store.save('dup-doc-b', Buffer.from('二'), 'a.txt', 'text/plain')
+  const names = await syncUploads({ userDir: user, store }, 'session-dup-doc', [
+    { fileId: 'dup-doc-a', name: 'a.txt', isImage: false },
+    { fileId: 'dup-doc-b', name: 'a.txt', isImage: false },
+  ])
+  assert.deepEqual(names, ['a.txt', 'a-2.txt'])
+  const uploads = path.join(workspaceDir(user, 'session-dup-doc'), 'uploads')
+  assert.equal(await readFile(path.join(uploads, 'a.txt'), 'utf8'), '一')
+  assert.equal(await readFile(path.join(uploads, 'a-2.txt'), 'utf8'), '二')
 })
 
 test('createTurnSync 一轮里只同步一次', async () => {

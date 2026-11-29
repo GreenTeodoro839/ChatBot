@@ -599,6 +599,39 @@ test('图片：完整模式下每张内联图片前面写 uploads/image/ 路径�
   assert.equal(String(missing.messages[0].content).includes('uploads/image/'), false)
 })
 
+test('图片：两张同名的 image.png 在完整模式下的路径是 image.png 和 image-2.png', async () => {
+  const imageModel: Model<Api> = { ...model, input: ['text', 'image'] }
+  const files = fileReader({
+    one: storedFile(Buffer.from([1]), 'image.png', 'image/png'),
+    two: storedFile(Buffer.from([2]), 'image.png', 'image/png'),
+  })
+  const context = await buildContext({
+    history: [],
+    question: questionWith(
+      '把这两张图拼起来',
+      [],
+      [
+        { fileId: 'one', mimeType: 'image/png' },
+        { fileId: 'two', mimeType: 'image/png' },
+      ]
+    ),
+    model: imageModel,
+    reminder: '',
+    sandbox: 'full',
+    files,
+  })
+  const content = context.messages[0].content
+  assert.ok(Array.isArray(content))
+  if (Array.isArray(content)) {
+    const handles = content
+      .filter((item) => item.type === 'text' && item.text.startsWith('图片 '))
+      .map((item) => (item.type === 'text' ? item.text : ''))
+    assert.equal(handles.length, 2)
+    assert.match(handles[0], /^图片 image\.png：uploads\/image\/image\.png（只读）/)
+    assert.match(handles[1], /^图片 image\.png：uploads\/image\/image-2\.png（只读）/)
+  }
+})
+
 test('历史回放：沙箱工具块只在完整模式下回放，提示模式只用正文重建', async () => {
   const sandboxReplay = [
     { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },
