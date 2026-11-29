@@ -96,6 +96,10 @@ let historyEpoch = 0
 let accessSequence = 0
 let initTask: Promise<void> | undefined
 let localUploadTask: Promise<void> | undefined
+/** 替换历史后不再上传旧数据；旧库读不出来时也不该让替换一直等下去。 */
+let localUploadCancelled = false
+/** 等旧数据上传让出暂存区的最长时间；卡住的 IndexedDB 不能挡住用户发起的替换。 */
+const LOCAL_UPLOAD_STOP_LIMIT = 3000
 const sessionLoads = new Map<string, { promise: Promise<void> }>()
 
 const sortSessions = (sessions: SessionSummary[]) =>
@@ -627,23 +631,31 @@ const isRejectedLocalSession = (error: unknown) =>
  * 每份会话走导入暂存区，提交时 replace 为 false，只补后端没有的会话。
  */
 const uploadLocalSessions = async (): Promise<void> => {
-  if (hasLocalSessionsMarker()) {
+  if (hasLocalSessionsMarker() || localUploadCancelled) {
     return
   }
   const epoch = historyEpoch
+  /** 替换历史开始后立刻停手，避免 new 的暂存导入把用户正在使用的导入挤掉。 */
+  const assertActive = () => {
+    if (localUploadCancelled || epoch !== historyEpoch || get().importingHistory) {
+      throw new Error('History was replaced during the local session upload')
+    }
+  }
   try {
     const known = new Set(get().sessions.map((session) => session.id))
     await forEachLocalSession(async (session, files) => {
-      if (epoch !== historyEpoch || get().importingHistory) {
-        throw new Error('History was replaced during the local session upload')
-      }
+      assertActive()
       if (known.has(session.id)) {
         return
       }
       try {
+        assertActive()
         await db.clearStaging()
+        assertActive()
         await db.addStagingSessions([normalizeSession(session)])
+        assertActive()
         await db.saveStagingFiles(files)
+        assertActive()
         const summaries = await db.commitStaging(false)
         if (epoch !== historyEpoch) {
           return
@@ -665,7 +677,9 @@ const uploadLocalSessions = async (): Promise<void> => {
     }
   } catch (error) {
     // 中途出错不记标记，下次启动接着传；已传过的会话按 id 跳过。
-    db.reportStorageError('upload local sessions')(error)
+    if (!localUploadCancelled) {
+      db.reportStorageError('upload local sessions')(error)
+    }
   }
 }
 
@@ -722,6 +736,8 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
   if (get().importingHistory) {
     throw new Error('History replacement is already in progress')
   }
+  // 旧数据上传让出暂存区后不再继续；它可能卡在读不出来的 IndexedDB 上，不能一直等。
+  localUploadCancelled = true
   set({ importingHistory: true })
   try {
     for (const sessionId of Object.keys(get().streaming)) {
@@ -733,8 +749,11 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     initTask = undefined
     sessionLoads.clear()
     await waitForIdle()
-    // 旧数据上传也写暂存区，等它结束再开始新的导入。
-    await localUploadTask?.catch(() => {})
+    // 旧数据上传也写暂存区，等它让出（最多几秒）再开始新的导入。
+    await Promise.race([
+      localUploadTask?.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, LOCAL_UPLOAD_STOP_LIMIT)),
+    ])
     await db.clearStaging()
     let summaries: SessionSummary[]
     try {
