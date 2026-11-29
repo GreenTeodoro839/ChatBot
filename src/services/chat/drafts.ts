@@ -18,7 +18,7 @@ export type DraftAttachment = {
   isImage: boolean
 }
 
-type Draft = { text: string; attachments: DraftAttachment[] }
+export type Draft = { text: string; attachments: DraftAttachment[] }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
@@ -120,6 +120,11 @@ export const removeDraftAttachment = (sessionId: string | null, attachmentId: st
 /** 发送成功后原件已交给会话，保留上传完成态。 */
 export const clearSentDraft = (sessionId: string | null) => {
   updateDraft(sessionId, () => EMPTY_DRAFT)
+}
+
+/** 操作没有被后端受理时，把发送前的文字和附件放回输入框。 */
+export const restoreDraft = (sessionId: string | null, draft: Draft) => {
+  updateDraft(sessionId, () => draft)
 }
 
 /** 删除会话或替换历史成功后，释放尚未发送的草稿及上传任务。 */

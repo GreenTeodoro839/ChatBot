@@ -32,7 +32,7 @@ export const exportHistory = (): Promise<{ name: string; blob: Blob }> =>
           throw new Error(`History session disappeared during export: ${summary.id}`)
         }
         // 详情读取期间可能重命名，归档标题与开始时的列表保持一致。
-        // 未打开的旧会话直接从 IndexedDB 读出，导出前同样升级成新的回复结构。
+        // 未打开的会话从服务器读出，导出前同样升级成新的回复结构。
         yield normalizeSession({ ...session, ...summary })
       }
     }

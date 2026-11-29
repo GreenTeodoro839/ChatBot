@@ -1,14 +1,13 @@
 import type {
+  CommitImportRequest,
   CreateImportResponse,
   RenameSessionRequest,
-  SaveSessionResponse,
-  SessionSummary,
+  SelectVersionRequest,
   SessionsResponse,
-  StoredSession,
   UpdateImportTypesRequest,
 } from '../../../shared/protocol.js'
-import { ApiError, getJson, request } from '../api/client.js'
-import type { Session } from '../../../shared/session.js'
+import { ApiError, getJson, postJson, request } from '../api/client.js'
+import type { Session, SessionSummary } from '../../../shared/session.js'
 
 /** 附件原件按 id 存储；同一 id 的所有引用共用一份。 */
 export type StoredFile = {
@@ -16,23 +15,12 @@ export type StoredFile = {
   blob: Blob
 }
 
-/** 页面隐藏或关闭时的保存请求体上限；超过时不发，靠流式生成期间的定期保存兜底。 */
-export const KEEPALIVE_BODY_LIMIT = 64 * 1024
-
 const sessionPath = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
 const filePath = (id: string) => `/api/files/${encodeURIComponent(id)}`
 const importPath = (id: string, suffix: string) => `/api/imports/${encodeURIComponent(id)}${suffix}`
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' }
 
 const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404
-
-/**
- * 版本号跟着会话走：读取时记下服务器上的值，保存成功后换成新的；
- * 没读过也没存过的会话从 0 开始。
- */
-const revs = new Map<string, number>()
-
-export const sessionRev = (id: string): number => revs.get(id) ?? 0
 
 /** 会话里附件 id 到文件名的对应，上传原件时放在 X-File-Name 里。 */
 const fileNames = (session: Session): Map<string, string> => {
@@ -64,65 +52,26 @@ const putFile = async (path: string, blob: Blob, name: string) => {
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await getJson<SessionsResponse>('/api/sessions')).sessions
 
-/** 读取整份会话和版本号；不存在时当作不存在，版本号归零。 */
+/** 读取整份会话；不存在时当作不存在。会话由后端掌管，读取不会写入。 */
 export const loadSession = async (id: string): Promise<Session | undefined> => {
   try {
-    const stored = await getJson<StoredSession>(sessionPath(id))
-    revs.set(id, stored.rev)
-    return stored.session as Session
+    return await getJson<Session>(sessionPath(id))
   } catch (error) {
     if (isNotFound(error)) {
-      revs.set(id, 0)
       return undefined
     }
     throw error
   }
 }
 
-/**
- * 先传新附件，再整份保存会话；成功后把版本号换成服务器给的新值。
- * 版本号对不上时抛出 412 的 ApiError，调用方决定重读还是强制保存。
- */
-export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
-  const names = files.length > 0 ? fileNames(session) : undefined
-  for (const file of files) {
-    await putFile(filePath(file.id), file.blob, names?.get(file.id) ?? file.id)
-  }
-  const response = await request(sessionPath(session.id), {
-    method: 'PUT',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ rev: sessionRev(session.id), session } satisfies StoredSession),
-  })
-  const { rev } = (await response.json()) as SaveSessionResponse
-  revs.set(session.id, rev)
+/** 切换消息版本：后端改完存着的会话后返回整份会话。 */
+export const selectVersion = async (id: string, messageId: string): Promise<Session> => {
+  const body: SelectVersionRequest = { messageId }
+  const response = await postJson(`${sessionPath(id)}/select`, body)
+  return (await response.json()) as Session
 }
 
-/**
- * 页面隐藏或关闭时用 keepalive 发一次保存。浏览器把同时进行的 keepalive 请求体合计
- * 限制在 64 KB 以内（实测 65535 字节可以，65536 字节被拒绝），所以按剩余额度判断；
- * 发出去后返回消耗的字节数，超出额度的会话不发，靠流式生成期间的定期保存兜底。
- */
-export const saveSessionOnLeave = (session: Session, budget = KEEPALIVE_BODY_LIMIT): number => {
-  const body = JSON.stringify({ rev: sessionRev(session.id), session } satisfies StoredSession)
-  const size = new Blob([body]).size
-  if (size >= Math.min(budget, KEEPALIVE_BODY_LIMIT)) {
-    return 0
-  }
-  void request(sessionPath(session.id), {
-    method: 'PUT',
-    headers: JSON_HEADERS,
-    body,
-    keepalive: true,
-  })
-    .then(async (response) => {
-      const { rev } = (await response.json()) as SaveSessionResponse
-      revs.set(session.id, rev)
-    })
-    .catch(reportStorageError('save session on leave'))
-  return size
-}
-
-/** 未打开的会话也可重命名；只改标题，不动版本号。 */
+/** 未打开的会话也可重命名；只改标题。 */
 export const renameSession = async (id: string, title: string): Promise<void> => {
   const body: RenameSessionRequest = { title }
   try {
@@ -139,10 +88,9 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
   }
 }
 
-/** 删除会话；附件、沙箱容器和工作区由后端一并清理。 */
+/** 删除会话；后端会先中止进行中的一轮，附件、沙箱容器和工作区由后端一并清理。 */
 export const deleteSession = async (sessionId: string): Promise<void> => {
   await request(sessionPath(sessionId), { method: 'DELETE' })
-  revs.delete(sessionId)
 }
 
 export const loadFile = async (id: string): Promise<Blob | undefined> => {
@@ -232,17 +180,16 @@ export const updateStagingFileTypes = async (
   })
 }
 
-/** 提交导入：后端替换全部会话和附件，返回新的摘要列表。 */
-export const commitStaging = async (): Promise<SessionSummary[]> => {
-  const response = await request(importPath(requireImport(), '/commit'), {
-    method: 'POST',
-    headers: { Accept: 'application/json' },
-  })
+/**
+ * 提交导入，返回提交后的摘要列表。`replace` 为 false 时只补后端没有的会话，
+ * 用于把浏览器里的旧数据一次性上传。
+ */
+export const commitStaging = async (replace = true): Promise<SessionSummary[]> => {
+  const body: CommitImportRequest = { replace }
+  const response = await postJson(importPath(requireImport(), '/commit'), body)
   const { sessions } = (await response.json()) as SessionsResponse
   importId = null
   stagedNames.clear()
-  // 提交后所有会话的版本号都从 1 开始，旧的记录不再适用。
-  revs.clear()
   return sessions
 }
 

@@ -1,8 +1,8 @@
 import type {
   ApiErrorBody,
+  ChatCommand,
   ChatErrorKind,
   ChatEvent,
-  ChatRequest,
 } from '../../../shared/protocol.js'
 import { isChatErrorKind, readChatEvent } from './chatEvents.js'
 import { readServerSentEvents } from './sse.js'
@@ -109,19 +109,10 @@ export const postJson = (
   )
 
 /**
- * POST /api/chat，逐个产出校验过的 ChatEvent。收到 done 或 error 后结束，之后流会关闭；
+ * 读取一条聊天 SSE 响应，逐个产出校验过的 ChatEvent。收到 done 或 error 后结束；
  * 流在没有 done 的情况下结束说明连接被提前断开，报告为 disconnected。
  */
-export async function* streamChat(
-  body: ChatRequest,
-  signal: AbortSignal
-): AsyncGenerator<ChatEvent> {
-  const response = await request('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify(body),
-    signal,
-  })
+async function* readChatStream(response: Response, signal: AbortSignal): AsyncGenerator<ChatEvent> {
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw new ApiError('protocol', `Unexpected response type: ${contentType || 'unknown'}`)
@@ -156,6 +147,36 @@ export async function* streamChat(
     throw new ApiError('disconnected', error instanceof Error ? error.message : String(error))
   }
   throw new ApiError('disconnected', 'The stream ended before the turn finished')
+}
+
+/** POST /api/chat：把用户的一次操作交给后端，边收边产出这一轮的事件。 */
+export async function* streamChat(
+  body: ChatCommand,
+  signal: AbortSignal
+): AsyncGenerator<ChatEvent> {
+  const response = await request('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  yield* readChatStream(response, signal)
+}
+
+/**
+ * GET /api/sessions/:id/stream：接上这个会话正在进行的生成。
+ * 没有进行中的一轮时后端返回 404，由调用方决定重新读取会话。
+ */
+export async function* streamSession(
+  sessionId: string,
+  signal: AbortSignal
+): AsyncGenerator<ChatEvent> {
+  const response = await request(`/api/sessions/${encodeURIComponent(sessionId)}/stream`, {
+    method: 'GET',
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  })
+  yield* readChatStream(response, signal)
 }
 
 /** POST /api/chat/:turnId/stop；没有这一轮时后端返回 404，调用方按已停止处理 */
