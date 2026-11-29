@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { serve } from '@hono/node-server'
-import type { ChatEvent, ChatRequest, ReplayItem } from '../../shared/protocol.ts'
+import type { ChatCommand, ChatEvent, ReplayItem } from '../../shared/protocol.ts'
+import type { FileAttachment, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
@@ -68,16 +69,30 @@ let dataDir = ''
 /** turn 2 的第一个请求到达时容器还在不在运行，由假上游在请求里记下 */
 let reclaimStartState: SandboxState | null = null
 
-const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRequest => ({
-  sessionId: sessionOf('reclaim'),
-  replyId: `reply-${Math.random().toString(36).slice(2)}`,
+const userMessage = (text: string, files: FileAttachment[] = []): UserMessage => ({
+  id: `question-${Math.random().toString(36).slice(2)}`,
+  role: 'user',
+  content: text,
+  files,
+  createdAt: Date.now(),
+})
+
+type CommandOverrides = {
+  sessionId?: string
+  replyId?: string
+  tools?: { web: boolean; sandbox: boolean }
+  question?: UserMessage
+}
+
+const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatCommand => ({
+  op: 'send',
+  sessionId: overrides.sessionId ?? sessionOf('reclaim'),
+  replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false, sandbox: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
-  history: [],
-  question: { text, images: [], files: [] },
-  ...overrides,
+  question: overrides.question ?? userMessage(text),
 })
 
 const toolsOf = (body: Record<string, unknown>): string[] => {
@@ -94,7 +109,7 @@ const requestWith = (text: string): Record<string, unknown> | undefined =>
 type SseSession = { events: ChatEvent[]; next: () => Promise<ChatEvent | null> }
 
 /** 打开聊天，按 SSE 帧逐条读事件。 */
-const openChat = async (request: ChatRequest): Promise<SseSession> => {
+const openChat = async (request: ChatCommand): Promise<SseSession> => {
   const controller = new AbortController()
   const response = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
@@ -330,7 +345,7 @@ after(async () => {
 test('一轮生成进行中超过 idleMs 也不回收，done 之后才停掉', { skip }, async () => {
   const session = sessionOf('lease')
   const chat = await openChat(
-    chatRequest('保持运行', { sessionId: session, tools: { web: false, sandbox: true } })
+    chatCommand('保持运行', { sessionId: session, tools: { web: false, sandbox: true } })
   )
   await waitFor(async () => (await manager.state(session)) === 'running')
   // 假上游把这一轮拖 2.5 秒；检查时还远没结束
@@ -349,7 +364,7 @@ test(
     const session = sessionOf('reclaim')
 
     // 第一轮：新建沙箱并写一个产出
-    const first = await openChat(chatRequest('回收测试', { sessionId: session }))
+    const first = await openChat(chatCommand('回收测试', { sessionId: session }))
     const firstEvents = await drain(first)
     const done = firstEvents.at(-1)
     assert.equal(done?.type, 'done')
@@ -364,18 +379,8 @@ test(
     await waitFor(async () => (await manager.state(session)) === 'stopped')
     reclaimStartState = null
 
-    // 第二轮带上真实 replay：模式应是提示模式，请求里只声明 create_sandbox
-    const second = await openChat(
-      chatRequest('回收续', {
-        sessionId: session,
-        history: [
-          {
-            user: { text: '回收测试', files: [], images: [] },
-            assistant: { replay: done.replay, text: '写好了。' },
-          },
-        ],
-      })
-    )
+    // 第二轮用同一个会话：历史由后端从存着的会话里取，模式应是提示模式，请求里只声明 create_sandbox
+    const second = await openChat(chatCommand('回收续', { sessionId: session }))
     const secondEvents = await drain(second)
     assert.equal(secondEvents.at(-1)?.type, 'done')
 
@@ -411,7 +416,7 @@ test('开关打开而容器停着：直接完整模式并在这一轮启动容�
   assert.equal(await manager.state(session), 'stopped')
 
   const chat = await openChat(
-    chatRequest('切换开关', { sessionId: session, tools: { web: false, sandbox: true } })
+    chatCommand('切换开关', { sessionId: session, tools: { web: false, sandbox: true } })
   )
   const events = await drain(chat)
   assert.equal(events.at(-1)?.type, 'done')

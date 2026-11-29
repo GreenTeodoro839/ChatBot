@@ -1,15 +1,13 @@
-import type {
-  ChatQuestion,
-  ChatRequest,
-  ChatTurn,
-  ReasoningLevel,
-  ReplayItem,
-} from '../../../shared/protocol.ts'
+import type { ChatCommand, ReasoningLevel } from '../../../shared/protocol.ts'
+import type { FileAttachment, UserMessage } from '../../../shared/session.ts'
+import { isSessionId } from '../sandbox/types.ts'
 import { isRecord } from '../values.ts'
 
 /** 手写校验 POST /api/chat 的请求体，不加依赖。 */
 
-export type ChatValidation = { ok: true; request: ChatRequest } | { ok: false; message: string }
+export type ChatCommandValidation =
+  | { ok: true; command: ChatCommand }
+  | { ok: false; message: string }
 
 class ValidationError extends Error {
   override name = 'ValidationError'
@@ -55,61 +53,39 @@ const expectBoolean = (value: unknown, label: string): boolean => {
   return value as boolean
 }
 
-const validateQuestion = (value: unknown, label: string): ChatQuestion => {
-  const question = expectRecord(value, label)
-  const text = expectString(question.text, `${label}.text`)
-  check(Array.isArray(question.images), `${label}.images 必须是数组`)
-  const images = (question.images as unknown[]).map((item, index) => {
-    const image = expectRecord(item, `${label}.images[${index}]`)
-    return {
-      fileId: expectNonEmptyString(image.fileId, `${label}.images[${index}].fileId`),
-      mimeType: expectNonEmptyString(image.mimeType, `${label}.images[${index}].mimeType`),
-    }
-  })
-  check(Array.isArray(question.files), `${label}.files 必须是数组`)
-  const files = (question.files as unknown[]).map((item, index) => {
-    const file = expectRecord(item, `${label}.files[${index}]`)
-    check(
-      typeof file.size === 'number' && Number.isFinite(file.size),
-      `${label}.files[${index}].size 必须是数字`
-    )
-    return {
-      fileId: expectNonEmptyString(file.fileId, `${label}.files[${index}].fileId`),
-      name: expectNonEmptyString(file.name, `${label}.files[${index}].name`),
-      size: file.size as number,
-    }
-  })
-  return { text, images, files }
+const expectNumber = (value: unknown, label: string): number => {
+  check(typeof value === 'number' && Number.isFinite(value), `${label} 必须是数字`)
+  return value as number
 }
 
-/** 每项要么是带数组 content 的 assistant 消息，要么是 toolResult；其余原样不动。 */
-const validateReplay = (value: unknown, label: string): ReplayItem[] => {
-  check(Array.isArray(value), `${label} 必须是数组`)
-  return (value as unknown[]).map((item, index) => {
-    const record = expectRecord(item, `${label}[${index}]`)
-    if (record.role === 'assistant') {
-      check(Array.isArray(record.content), `${label}[${index}].content 必须是数组`)
-    } else {
-      check(record.role === 'toolResult', `${label}[${index}].role 只能是 assistant 或 toolResult`)
-    }
-    return record
-  })
-}
-
-const validateTurn = (value: unknown, label: string): ChatTurn => {
-  const turn = expectRecord(value, label)
-  const user = validateQuestion(turn.user, `${label}.user`)
-  if (turn.assistant === null) {
-    return { user, assistant: null }
+const validateFile = (value: unknown, label: string): FileAttachment => {
+  const file = expectRecord(value, label)
+  return {
+    id: expectNonEmptyString(file.id, `${label}.id`),
+    name: expectString(file.name, `${label}.name`),
+    size: expectNumber(file.size, `${label}.size`),
+    isImage: expectBoolean(file.isImage, `${label}.isImage`),
+    mimeType: expectString(file.mimeType, `${label}.mimeType`),
   }
-  const assistant = expectRecord(turn.assistant, `${label}.assistant`)
-  const text = expectString(assistant.text, `${label}.assistant.text`)
-  const replay =
-    assistant.replay === null ? null : validateReplay(assistant.replay, `${label}.assistant.replay`)
-  return { user, assistant: { replay, text } }
 }
 
-export const validateChatRequest = (value: unknown): ChatValidation => {
+const validateUserMessage = (value: unknown, label: string): UserMessage => {
+  const message = expectRecord(value, label)
+  check(message.role === 'user', `${label}.role 必须是 user`)
+  const files = message.files
+  check(Array.isArray(files), `${label}.files 必须是数组`)
+  return {
+    id: expectNonEmptyString(message.id, `${label}.id`),
+    role: 'user',
+    content: expectString(message.content, `${label}.content`),
+    files: (files as unknown[]).map((file, index) =>
+      validateFile(file, `${label}.files[${index}]`)
+    ),
+    createdAt: expectNumber(message.createdAt, `${label}.createdAt`),
+  }
+}
+
+export const validateChatCommand = (value: unknown): ChatCommandValidation => {
   try {
     const body = expectRecord(value, '请求体')
     const model = expectRecord(body.model, 'model')
@@ -119,33 +95,59 @@ export const validateChatRequest = (value: unknown): ChatValidation => {
       typeof body.reasoning === 'string' && REASONING_LEVELS.includes(body.reasoning),
       'reasoning 不是合法档位'
     )
-    check(Array.isArray(body.history), 'history 必须是数组')
-    const history = (body.history as unknown[]).map((turn, index) =>
-      validateTurn(turn, `history[${index}]`)
-    )
-    return {
-      ok: true,
-      request: {
-        sessionId: expectNonEmptyString(body.sessionId, 'sessionId'),
-        replyId: expectNonEmptyString(body.replyId, 'replyId'),
-        model: {
-          provider: expectNonEmptyString(model.provider, 'model.provider'),
-          id: expectNonEmptyString(model.id, 'model.id'),
-        },
-        reasoning: body.reasoning as ReasoningLevel,
-        tools: {
-          web: expectBoolean(tools.web, 'tools.web'),
-          sandbox: expectBoolean(tools.sandbox, 'tools.sandbox'),
-        },
-        client: {
-          timeZone: expectString(client.timeZone, 'client.timeZone'),
-          locale: expectString(client.locale, 'client.locale'),
-          reminder: expectString(client.reminder, 'client.reminder'),
-        },
-        history,
-        question: validateQuestion(body.question, 'question'),
+    const sessionId = expectNonEmptyString(body.sessionId, 'sessionId')
+    check(isSessionId(sessionId), 'sessionId 不合法')
+    const replyId = expectNonEmptyString(body.replyId, 'replyId')
+    const settings = {
+      model: {
+        provider: expectNonEmptyString(model.provider, 'model.provider'),
+        id: expectNonEmptyString(model.id, 'model.id'),
+      },
+      reasoning: body.reasoning as ReasoningLevel,
+      tools: {
+        web: expectBoolean(tools.web, 'tools.web'),
+        sandbox: expectBoolean(tools.sandbox, 'tools.sandbox'),
+      },
+      client: {
+        timeZone: expectString(client.timeZone, 'client.timeZone'),
+        locale: expectString(client.locale, 'client.locale'),
+        reminder: expectString(client.reminder, 'client.reminder'),
       },
     }
+    if (body.op === 'send') {
+      return {
+        ok: true,
+        command: {
+          ...settings,
+          op: 'send',
+          sessionId,
+          replyId,
+          question: validateUserMessage(body.question, 'question'),
+        },
+      }
+    }
+    if (body.op === 'regenerate') {
+      const messageId =
+        body.messageId === undefined ? undefined : expectNonEmptyString(body.messageId, 'messageId')
+      return {
+        ok: true,
+        command: { ...settings, op: 'regenerate', sessionId, replyId, messageId },
+      }
+    }
+    if (body.op === 'edit') {
+      return {
+        ok: true,
+        command: {
+          ...settings,
+          op: 'edit',
+          sessionId,
+          replyId,
+          messageId: expectNonEmptyString(body.messageId, 'messageId'),
+          question: validateUserMessage(body.question, 'question'),
+        },
+      }
+    }
+    return fail('op 只能是 send、regenerate 或 edit')
   } catch (error) {
     if (error instanceof ValidationError) {
       return { ok: false, message: error.message }

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { serve } from '@hono/node-server'
-import type { ChatEvent, ChatRequest } from '../../shared/protocol.ts'
+import type { ChatCommand, ChatEvent } from '../../shared/protocol.ts'
+import type { FileAttachment, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
@@ -36,7 +37,6 @@ const image = 'chatbot-sandbox:local'
 const runId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 const network = `chatbot-sandbox-e2e-${runId}`
 const label = `chatbot.sandbox.e2e=${runId}`
-const session = 'e2e'
 const uid = process.getuid?.() ?? 1000
 const gid = process.getgid?.() ?? 1000
 
@@ -58,16 +58,39 @@ let server: Server
 let baseUrl = ''
 let dataDir = ''
 
-const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRequest => ({
-  sessionId: session,
-  replyId: `reply-${Math.random().toString(36).slice(2)}`,
+const usedSessions = new Set<string>()
+let sessionSequence = 0
+/** 每个用例用新的会话，免得上一个用例的历史左右这一轮的工具模式。 */
+const newSession = (): string => {
+  const id = `e2e-${process.pid}-${++sessionSequence}`
+  usedSessions.add(id)
+  return id
+}
+
+const userMessage = (text: string, files: FileAttachment[] = []): UserMessage => ({
+  id: `question-${Math.random().toString(36).slice(2)}`,
+  role: 'user',
+  content: text,
+  files,
+  createdAt: Date.now(),
+})
+
+type CommandOverrides = {
+  sessionId?: string
+  replyId?: string
+  tools?: { web: boolean; sandbox: boolean }
+  question?: UserMessage
+}
+
+const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatCommand => ({
+  op: 'send',
+  sessionId: overrides.sessionId ?? newSession(),
+  replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false, sandbox: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
-  history: [],
-  question: { text, images: [], files: [] },
-  ...overrides,
+  question: overrides.question ?? userMessage(text),
 })
 
 const toolsOf = (body: Record<string, unknown>): string[] => {
@@ -87,7 +110,7 @@ type SseSession = {
 }
 
 /** 打开聊天，按 SSE 帧逐条读事件。 */
-const openChat = async (request: ChatRequest): Promise<SseSession> => {
+const openChat = async (request: ChatCommand): Promise<SseSession> => {
   const controller = new AbortController()
   const response = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
@@ -302,10 +325,12 @@ after(async () => {
   await upstream.close()
 
   // 容器和网络都清掉，包括测试失败时留下的
-  try {
-    await manager.remove(session)
-  } catch {
-    // 没建过或已经删掉
+  for (const id of usedSessions) {
+    try {
+      await manager.remove(id)
+    } catch {
+      // 没建过或已经删掉
+    }
   }
   const listed = await runDocker(['ps', '-aq', '--filter', `label=${label}`])
   const ids = listed.stdout
@@ -338,12 +363,10 @@ test(
   async () => {
     await uploadFile('small-1', 'notes.txt', '这是附件内容\n', 'text/plain')
     const hint = await openChat(
-      chatRequest('懒加载附件', {
-        question: {
-          text: '懒加载附件',
-          images: [],
-          files: [{ fileId: 'small-1', name: 'notes.txt', size: 21 }],
-        },
+      chatCommand('懒加载附件', {
+        question: userMessage('懒加载附件', [
+          { id: 'small-1', name: 'notes.txt', size: 21, isImage: false, mimeType: 'text/plain' },
+        ]),
       })
     )
     await drain(hint)
@@ -356,7 +379,7 @@ test(
     assert.match(hintMessages, /这是附件内容/)
 
     const full = await openChat(
-      chatRequest('运行代码开关', { tools: { web: false, sandbox: true } })
+      chatCommand('运行代码开关', { tools: { web: false, sandbox: true } })
     )
     await drain(full)
     const fullRequest = requestWith('运行代码开关')
@@ -366,7 +389,10 @@ test(
 )
 
 test('创建沙箱和执行命令：事件顺序、退出码、宿主文件、done.files 和下载', { skip }, async () => {
-  const chat = await openChat(chatRequest('创建并命令', { tools: { web: false, sandbox: true } }))
+  const session = newSession()
+  const chat = await openChat(
+    chatCommand('创建并命令', { sessionId: session, tools: { web: false, sandbox: true } })
+  )
   const events = await drain(chat)
 
   const toolSequence = events.flatMap((event) => {
@@ -417,13 +443,17 @@ test('从容器里读 uploads：硬链接可见，内容能回到模型，往 up
   await uploadFile('big-1', 'big.txt', content, 'text/plain')
 
   const chat = await openChat(
-    chatRequest('读取上传', {
+    chatCommand('读取上传', {
       tools: { web: false, sandbox: true },
-      question: {
-        text: '读取上传',
-        images: [],
-        files: [{ fileId: 'big-1', name: 'big.txt', size: content.length }],
-      },
+      question: userMessage('读取上传', [
+        {
+          id: 'big-1',
+          name: 'big.txt',
+          size: content.length,
+          isImage: false,
+          mimeType: 'text/plain',
+        },
+      ]),
     })
   )
   const events = await drain(chat)
@@ -450,7 +480,10 @@ test('从容器里读 uploads：硬链接可见，内容能回到模型，往 up
 })
 
 test('停止：sleep 正在跑时停掉这一轮，流里没有 done，沙箱里的进程被杀掉', { skip }, async () => {
-  const chat = await openChat(chatRequest('停止', { tools: { web: false, sandbox: true } }))
+  const session = newSession()
+  const chat = await openChat(
+    chatCommand('停止', { sessionId: session, tools: { web: false, sandbox: true } })
+  )
   let turnId = ''
   for (;;) {
     const event = await chat.next()

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
-import type { ChatEvent, ChatRequest } from '../../shared/protocol.ts'
+import type { ChatCommand, ChatEvent } from '../../shared/protocol.ts'
+import type { FileAttachment, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
@@ -111,19 +112,36 @@ const makeApp = async (sandbox: FakeSandboxManager | null) => {
   })
 }
 
-const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRequest => ({
-  sessionId: 'session-sandbox',
-  replyId: `reply-${Math.random().toString(36).slice(2)}`,
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
-  reasoning: 'off',
-  tools: { web: false, sandbox: false },
-  client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
-  history: [],
-  question: { text, images: [], files: [] },
-  ...overrides,
+let sessionSequence = 0
+const nextSessionId = (): string => `session-sandbox-${process.pid}-${++sessionSequence}`
+
+const userMessage = (text: string, files: FileAttachment[] = []): UserMessage => ({
+  id: `question-${Math.random().toString(36).slice(2)}`,
+  role: 'user',
+  content: text,
+  files,
+  createdAt: Date.now(),
 })
 
-const sendChat = async (app: ReturnType<typeof createApp>, request: ChatRequest) => {
+type CommandOverrides = {
+  sessionId?: string
+  replyId?: string
+  tools?: { web: boolean; sandbox: boolean }
+  question?: UserMessage
+}
+
+const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatCommand => ({
+  op: 'send',
+  sessionId: overrides.sessionId ?? nextSessionId(),
+  replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
+  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  reasoning: 'off',
+  tools: overrides.tools ?? { web: false, sandbox: false },
+  client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
+  question: overrides.question ?? userMessage(text),
+})
+
+const sendChat = async (app: ReturnType<typeof createApp>, request: ChatCommand) => {
   const response = await app.request(
     '/api/chat',
     {
@@ -165,7 +183,7 @@ test('沙箱不可用而开关打开：开流后报 sandbox_unavailable，不请
   const before = upstream.requests.length
   const events = await sendChat(
     app,
-    chatRequest('跑命令', { tools: { web: false, sandbox: true } })
+    chatCommand('跑命令', { tools: { web: false, sandbox: true } })
   )
   assert.deepEqual(
     events.map((event) => event.type),
@@ -187,12 +205,16 @@ test('沙箱不可用而有读不进上下文的附件：报 sandbox_unavailable
 
   const events = await sendChat(
     app,
-    chatRequest('看看附件', {
-      question: {
-        text: '看看附件',
-        images: [],
-        files: [{ fileId: 'bin-1', name: 'a.bin', size: 3 }],
-      },
+    chatCommand('看看附件', {
+      question: userMessage('看看附件', [
+        {
+          id: 'bin-1',
+          name: 'a.bin',
+          size: 3,
+          isImage: false,
+          mimeType: 'application/octet-stream',
+        },
+      ]),
     })
   )
   const error = events.find((event) => event.type === 'error')
@@ -208,12 +230,10 @@ test('沙箱不可用而有读不进上下文的附件：报 sandbox_unavailable
   const before = upstream.requests.length
   const ok = await sendChat(
     app,
-    chatRequest('读文本附件', {
-      question: {
-        text: '读文本附件',
-        images: [],
-        files: [{ fileId: 'text-1', name: 'a.txt', size: 4 }],
-      },
+    chatCommand('读文本附件', {
+      question: userMessage('读文本附件', [
+        { id: 'text-1', name: 'a.txt', size: 4, isImage: false, mimeType: 'text/plain' },
+      ]),
     })
   )
   assert.equal(ok.at(-1)?.type, 'done')
@@ -246,14 +266,12 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
   const app = await makeApp(manager)
   const events = await sendChat(
     app,
-    chatRequest('跑命令', {
+    chatCommand('跑命令', {
       sessionId: session,
       tools: { web: false, sandbox: true },
-      question: {
-        text: '跑命令',
-        images: [],
-        files: [{ fileId: 'notes-1', name: 'notes.txt', size: 6 }],
-      },
+      question: userMessage('跑命令', [
+        { id: 'notes-1', name: 'notes.txt', size: 6, isImage: false, mimeType: 'text/plain' },
+      ]),
     })
   )
 
@@ -311,7 +329,7 @@ test('bash 的长输出原样交给模型，不被错误消息的 500 字上限�
   const before = upstream.requests.length
   const events = await sendChat(
     app,
-    chatRequest('跑命令', {
+    chatCommand('跑命令', {
       sessionId: 'session-long-output',
       tools: { web: false, sandbox: true },
     })
@@ -329,7 +347,7 @@ test('提示模式只声明 create_sandbox，调过之后后面的步骤切到�
   const before = upstream.requests.length
   const events = await sendChat(
     app,
-    chatRequest('建沙箱', { tools: { web: false, sandbox: false } })
+    chatCommand('建沙箱', { tools: { web: false, sandbox: false } })
   )
 
   assert.deepEqual(toolsOf(upstream.requests[before].body), ['create_sandbox'])
@@ -364,7 +382,7 @@ test('沙箱中途不可用：收尾当前工具后以 sandbox_unavailable 结�
   const app = await makeApp(manager)
   const events = await sendChat(
     app,
-    chatRequest('建沙箱', { tools: { web: false, sandbox: false } })
+    chatCommand('建沙箱', { tools: { web: false, sandbox: false } })
   )
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)

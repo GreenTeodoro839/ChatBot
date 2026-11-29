@@ -7,11 +7,14 @@ import type { SimpleStreamOptions } from '@earendil-works/pi-ai'
 import type {
   ApiErrorBody,
   ChatEvent,
-  ChatRequest,
+  ChatQuestion,
+  ChatTurn,
   ModelsResponse,
   OutputFile,
   StatusResponse,
 } from '../../../shared/protocol.ts'
+import { applyEvent, settleReply } from '../../../shared/reply.ts'
+import type { AssistantMessage } from '../../../shared/session.ts'
 import {
   clearSessionCookie,
   createLoginLimiter,
@@ -26,10 +29,11 @@ import type { Config } from '../config.ts'
 import { buildContext, historyUsesSandbox, isInlineText, sandboxModeFor } from '../chat/context.ts'
 import { classifyChatError, redactSecrets, sanitizeMessage } from '../chat/errors.ts'
 import { DEFAULT_MAX_STEPS, runChatLoop, type LoopSandbox } from '../chat/loop.ts'
+import { applyChatCommand, placeholderReply } from '../chat/operations.ts'
 import { usageEvent } from '../chat/stream.ts'
 import { generateTitle } from '../chat/title.ts'
-import type { TurnRegistry } from '../chat/turns.ts'
-import { validateChatRequest } from '../chat/validate.ts'
+import type { TurnRegistry, TurnViewer } from '../chat/turns.ts'
+import { validateChatCommand } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
 import {
@@ -82,6 +86,31 @@ const SSE_HEADERS = {
   'Content-Type': 'text/event-stream; charset=utf-8',
   'Cache-Control': 'no-cache, no-transform',
   'X-Accel-Buffering': 'no',
+}
+
+/** SSE 响应头，POST /api/chat 和接上来的流共用。 */
+const setSseHeaders = (response: Response): void => {
+  response.headers.set('Content-Type', SSE_HEADERS['Content-Type'])
+  response.headers.set('Cache-Control', SSE_HEADERS['Cache-Control'])
+  response.headers.set('X-Accel-Buffering', SSE_HEADERS['X-Accel-Buffering'])
+}
+
+/**
+ * 一个观看者的写入队列：同一个浏览器的 send、ping、close 按调用顺序执行，
+ * 一个写不完的连接不拖住生成，也不影响别的观看者。
+ */
+const createViewer = (writer: ReturnType<typeof createSseWriter>): TurnViewer => {
+  let chain: Promise<void> = Promise.resolve()
+  const enqueue = (work: () => Promise<void> | void): Promise<void> => {
+    const next = chain.then(() => work()).catch(() => undefined)
+    chain = next
+    return next
+  }
+  return {
+    send: (event) => enqueue(() => writer.send(event)),
+    ping: () => enqueue(() => writer.ping()),
+    close: () => enqueue(() => writer.close()),
+  }
 }
 
 /** done.files 里跳过的常见目录，避免把依赖、缓存和版本库列出来。 */
@@ -182,9 +211,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       : 'Docker 不可用，无法启动沙箱'
 
   /** 本次请求的全部附件（历史轮次和本次提问）。 */
-  const attachmentsOf = (request: ChatRequest): WorkspaceAttachment[] => {
+  const attachmentsOf = (history: ChatTurn[], question: ChatQuestion): WorkspaceAttachment[] => {
     const list: WorkspaceAttachment[] = []
-    for (const turn of [...request.history.map((item) => item.user), request.question]) {
+    for (const turn of [...history.map((item) => item.user), question]) {
       for (const file of turn.files) {
         list.push({ fileId: file.fileId, name: file.name })
       }
@@ -193,9 +222,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   }
 
   /** 有读不进上下文的文件时，这一轮需要沙箱。图片不算：它们直接内联。 */
-  const hasNonInlinableFiles = async (request: ChatRequest): Promise<boolean> => {
-    for (const question of [...request.history.map((turn) => turn.user), request.question]) {
-      for (const file of question.files) {
+  const hasNonInlinableFiles = async (
+    history: ChatTurn[],
+    question: ChatQuestion
+  ): Promise<boolean> => {
+    for (const item of [...history.map((turn) => turn.user), question]) {
+      for (const file of item.files) {
         const stored = await store.get(file.fileId)
         if (stored !== null && !isInlineText(stored.data)) {
           return true
@@ -304,48 +336,88 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         body.status === 400 ? 'bad_request' : undefined
       )
     }
-    const validation = validateChatRequest(body.value)
+    const validation = validateChatCommand(body.value)
     if (!validation.ok) {
       return jsonError(c, 400, validation.message, 'bad_request')
     }
-    const request = validation.request
-    const model = registry.getModel(request.model.provider, request.model.id)
-    const provider = registry.getProvider(request.model.provider)
+    const command = validation.command
+    const model = registry.getModel(command.model.provider, command.model.id)
+    const provider = registry.getProvider(command.model.provider)
 
     // 先占住会话再开流：同一个会话已经有一轮在生成时，409 是普通的 HTTP 状态码
     const turnId = randomUUID()
     const controller = new AbortController()
-    if (!turns.claim(turnId, request.sessionId, controller)) {
+    if (!turns.claim(turnId, command.sessionId, controller)) {
       return jsonError(c, 409, '这个会话正在生成回复')
     }
+    // 操作在开流之前应用并写一次盘：提问在生成开始之前就已经存下。
+    const applied = applyChatCommand(sessions, command, now())
+    if (!applied.ok) {
+      turns.remove(turnId)
+      return jsonError(
+        c,
+        applied.status,
+        applied.message,
+        applied.status === 400 ? 'bad_request' : undefined
+      )
+    }
+    const { history, question } = applied.value
+    let session = applied.value.session
 
     let response: Response
     try {
       response = streamSSE(c, async (stream) => {
         const writer = createSseWriter(stream)
-        const onRequestAbort = (): void => controller.abort()
-        if (c.req.raw.signal.aborted) {
-          controller.abort()
-        } else {
-          c.req.raw.signal.addEventListener('abort', onRequestAbort, { once: true })
-        }
+        const viewer = createViewer(writer)
+        turns.addViewer(turnId, viewer)
         // 这一轮的沙箱租约有没有拿到；finally 里据此释放
         let sandboxTurn = false
         const ping = setInterval(() => {
-          void writer.ping()
+          void viewer.ping()
         }, heartbeatMs)
+        // 回复从会话里的占位开始，每来一条事件合并一次；终止事件先压住，写完盘再发。
+        const initial = session.messages.find((message) => message.id === command.replyId)
+        let reply: AssistantMessage =
+          initial?.role === 'assistant' ? initial : placeholderReply(command, now())
+        const blockIndexes = new Map<number, number>()
+        // 终止事件在写盘之前先压在这里；用对象属性保存，闭包里赋值后外面读得到。
+        const terminalRef: { event: ChatEvent | null } = { event: null }
+        const foldReply = (): void => {
+          session = {
+            ...session,
+            messages: session.messages.map((message) =>
+              message.id === reply.id
+                ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
+                : message
+            ),
+          }
+        }
+        /** 把当前回复合并进会话并写盘；写盘失败只记日志，这一轮照常结束。 */
+        const persist = (): void => {
+          foldReply()
+          try {
+            sessions.save(session)
+          } catch (error) {
+            logger.error(`保存会话失败：${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
         const emit = async (event: ChatEvent): Promise<void> => {
-          if (writer.closed) {
-            controller.abort()
+          reply = applyEvent(reply, event, now(), blockIndexes)
+          if (event.type === 'title' && session.title === '') {
+            session = { ...session, title: event.title }
+          }
+          if (event.type === 'done' || event.type === 'error') {
+            terminalRef.event = event
             return
           }
-          await writer.send(event)
+          turns.append(turnId, event)
+          turns.broadcast(turnId, event)
         }
 
         try {
-          await emit({ type: 'start', turnId, model: request.model })
-          if (!request.history.some((turn) => turn.assistant !== null)) {
-            const title = generateTitle(request.question.text)
+          await emit({ type: 'start', turnId, model: command.model })
+          if (session.title === '') {
+            const title = generateTitle(question.text)
             if (title !== null) {
               await emit({ type: 'title', title })
             }
@@ -354,11 +426,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({
               type: 'error',
               kind: 'model_not_found',
-              message: `模型 ${request.model.provider}/${request.model.id} 不在模型列表里`,
+              message: `模型 ${command.model.provider}/${command.model.id} 不在模型列表里`,
             })
             return
           }
-          if (request.tools.web && search === null) {
+          if (command.tools.web && search === null) {
             await emit({
               type: 'error',
               kind: 'search_unavailable',
@@ -381,30 +453,30 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           if (
             manager !== null &&
             status.available &&
-            !request.tools.sandbox &&
-            historyUsesSandbox(request.history)
+            !command.tools.sandbox &&
+            historyUsesSandbox(history)
           ) {
             try {
-              sandboxRunning = (await manager.state(request.sessionId)) === 'running'
+              sandboxRunning = (await manager.state(command.sessionId)) === 'running'
             } catch {
               sandboxRunning = false
             }
           }
           const sandboxMode = sandboxModeFor({
             available: status.available,
-            requested: request.tools.sandbox,
-            history: request.history,
+            requested: command.tools.sandbox,
+            history,
             sandboxRunning,
           })
           // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
           if (manager !== null && sandboxMode !== 'off') {
-            manager.beginTurn(request.sessionId)
+            manager.beginTurn(command.sessionId)
             sandboxTurn = true
           }
-          const attachments = attachmentsOf(request)
+          const attachments = attachmentsOf(history, question)
           if (
             !status.available &&
-            (request.tools.sandbox || (await hasNonInlinableFiles(request)))
+            (command.tools.sandbox || (await hasNonInlinableFiles(history, question)))
           ) {
             await emit({
               type: 'error',
@@ -414,12 +486,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             return
           }
           // 一轮只同步一次附件：完整模式在调模型前先同步，提示模式在第一次用到沙箱时同步。
-          const syncForTurn = createTurnSync({ userDir: user, store }, request.sessionId)
+          const syncForTurn = createTurnSync({ userDir: user, store }, command.sessionId)
           // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
           let turnStartedAt = now()
           if (sandboxMode === 'full' && manager !== null) {
             try {
-              await manager.ensure(request.sessionId)
+              await manager.ensure(command.sessionId)
               await syncForTurn(attachments)
             } catch (error) {
               const safe = sanitizeMessage(
@@ -437,12 +509,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             turnStartedAt = now()
           }
           const context = await buildContext({
-            history: request.history,
-            question: request.question,
+            history,
+            question,
             model,
             providerName: provider.name,
-            reminder: request.client.reminder,
-            web: request.tools.web,
+            reminder: command.client.reminder,
+            web: command.tools.web,
             sandbox: sandboxMode,
             files: { get: (id) => store.get(id) },
             now,
@@ -452,7 +524,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
               ? {
                   mode: sandboxMode,
                   context: {
-                    sessionId: request.sessionId,
+                    sessionId: command.sessionId,
                     manager,
                     attachments,
                     syncUploads: syncForTurn,
@@ -461,10 +533,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
               : undefined
           const options: SimpleStreamOptions = {
             signal: controller.signal,
-            sessionId: request.sessionId,
+            sessionId: command.sessionId,
             maxRetries: 1,
             timeoutMs,
-            ...(request.reasoning === 'off' ? {} : { reasoning: request.reasoning }),
+            ...(command.reasoning === 'off' ? {} : { reasoning: command.reasoning }),
             ...(config.limits.maxTokens === undefined
               ? {}
               : { maxTokens: config.limits.maxTokens }),
@@ -476,11 +548,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             context,
             options,
             tools: createTools(),
-            toolsEnabled: request.tools.web,
+            toolsEnabled: command.tools.web,
             sandbox,
             search,
             emit,
             idle: { idleMs, abort: () => controller.abort() },
+            afterModelRequest: persist,
             signal: controller.signal,
             maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
             redact: (text) => redactSecrets(text, registry.apiKeys),
@@ -525,7 +598,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           let files: OutputFile[] = []
           if (outcome.sandboxUsed && manager !== null) {
             try {
-              const entries = await manager.list(request.sessionId, { since: turnStartedAt })
+              const entries = await manager.list(command.sessionId, { since: turnStartedAt })
               files = entries
                 .filter(
                   (entry) => !entry.path.split('/').some((segment) => OUTPUT_SKIP_DIRS.has(segment))
@@ -554,14 +627,27 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({ type: 'error', kind: 'internal', message: safe })
           }
         } finally {
-          // done.files 已经列完；正常结束、出错、中止、断开都从这里释放轮次
+          // done.files 已经列完；正常结束、出错、中止、断开都从这里收尾
           if (sandboxTurn && manager !== null) {
-            manager.endTurn(request.sessionId)
+            manager.endTurn(command.sessionId)
           }
           clearInterval(ping)
+          // 收尾：回复标成 done / error / stopped，写回会话，然后才发终止事件、关流。
+          const at = now()
+          const terminal = terminalRef.event
+          if (terminal?.type === 'done') {
+            reply = settleReply(reply, 'done', at)
+          } else if (terminal?.type === 'error') {
+            reply = settleReply(reply, 'error', at, {
+              kind: terminal.kind,
+              message: terminal.message,
+            })
+          } else {
+            reply = settleReply(reply, 'stopped', at)
+          }
+          persist()
+          await turns.finish(turnId, terminal)
           turns.remove(turnId)
-          c.req.raw.signal.removeEventListener('abort', onRequestAbort)
-          writer.close()
         }
       })
     } catch (error) {
@@ -569,9 +655,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       turns.remove(turnId)
       throw error
     }
-    response.headers.set('Content-Type', SSE_HEADERS['Content-Type'])
-    response.headers.set('Cache-Control', SSE_HEADERS['Cache-Control'])
-    response.headers.set('X-Accel-Buffering', SSE_HEADERS['X-Accel-Buffering'])
+    setSseHeaders(response)
     return response
   })
 
@@ -580,6 +664,39 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 404, '没有这一轮生成')
     }
     return c.body(null, 204)
+  })
+
+  // 接上这个会话进行中的一轮：先把缓冲的事件从头重发，再接着发后面的，直到这一轮结束。
+  app.get('/api/sessions/:id/stream', (c) => {
+    const id = c.req.param('id')
+    if (!isSessionId(id)) {
+      return jsonError(c, 400, '会话 id 不合法', 'bad_request')
+    }
+    const turnId = turns.currentTurn(id)
+    if (turnId === null) {
+      return jsonError(c, 404, '这个会话没有进行中的一轮生成')
+    }
+    const response = streamSSE(c, async (stream) => {
+      const writer = createSseWriter(stream)
+      const viewer = createViewer(writer)
+      // 快照和登记同步完成，之后的事件排在重发之后
+      if (!turns.attach(turnId, viewer)) {
+        await viewer.close()
+        return
+      }
+      const ping = setInterval(() => {
+        void viewer.ping()
+      }, heartbeatMs)
+      try {
+        await turns.wait(turnId)
+      } finally {
+        clearInterval(ping)
+        turns.removeViewer(turnId, viewer)
+        await viewer.close()
+      }
+    })
+    setSseHeaders(response)
+    return response
   })
 
   app.put('/api/files/:id', (c) => handleFileUpload(c, store, c.req.param('id'), bodyLimit, logger))

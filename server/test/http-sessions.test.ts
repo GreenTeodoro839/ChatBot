@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
 import type { ProviderStreams } from '@earendil-works/pi-ai'
-import type { ChatRequest, SessionSummary } from '../../shared/protocol.ts'
+import type { ChatCommand, SessionSummary } from '../../shared/protocol.ts'
 import type { AssistantMessage, Session, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry, type TurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
@@ -160,15 +160,15 @@ const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<void
   }
 }
 
-const chatRequest = (sessionId: string): ChatRequest => ({
+const chatCommand = (sessionId: string): ChatCommand => ({
+  op: 'send',
   sessionId,
   replyId: 'reply-1',
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
   tools: { web: false, sandbox: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },
-  history: [],
-  question: { text: '你好', images: [], files: [] },
+  question: userMessage('question-1', '你好'),
 })
 
 test('会话：写入、读取、列表、改标题、删除', async () => {
@@ -535,7 +535,7 @@ test(
       await withContext({ baseUrl: upstream.url, fakeApi: false }, async ({ app, turns }) => {
         const first = await app.request(
           '/api/chat',
-          jsonRequest('POST', chatRequest('s1')),
+          jsonRequest('POST', chatCommand('s1')),
           fakeEnv
         )
         assert.equal(first.status, 200)
@@ -544,7 +544,7 @@ test(
 
         const second = await app.request(
           '/api/chat',
-          jsonRequest('POST', chatRequest('s1')),
+          jsonRequest('POST', chatCommand('s1')),
           fakeEnv
         )
         assert.equal(second.status, 409)
@@ -570,11 +570,11 @@ test('POST /api/chat：停止之后能马上开始下一轮', async () => {
   })
   try {
     await withContext({ baseUrl: upstream.url, fakeApi: false }, async ({ app }) => {
-      const first = await app.request('/api/chat', jsonRequest('POST', chatRequest('s1')), fakeEnv)
+      const first = await app.request('/api/chat', jsonRequest('POST', chatCommand('s1')), fakeEnv)
       assert.equal(first.status, 200)
       await first.text()
 
-      const second = await app.request('/api/chat', jsonRequest('POST', chatRequest('s1')), fakeEnv)
+      const second = await app.request('/api/chat', jsonRequest('POST', chatCommand('s1')), fakeEnv)
       assert.equal(second.status, 200)
       await second.text()
     })

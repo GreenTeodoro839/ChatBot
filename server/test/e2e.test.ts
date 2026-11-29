@@ -6,7 +6,19 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { serve } from '@hono/node-server'
-import type { ChatEvent, ChatRequest, ReplayItem } from '../../shared/protocol.ts'
+import type {
+  ChatCommand,
+  ChatEvent,
+  ModelRef,
+  ReasoningLevel,
+  ReplayItem,
+} from '../../shared/protocol.ts'
+import type {
+  AssistantMessage,
+  FileAttachment,
+  Session,
+  UserMessage,
+} from '../../shared/session.ts'
 import { createTurnRegistry, type TurnRegistry } from '../src/chat/turns.ts'
 import { loadConfig } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
@@ -41,6 +53,12 @@ let workDir: string
 let noSearchServer: Server
 let noSearchBaseUrl: string
 const slowConnections: SlowConnection[] = []
+/** 第二个模型请求到达时读到的会话回复，用来验证每个模型请求结束后写了盘 */
+const watch: { sessionId: string | null; replyId: string; reply: AssistantMessage | null } = {
+  sessionId: null,
+  replyId: '',
+  reply: null,
+}
 
 const quiet = createLogger(() => undefined)
 
@@ -81,6 +99,16 @@ before(async () => {
       res.destroy()
       return
     }
+    // 慢慢输出，浏览器断开之后后端仍要把它跑完
+    if (text.startsWith('断开后')) {
+      await replyWithText(res, {
+        model,
+        text: '断开也写完了。',
+        parts: 2,
+        delayMs: 150,
+      })
+      return
+    }
     if (text.startsWith('slow')) {
       const record: SlowConnection = { closed: false }
       slowConnections.push(record)
@@ -119,6 +147,10 @@ before(async () => {
       await toolStep([{ id: 'toolu_search_1', name: 'web_search', input: { query: '今天的头条' } }])
       return
     }
+    if (text === '写盘检查') {
+      await toolStep([{ id: 'toolu_persist_1', name: 'web_search', input: { query: '写盘' } }])
+      return
+    }
     if (text === '读网页') {
       await toolStep([
         {
@@ -154,6 +186,17 @@ before(async () => {
     }
     if (text === '') {
       // 工具循环的后续步骤：请求里只有 tool_result
+      // 第二个模型请求已经开始，这时读到的会话应该是第一个请求写完盘的样子
+      if (watch.sessionId !== null && lastToolName(body) === 'web_search') {
+        const stored = await fetch(`${baseUrl}/api/sessions/${watch.sessionId}`, {
+          headers: { cookie },
+        })
+        const saved = (await stored.json()) as Session
+        watch.reply =
+          (saved.messages.find((message) => message.id === watch.replyId) as
+            | AssistantMessage
+            | undefined) ?? null
+      }
       if (
         JSON.stringify(body).includes('toolu_two_1') &&
         !JSON.stringify(body).includes('toolu_two_2')
@@ -366,16 +409,38 @@ after(async () => {
   rmSync(workDir, { recursive: true, force: true })
 })
 
-const chatRequest = (text: string, overrides: Partial<ChatRequest> = {}): ChatRequest => ({
-  sessionId: 'session-e2e',
-  replyId: `reply-${Math.random().toString(36).slice(2)}`,
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
-  reasoning: 'off',
-  tools: { web: false, sandbox: false },
+let sessionSequence = 0
+/** 每个用例默认用新的会话，专门测多轮的用例自己指定同一个 id。 */
+const nextSessionId = (): string => `session-e2e-${process.pid}-${++sessionSequence}`
+
+const newId = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2)}`
+
+const userMessage = (text: string, files: FileAttachment[] = []): UserMessage => ({
+  id: newId('question'),
+  role: 'user',
+  content: text,
+  files,
+  createdAt: Date.now(),
+})
+
+type CommandOverrides = {
+  sessionId?: string
+  replyId?: string
+  model?: ModelRef
+  reasoning?: ReasoningLevel
+  tools?: { web: boolean; sandbox: boolean }
+  question?: UserMessage
+}
+
+const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatCommand => ({
+  op: 'send',
+  sessionId: overrides.sessionId ?? nextSessionId(),
+  replyId: overrides.replyId ?? newId('reply'),
+  model: overrides.model ?? { provider: 'deepseek', id: 'deepseek-flash' },
+  reasoning: overrides.reasoning ?? 'off',
+  tools: overrides.tools ?? { web: false, sandbox: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28，星期六' },
-  history: [],
-  question: { text, images: [], files: [] },
-  ...overrides,
+  question: overrides.question ?? userMessage(text),
 })
 
 type SseSession = {
@@ -388,7 +453,7 @@ type SseSession = {
 }
 
 const openChat = async (
-  request: ChatRequest,
+  request: ChatCommand,
   base: string = baseUrl,
   sessionCookie: string = cookie
 ): Promise<SseSession> => {
@@ -489,11 +554,28 @@ const waitFor = async (condition: () => boolean, timeoutMs = 3000): Promise<void
 const findRequest = (text: string): Record<string, unknown> | undefined =>
   upstream.requests.find((request) => lastUserText(request.body) === text)?.body
 
+/** 从后端读一份会话。 */
+const getSession = async (id: string, base: string = baseUrl): Promise<Session> => {
+  const response = await fetch(`${base}/api/sessions/${id}`, {
+    headers: { cookie },
+  })
+  assert.equal(response.status, 200)
+  return (await response.json()) as Session
+}
+
+const replyIn = (session: Session, replyId: string): AssistantMessage => {
+  const message = session.messages.find((item) => item.id === replyId)
+  assert.ok(message)
+  assert.equal(message.role, 'assistant')
+  return message as AssistantMessage
+}
+
 const indexesOf = (events: ChatEvent[], type: ChatEvent['type']): number[] =>
   events.flatMap((event) => (event.type === type && 'index' in event ? [event.index] : []))
 
 test('登录后聊天拿到完整事件序列，关着思考', async () => {
-  const session = await openChat(chatRequest('你好'))
+  const command = chatCommand('你好')
+  const session = await openChat(command)
   const events = await drain(session)
 
   assert.equal(session.response.headers.get('content-type'), 'text/event-stream; charset=utf-8')
@@ -551,10 +633,18 @@ test('登录后聊天拿到完整事件序列，关着思考', async () => {
   assert.deepEqual(request.thinking, { type: 'disabled' })
   assert.match(JSON.stringify(request.system), /AI 助手/)
   assert.match(JSON.stringify(request.system), /2026-11-28/)
+
+  // 流结束时会话已经是最终状态，首轮标题也写进了会话
+  const stored = await getSession(command.sessionId)
+  const reply = replyIn(stored, command.replyId)
+  assert.equal(reply.status, 'done')
+  assert.equal(reply.stopReason, 'end_turn')
+  assert.equal(stored.title, '你好')
 })
 
 test('开着思考：有思考事件和签名，多轮把 replay 原样带回', async () => {
-  const session = await openChat(chatRequest('想个问题', { reasoning: 'high' }))
+  const sessionId = nextSessionId()
+  const session = await openChat(chatCommand('想个问题', { sessionId, reasoning: 'high' }))
   const events = await drain(session)
   const types = events.map((event) => event.type)
   const thinkingIndex = types.indexOf('thinking_start')
@@ -580,17 +670,8 @@ test('开着思考：有思考事件和签名，多轮把 replay 原样带回', 
   assert.ok(thinkingBlock)
   assert.equal(thinkingBlock.thinkingSignature, 'sig-1')
 
-  const second = await openChat(
-    chatRequest('继续', {
-      reasoning: 'high',
-      history: [
-        {
-          user: { text: '想个问题', images: [], files: [] },
-          assistant: { replay, text: '你好，我是助手。' },
-        },
-      ],
-    })
-  )
+  // 同一个会话再发一条：历史由后端从存着的会话里取，replay 原样带回
+  const second = await openChat(chatCommand('继续', { sessionId, reasoning: 'high' }))
   await drain(second)
   const secondRequest = upstream.requests.at(-1)?.body
   assert.ok(secondRequest)
@@ -606,8 +687,9 @@ test('开着思考：有思考事件和签名，多轮把 replay 原样带回', 
   assert.equal(messages[2].role, 'user')
 })
 
-test('生成中调用停止接口：204，流直接结束，不发 done 或 error', async () => {
-  const session = await openChat(chatRequest('slow stop'))
+test('生成中调用停止接口：204，流直接结束，不发 done 或 error，回复记成 stopped', async () => {
+  const command = chatCommand('slow stop')
+  const session = await openChat(command)
   const start = await session.next()
   assert.equal(start?.type, 'start')
   const turnId = (start as { turnId: string }).turnId
@@ -638,23 +720,52 @@ test('生成中调用停止接口：204，流直接结束，不发 done 或 erro
   )
   await waitFor(() => slowConnections.some((record) => record.closed))
   await waitFor(() => turns.size() === 0)
+  assert.equal(replyIn(await getSession(command.sessionId), command.replyId).status, 'stopped')
 })
 
-test('浏览器断开连接后上游请求被中止', async () => {
-  const session = await openChat(chatRequest('slow disconnect'))
+test('浏览器断开连接后这一轮照常跑完，存下来的回复是 done', async () => {
+  const command = chatCommand('断开后继续')
+  const session = await openChat(command)
   assert.equal((await session.next())?.type, 'start')
   assert.equal((await session.next())?.type, 'title')
   assert.equal((await session.next())?.type, 'text_start')
   assert.equal((await session.next())?.type, 'text_delta')
 
-  const before = slowConnections.filter((record) => record.closed).length
   session.abort()
-  await waitFor(() => slowConnections.filter((record) => record.closed).length > before)
-  await waitFor(() => turns.size() === 0)
+  // 断开不中止这一轮，等它自己跑完
+  await waitFor(() => turns.size() === 0, 5000)
+  const reply = replyIn(await getSession(command.sessionId), command.replyId)
+  assert.equal(reply.status, 'done')
+  const text = reply.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+  assert.equal(text, '断开也写完了。')
 })
 
-test('上游停滞超过 idleMs：中止上游并报 provider_error', async () => {
-  const session = await openChat(chatRequest('slow idle'))
+test('每个模型请求结束后写盘：第二个模型请求到来时能读到第一步的正文', async () => {
+  const command = chatCommand('写盘检查', {
+    tools: { web: true, sandbox: false },
+    reasoning: 'high',
+  })
+  watch.sessionId = command.sessionId
+  watch.replyId = command.replyId
+  watch.reply = null
+  const session = await openChat(command)
+  const events = await drain(session)
+  watch.sessionId = null
+  assert.equal(events.at(-1)?.type, 'done')
+
+  const during = watch.reply as AssistantMessage | null
+  assert.ok(during, '第二个模型请求到达时应该读到了会话')
+  assert.equal(during.status, 'streaming')
+  const text = during.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+  assert.equal(text, '正在查找。')
+  // 这一轮最后写下的仍是完整回复
+  const final = replyIn(await getSession(command.sessionId), command.replyId)
+  assert.equal(final.status, 'done')
+})
+
+test('上游停滞超过 idleMs：中止上游并报 provider_error，回复记成 error', async () => {
+  const command = chatCommand('slow idle')
+  const session = await openChat(command)
   assert.equal((await session.next())?.type, 'start')
   assert.equal((await session.next())?.type, 'title')
   assert.equal((await session.next())?.type, 'text_start')
@@ -677,6 +788,9 @@ test('上游停滞超过 idleMs：中止上游并报 provider_error', async () =
   )
   await waitFor(() => slowConnections.filter((record) => record.closed).length > before)
   await waitFor(() => turns.size() === 0)
+  const reply = replyIn(await getSession(command.sessionId), command.replyId)
+  assert.equal(reply.status, 'error')
+  assert.equal(reply.error?.kind, 'provider_error')
 })
 
 test('各类供应商错误在流里归类', async () => {
@@ -690,7 +804,8 @@ test('各类供应商错误在流里归类', async () => {
     ['errnetwork', 'network'],
   ]
   for (const [question, kind] of cases) {
-    const session = await openChat(chatRequest(question))
+    const command = chatCommand(question)
+    const session = await openChat(command)
     const events = await drain(session)
     const error = events.find((event) => event.type === 'error')
     assert.ok(error, `${question} 应该有 error 事件`)
@@ -703,13 +818,20 @@ test('各类供应商错误在流里归类', async () => {
       events.some((event) => event.type === 'done'),
       false
     )
+    // 出错后存下来的回复是 error，种类和文案跟事件一致
+    const reply = replyIn(await getSession(command.sessionId), command.replyId)
+    assert.equal(reply.status, 'error')
+    assert.equal(reply.error?.kind, kind)
+    if (error.type === 'error') {
+      assert.equal(reply.error?.message, error.message)
+    }
   }
 })
 
 test('模型不在列表里时在流里报 model_not_found，不请求上游', async () => {
   const before = upstream.requests.length
   const session = await openChat(
-    chatRequest('不存在的模型', { model: { provider: 'deepseek', id: 'nope' } })
+    chatCommand('不存在的模型', { model: { provider: 'deepseek', id: 'nope' } })
   )
   const events = await drain(session)
   assert.deepEqual(
@@ -725,7 +847,7 @@ test('模型不在列表里时在流里报 model_not_found，不请求上游', a
 
 test('deepseek-v4-pro 走同一个供应商', async () => {
   const session = await openChat(
-    chatRequest('用 pro 回答', {
+    chatCommand('用 pro 回答', {
       model: { provider: 'deepseek', id: 'deepseek-v4-pro' },
       reasoning: 'high',
     })
@@ -799,7 +921,7 @@ providers:
   assert.equal(login.status, 204)
   const childCookie = (login.headers.getSetCookie()[0] ?? '').split(';')[0]
 
-  const session = await openChat(chatRequest('slow shutdown'), childBase, childCookie)
+  const session = await openChat(chatCommand('slow shutdown'), childBase, childCookie)
   assert.equal((await session.next())?.type, 'start')
   assert.equal((await session.next())?.type, 'title')
   assert.equal((await session.next())?.type, 'text_start')
@@ -823,7 +945,7 @@ test('开着联网：搜索工具的事件、来源、replay 和累计用量', a
 
   const searchesBefore = searchUpstream.requests.length
   const session = await openChat(
-    chatRequest('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
+    chatCommand('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
   )
   const events = await drain(session)
 
@@ -904,8 +1026,13 @@ test('开着联网：搜索工具的事件、来源、replay 和累计用量', a
 })
 
 test('上一轮的 replay 原样带回上游：思考签名、工具调用和工具结果都在', async () => {
+  const sessionId = nextSessionId()
   const first = await openChat(
-    chatRequest('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
+    chatCommand('联网问题', {
+      sessionId,
+      reasoning: 'high',
+      tools: { web: true, sandbox: false },
+    })
   )
   const firstEvents = await drain(first)
   const done = firstEvents.find((event) => event.type === 'done')
@@ -913,20 +1040,12 @@ test('上一轮的 replay 原样带回上游：思考签名、工具调用和工
   if (done.type !== 'done') {
     return
   }
-  const text = firstEvents
-    .flatMap((event) => (event.type === 'text_delta' && event.index === 3 ? [event.delta] : []))
-    .join('')
 
   const second = await openChat(
-    chatRequest('追问', {
+    chatCommand('追问', {
+      sessionId,
       reasoning: 'off',
       tools: { web: true, sandbox: false },
-      history: [
-        {
-          user: { text: '联网问题', images: [], files: [] },
-          assistant: { replay: done.replay, text },
-        },
-      ],
     })
   )
   await drain(second)
@@ -951,7 +1070,7 @@ test('上一轮的 replay 原样带回上游：思考签名、工具调用和工
 })
 
 test('关着联网时上游请求里没有 tools', async () => {
-  const session = await openChat(chatRequest('不用搜索'))
+  const session = await openChat(chatCommand('不用搜索'))
   await drain(session)
   const request = findRequest('不用搜索')
   assert.ok(request)
@@ -962,29 +1081,20 @@ test('关着联网时上游请求里没有 tools', async () => {
 })
 
 test('关着联网追问：历史里的工具块不回放，上游请求里也没有 tools', async () => {
-  // 先开着联网搜一轮，拿到带工具调用的 replay
-  const first = await openChat(chatRequest('联网问题', { tools: { web: true, sandbox: false } }))
+  // 先开着联网搜一轮，拿到带工具调用的 reply
+  const sessionId = nextSessionId()
+  const first = await openChat(
+    chatCommand('联网问题', { sessionId, tools: { web: true, sandbox: false } })
+  )
   const events = await drain(first)
   const done = events.find((event) => event.type === 'done')
   if (done?.type !== 'done') {
     assert.fail('开着联网的那一轮没有正常结束')
   }
-  const text = events
-    .flatMap((event) => (event.type === 'text_delta' ? [event.delta] : []))
-    .join('')
   assert.ok(done.replay.some((item) => item.role === 'toolResult'))
 
   const before = upstream.requests.length
-  const second = await openChat(
-    chatRequest('关着联网追问', {
-      history: [
-        {
-          user: { text: '联网问题', images: [], files: [] },
-          assistant: { replay: done.replay, text },
-        },
-      ],
-    })
-  )
+  const second = await openChat(chatCommand('关着联网追问', { sessionId }))
   const followUp = await drain(second)
   assert.equal(followUp.at(-1)?.type, 'done')
   assert.equal(
@@ -1015,7 +1125,7 @@ test('没配搜索密钥：web.available 为 false，开着联网的请求报 se
 
   const before = upstream.requests.length
   const session = await openChat(
-    chatRequest('需要联网', { tools: { web: true, sandbox: false } }),
+    chatCommand('需要联网', { tools: { web: true, sandbox: false } }),
     noSearchBaseUrl,
     ''
   )
@@ -1032,7 +1142,7 @@ test('没配搜索密钥：web.available 为 false，开着联网的请求报 se
 })
 
 test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续', async () => {
-  const session = await openChat(chatRequest('搜索失败', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('搜索失败', { tools: { web: true, sandbox: false } }))
   const events = await drain(session)
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)
@@ -1058,7 +1168,7 @@ test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续',
 })
 
 test('搜索超时：tool_end 是 timeout，模型继续', async () => {
-  const session = await openChat(chatRequest('搜索超时', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('搜索超时', { tools: { web: true, sandbox: false } }))
   const events = await drain(session)
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)
@@ -1073,7 +1183,7 @@ test('搜索超时：tool_end 是 timeout，模型继续', async () => {
 
 test('读网页：pages 用去掉片段的网址，sources 为 null', async () => {
   const fetchesBefore = searchUpstream.requests.length
-  const session = await openChat(chatRequest('读网页', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('读网页', { tools: { web: true, sandbox: false } }))
   const events = await drain(session)
   const start = events.find((event) => event.type === 'tool_start')
   assert.ok(start)
@@ -1099,7 +1209,7 @@ test('读网页：pages 用去掉片段的网址，sources 为 null', async () =
 test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调模型', async () => {
   const before = upstream.requests.length
   const session = await openChat(
-    chatRequest('搜索密钥失效', { tools: { web: true, sandbox: false } })
+    chatCommand('搜索密钥失效', { tools: { web: true, sandbox: false } })
   )
   const events = await drain(session)
   assert.equal(events[0].type, 'start')
@@ -1127,7 +1237,7 @@ test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调�
 })
 
 test('一次返回两个工具调用：正文在调用前，按顺序执行并各自带来源', async () => {
-  const session = await openChat(chatRequest('两个搜索', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('两个搜索', { tools: { web: true, sandbox: false } }))
   const events = await drain(session)
   const types = events.map((event) => event.type)
   const textStart = types.indexOf('text_start')
@@ -1174,7 +1284,7 @@ test('一次返回两个工具调用：正文在调用前，按顺序执行并�
 
 test('v4-pro 开思考多步：搜索后读网页，回放带思考块和签名，不报 400', async () => {
   const session = await openChat(
-    chatRequest('两步搜索', {
+    chatCommand('两步搜索', {
       model: { provider: 'deepseek', id: 'deepseek-v4-pro' },
       reasoning: 'high',
       tools: { web: true, sandbox: false },

@@ -59,6 +59,8 @@ export type LoopOptions = {
   search: SearchAdapter | null
   emit: Emit
   idle?: IdleGuard
+  /** 每次调模型结束后调用一次，成功、失败、中止都算；用来把这一轮写到盘上 */
+  afterModelRequest?: () => Promise<void> | void
   signal: AbortSignal
   /** 单轮最多调几次模型，不写时 32 */
   maxSteps?: number
@@ -278,15 +280,22 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       ...(declared.length > 0 ? { tools: declared } : {}),
     }
 
-    const outcome = await streamTurn(
-      loop.call,
-      loop.model,
-      context,
-      loop.options,
-      loop.emit,
-      loop.idle,
-      allocator
-    )
+    // 每次调模型结束都写一次盘，正文输出的过程中不写。finally 保证抛错时也写。
+    const outcome = await (async () => {
+      try {
+        return await streamTurn(
+          loop.call,
+          loop.model,
+          context,
+          loop.options,
+          loop.emit,
+          loop.idle,
+          allocator
+        )
+      } finally {
+        await loop.afterModelRequest?.()
+      }
+    })()
     if (outcome.type !== 'done') {
       return outcome
     }

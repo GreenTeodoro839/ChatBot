@@ -1,11 +1,12 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { ChatQuestion, ChatRequest } from '../../shared/protocol.ts'
+import type { ChatCommand, ChatQuestion } from '../../shared/protocol.ts'
+import type { UserMessage } from '../../shared/session.ts'
 import { buildContext, buildSystemPrompt, sandboxModeFor } from '../src/chat/context.ts'
 import { doneStopReason, toReplay, usageEvent } from '../src/chat/stream.ts'
 import { generateTitle } from '../src/chat/title.ts'
-import { validateChatRequest } from '../src/chat/validate.ts'
+import { validateChatCommand } from '../src/chat/validate.ts'
 import { encodeSseData, SSE_PING } from '../src/http/sse.ts'
 
 const model: Model<Api> = {
@@ -23,87 +24,85 @@ const model: Model<Api> = {
 
 const question = (text: string) => ({ text, images: [], files: [] })
 
-const validRequest = (): ChatRequest => ({
+const userMessage = (text: string): UserMessage => ({
+  id: 'question-1',
+  role: 'user',
+  content: text,
+  files: [],
+  createdAt: 1,
+})
+
+const validCommand = (): ChatCommand => ({
+  op: 'send',
   sessionId: 'session-1',
   replyId: 'reply-1',
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'high',
   tools: { web: false, sandbox: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
-  history: [],
-  question: question('你好'),
+  question: userMessage('你好'),
 })
 
-test('合法的聊天请求通过校验', () => {
-  const result = validateChatRequest(validRequest())
+test('合法的聊天操作通过校验', () => {
+  const result = validateChatCommand(validCommand())
   assert.equal(result.ok, true)
   if (result.ok) {
-    assert.equal(result.request.question.text, '你好')
+    assert.equal(result.command.op, 'send')
+    if (result.command.op === 'send') {
+      assert.equal(result.command.question.content, '你好')
+    }
   }
+  const regenerate = validateChatCommand({
+    ...validCommand(),
+    op: 'regenerate',
+    question: undefined,
+  })
+  assert.equal(regenerate.ok, true)
+  const edit = validateChatCommand({
+    ...validCommand(),
+    op: 'edit',
+    messageId: 'question-0',
+  })
+  assert.equal(edit.ok, true)
 })
 
 test('请求体校验：缺字段和类型不对都报具体项', () => {
   const cases: Array<[unknown, RegExp]> = [
     [null, /请求体/],
-    [{ ...validRequest(), sessionId: '' }, /sessionId/],
-    [{ ...validRequest(), reasoning: 'offf' }, /reasoning/],
-    [{ ...validRequest(), tools: { web: 'no', sandbox: false } }, /tools\.web/],
-    [{ ...validRequest(), client: { timeZone: 1, locale: '', reminder: '' } }, /client\.timeZone/],
-    [{ ...validRequest(), history: 'x' }, /history/],
+    [{ ...validCommand(), sessionId: '' }, /sessionId/],
+    [{ ...validCommand(), sessionId: 'a:b' }, /sessionId/],
+    [{ ...validCommand(), op: 'delete' }, /op/],
+    [{ ...validCommand(), reasoning: 'offf' }, /reasoning/],
+    [{ ...validCommand(), tools: { web: 'no', sandbox: false } }, /tools\.web/],
+    [{ ...validCommand(), client: { timeZone: 1, locale: '', reminder: '' } }, /client\.timeZone/],
+    [{ ...validCommand(), replyId: '' }, /replyId/],
+    [{ ...validCommand(), question: undefined }, /question/],
+    [{ ...validCommand(), question: { ...userMessage('a'), role: 'assistant' } }, /question\.role/],
+    [{ ...validCommand(), question: { ...userMessage('a'), content: 1 } }, /question\.content/],
     [
-      { ...validRequest(), history: [{ user: question('a'), assistant: null }, {}] },
-      /history\[1\]\.user/,
+      { ...validCommand(), question: { ...userMessage('a'), createdAt: 'x' } },
+      /question\.createdAt/,
     ],
     [
       {
-        ...validRequest(),
-        history: [{ user: question('a'), assistant: { replay: [{ role: 'user' }], text: '' } }],
-      },
-      /history\[0\]\.assistant\.replay\[0\]\.role/,
-    ],
-    [
-      {
-        ...validRequest(),
-        history: [
-          { user: question('a'), assistant: { replay: [{ role: 'assistant' }], text: '' } },
-        ],
-      },
-      /content 必须是数组/,
-    ],
-    [{ ...validRequest(), question: { text: 1, images: [], files: [] } }, /question\.text/],
-    [{ ...validRequest(), question: { text: '', images: [{}], files: [] } }, /images\[0\]\.fileId/],
-    [
-      {
-        ...validRequest(),
-        question: { text: '', images: [], files: [{ fileId: 'f', name: 'n', size: 'x' }] },
+        ...validCommand(),
+        question: {
+          ...userMessage('a'),
+          files: [{ id: 'f', name: 'n', size: 'x', isImage: false, mimeType: '' }],
+        },
       },
       /files\[0\]\.size/,
     ],
+    [{ ...validCommand(), op: 'regenerate', messageId: 1 }, /messageId/],
+    [{ ...validCommand(), op: 'edit', messageId: undefined }, /messageId/],
   ]
   for (const [value, pattern] of cases) {
-    const result = validateChatRequest(value)
+    const result = validateChatCommand(value)
     assert.equal(result.ok, false)
     if (!result.ok) {
       assert.match(result.message, pattern)
     }
   }
-})
-
-test('replay 里可以有 toolResult，不假设只有 assistant 一项', () => {
-  const request = validRequest()
-  request.history = [
-    {
-      user: question('a'),
-      assistant: {
-        replay: [
-          { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
-          { role: 'toolResult', toolCallId: 't', toolName: 'bash', content: [], isError: false },
-        ],
-        text: 'hi',
-      },
-    },
-  ]
-  assert.equal(validateChatRequest(request).ok, true)
 })
 
 test('标题取第一行、去空白、最多 30 个字', () => {
