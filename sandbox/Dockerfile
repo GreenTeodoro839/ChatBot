@@ -73,7 +73,7 @@ COPY tools.py /opt/chatbot/tools.py
 RUN chmod 0755 /opt/chatbot/tools.py
 
 # uploads 的挂载点先建好，否则 Docker 会在 files/ 的 bind 源里造一个 root 的 uploads 目录。
-RUN mkdir -p /home/agent/workspace/uploads
-WORKDIR /home/agent/workspace
+RUN mkdir -p /workspace/uploads
+WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

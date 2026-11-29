@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
@@ -267,6 +267,46 @@ test('文件：uploads 只读，宿主机上的文件归后端 uid', { skip }, a
     assert.equal((error as { code?: string }).code, 'not_found')
     return true
   })
+})
+
+test('工作目录是 /workspace：pwd、uploads、output 和 tools.py 的相对路径', { skip }, async () => {
+  await manager.ensure(session)
+
+  const pwd = await manager.exec(session, 'pwd', { timeoutMs: 5_000 })
+  assert.equal(pwd.status, 'done', pwd.output)
+  assert.equal(pwd.output.trim(), '/workspace')
+
+  // uploads/ 就在工作目录下，从相对路径读得到
+  const uploads = path.join(userDir, 'workspaces', session, 'uploads')
+  await mkdir(uploads, { recursive: true })
+  await writeFile(path.join(uploads, 'visible.txt'), 'upload-visible')
+  const cat = await manager.exec(session, 'cat uploads/visible.txt', { timeoutMs: 5_000 })
+  assert.equal(cat.status, 'done', cat.output)
+  assert.equal(cat.output.trim(), 'upload-visible')
+
+  // 写进 output/ 的文件出现在宿主机的工作区里
+  const produced = await manager.exec(session, 'echo produced > output/from-exec.txt', {
+    timeoutMs: 5_000,
+  })
+  assert.equal(produced.status, 'done', produced.output)
+  assert.equal(
+    await readFile(
+      path.join(userDir, 'workspaces', session, 'files', 'output', 'from-exec.txt'),
+      'utf8'
+    ),
+    'produced\n'
+  )
+
+  // tools.py 收到相对路径时按 /workspace 解析：写进 files/，也能用 /workspace/... 读回来
+  await manager.writeFile(session, 'relative.txt', 'tools-content')
+  assert.equal(
+    await readFile(path.join(userDir, 'workspaces', session, 'files', 'relative.txt'), 'utf8'),
+    'tools-content'
+  )
+  assert.equal(
+    (await manager.readFile(session, '/workspace/relative.txt')).toString('utf8'),
+    'tools-content'
+  )
 })
 
 test('remove 删掉容器', { skip }, async () => {

@@ -11,7 +11,7 @@ import type { SandboxOptions } from './types.ts'
  * 这里不判断 docker 的退出码含义，那是 manager 的事。
  */
 
-export const SANDBOX_WORKDIR = '/home/agent/workspace'
+export const SANDBOX_WORKDIR = '/workspace'
 export const TOOLS_PATH = '/opt/chatbot/tools.py'
 export const UPLOADS_PATH = `${SANDBOX_WORKDIR}/uploads`
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """沙箱工作区的小工具，只用标准库，装在容器的 /opt/chatbot/tools.py。
 
-路径一律按 /home/agent/workspace 解析。落在工作区里的绝对路径会去掉工作区
+路径一律按 /workspace 解析。落在工作区里的绝对路径会去掉工作区
 前缀；其他绝对路径也当成相对工作区根目录。`..` 不能越过根目录。环境变量
 CHATBOT_SANDBOX_WORKSPACE 只给单元测试用，容器里不设置。
 
@@ -34,7 +34,7 @@ import stat
 import sys
 
 WORKSPACE = os.path.normpath(
-    os.environ.get("CHATBOT_SANDBOX_WORKSPACE") or "/home/agent/workspace"
+    os.environ.get("CHATBOT_SANDBOX_WORKSPACE") or "/workspace"
 )
 READ_MAX_BYTES = 1024 * 1024
 DEFAULT_DEPTH = 3

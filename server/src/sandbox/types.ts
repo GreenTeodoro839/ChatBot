@@ -5,7 +5,7 @@ import path from 'node:path'
  *
  * 每个对话一个容器，第一次用到时才启动，闲置后停掉，下次用时再启动。
  * 宿主机不解析工作区里的路径：读写文件一律把路径交给容器里的 tools.py，
- * 相对路径在容器里按 /home/agent/workspace 解析。
+ * 相对路径在容器里按 /workspace 解析。
  */
 
 /** 沙箱不可用的原因 */
@@ -51,7 +51,7 @@ export const isSessionId = (value: string): boolean => SESSION_ID_PATTERN.test(v
 
 /**
  * 工作区根目录：<用户数据目录>/workspaces/<会话id>。
- * files/ 沙箱可写，挂成容器里的 /home/agent/workspace；uploads/ 由宿主机放入附件，在沙箱里只读。
+ * files/ 沙箱可写，挂成容器里的 /workspace；uploads/ 由宿主机放入附件，在沙箱里只读。
  */
 export const workspaceDir = (userDir: string, sessionId: string): string =>
   path.join(userDir, 'workspaces', sessionId)

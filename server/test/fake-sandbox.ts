@@ -17,7 +17,7 @@ import {
 
 /**
  * 测试用的沙箱管理器：在工作区目录上模拟容器里的文件系统。
- * files/ 对应容器里的 /home/agent/workspace，uploads/ 在容器里只读，这里写进去会被拒绝。
+ * files/ 对应容器里的 /workspace，uploads/ 在容器里只读，这里写进去会被拒绝。
  * exec 由测试给一个函数决定结果；不给时什么也不做，退出码 0。
  */
 
