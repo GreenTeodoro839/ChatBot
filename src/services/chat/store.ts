@@ -380,6 +380,10 @@ const followTurn = async (
   let blockIndexes = new Map<number, number>()
   let frame = 0
   let terminal: 'done' | 'error' | null = null
+  /** 这次连接有没有收到 start；附加的流在收到 start 之前关掉时直接重读会话。 */
+  let started = false
+  /** 这次连接是不是接上的一轮（而不是发操作的那条流）。 */
+  let attached = false
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
@@ -399,6 +403,7 @@ const followTurn = async (
   const consume = async (events: AsyncIterable<ChatEvent>): Promise<'finished' | 'cut'> => {
     for await (const event of events) {
       if (event.type === 'start') {
+        started = true
         stream.turnId = event.turnId
       } else if (event.type === 'title') {
         const title = event.title.trim()
@@ -452,6 +457,9 @@ const followTurn = async (
         outcome = classify(error, true)
       }
     } else {
+      // 接上的一轮由后端从头重发，从空回复合并起。
+      attached = true
+      reset()
       try {
         outcome = await consume(streamSession(sessionId, controller.signal))
       } catch (error) {
@@ -466,11 +474,17 @@ const followTurn = async (
       !stream.stopping &&
       !controller.signal.aborted
     ) {
+      if (attached && !started) {
+        // 附加的流没有发出 start 就关掉：没有可重试的一轮，直接重读会话。
+        break
+      }
       retries += 1
       await sleep(RETRY_DELAY, controller.signal)
       if (stream.stopping || controller.signal.aborted) {
         break
       }
+      attached = true
+      started = false
       reset()
       try {
         outcome = await consume(streamSession(sessionId, controller.signal))
