@@ -43,6 +43,17 @@ const takeTail = (text: string, maxBytes: number): string => {
   return parts.reverse().join('')
 }
 
+/** 只保留开头和结尾，不加说明，按 UTF-8 字节计。 */
+export const headTail = (text: string, maxBytes: number): string => {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return text
+  }
+  const headBudget = Math.floor(maxBytes / 2)
+  // 给中间可能加的说明留一点位置
+  const tailBudget = Math.max(0, maxBytes - headBudget - 64)
+  return `${takeHead(text, headBudget)}${takeTail(text, tailBudget)}`
+}
+
 /** 保留开头和结尾，中间换成一行说明，按 UTF-8 字节计。 */
 export const truncateHeadTail = (text: string, maxBytes: number): string => {
   const bytes = Buffer.byteLength(text, 'utf8')

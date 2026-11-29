@@ -1,6 +1,12 @@
 import type { ToolStatus } from '../../../shared/protocol.ts'
 import type { ChatTool, ToolContext, ToolOutcome } from './index.ts'
-import { prepareSandbox, sandboxFailure, truncateHeadTail, truncateMessage } from './sandbox.ts'
+import {
+  headTail,
+  prepareSandbox,
+  sandboxFailure,
+  truncateHeadTail,
+  truncateMessage,
+} from './sandbox.ts'
 
 /** bash：在沙箱里执行命令，输出实时转发给界面。 */
 
@@ -80,10 +86,16 @@ export const bashTool: ChatTool = {
         onOutput: (chunk) => onUpdate(ctx.redact(chunk)),
       })
       const raw = ctx.redact(result.output)
-      // 给模型的文本保留开头和结尾，末尾补一行结束标记
-      let content = truncateHeadTail(raw, MODEL_OUTPUT_BYTES)
+      // 给模型的文本保留开头和结尾，末尾补一行结束标记。
+      // 说明行用 outputBytes：管理器可能已经截断过一次，截断后的长度不是真实总量。
+      const totalBytes = Math.max(result.outputBytes, Buffer.byteLength(raw, 'utf8'))
+      let content = headTail(raw, MODEL_OUTPUT_BYTES)
+      const shownBytes = Buffer.byteLength(content, 'utf8')
       if (content === '') {
         content = '(no output)'
+      }
+      if (totalBytes > shownBytes) {
+        content += `\n\n（输出共 ${totalBytes} 字节，过长，只保留开头和结尾）`
       }
       if (result.status === 'timeout') {
         content += `\n[timed out after ${timeout * 1000}ms]`

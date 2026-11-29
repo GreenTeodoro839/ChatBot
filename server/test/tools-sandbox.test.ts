@@ -80,13 +80,29 @@ test('bash：给模型的内容 16 KB、给界面的输出 64 KB，都保留开�
   assert.equal(outcome.status, 'done')
   assert.equal(outcome.exitCode, 0)
   assert.ok(outcome.content.startsWith('开头'))
-  assert.ok(outcome.content.endsWith('结尾'))
-  assert.match(outcome.content, /省略了 \d+ 字节/)
+  assert.equal(outcome.content.includes('结尾'), true)
+  // 说明行用 outputBytes，是管理器截断之前的真实总量
+  assert.match(
+    outcome.content,
+    new RegExp(`（输出共 ${Buffer.byteLength(output)} 字节，过长，只保留开头和结尾）`)
+  )
   assert.ok(Buffer.byteLength(outcome.content, 'utf8') < 16 * 1024 + 200)
   assert.ok(outcome.output.startsWith('开头'))
   assert.ok(outcome.output.endsWith('结尾'))
   assert.ok(Buffer.byteLength(outcome.output, 'utf8') < 64 * 1024 + 200)
   assert.ok(Buffer.byteLength(outcome.output, 'utf8') > Buffer.byteLength(outcome.content, 'utf8'))
+})
+
+test('bash：管理器已经截断、16 KB 没有再截时，说明行仍报真实总量', async () => {
+  const shown = 'y'.repeat(10_000)
+  const { ctx } = makeContext({
+    sessionId: 'bash-total',
+    exec: async () => execResult({ output: shown, outputBytes: 1_000_000 }),
+  })
+  const outcome = await bashTool.execute(call('bash', { command: 'big' }), ctx, () => {})
+  assert.equal(outcome.status, 'done')
+  assert.ok(outcome.content.startsWith(shown))
+  assert.match(outcome.content, /（输出共 1000000 字节，过长，只保留开头和结尾）/)
 })
 
 test('bash：没有输出时是 (no output)，非 0 退出码跟一行标记', async () => {
