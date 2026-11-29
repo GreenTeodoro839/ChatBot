@@ -20,6 +20,7 @@ import type { ModelStream, StreamCall } from '../src/chat/stream.ts'
 import type { SearchAdapter, SearchItem } from '../src/search/types.ts'
 import { SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
 import { createTools } from '../src/tools/index.ts'
+import { SANDBOX_PROMPT } from '../src/tools/sandbox.ts'
 
 /** 带工具调用的一轮：事件顺序、编号、回放、错误路径。 */
 
@@ -932,4 +933,41 @@ test('沙箱不可用是致命错误：tool_end 收尾后以 sandbox_unavailable
     assert.equal(end.status, 'error')
     assert.equal(end.exitCode, null)
   }
+})
+
+test('提示模式下先调用别的沙箱工具：工具结果开头补一次工作区说明', async () => {
+  const first = toolCall('bash', { command: 'echo 1' }, 'c1')
+  const second = toolCall('bash', { command: 'echo 2' }, 'c2')
+  const firstMessage = message({ content: [first, second], stopReason: 'toolUse' })
+  const secondMessage = message({ content: [{ type: 'text', text: '好' }] })
+  const script = scripted([
+    { message: firstMessage, events: [...toolEvents(0, first), ...toolEvents(1, second)] },
+    { message: secondMessage, events: textEvents(0, '好') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      toolsEnabled: false,
+      sandbox: sandboxLoop(),
+    })
+  )
+
+  const results = script.contexts[1].messages.filter((item) => item.role === 'toolResult')
+  assert.equal(results.length, 2)
+  const firstText = (results[0] as { content: { text: string }[] }).content[0].text
+  const secondText = (results[1] as { content: { text: string }[] }).content[0].text
+  assert.ok(firstText.startsWith(`${SANDBOX_PROMPT}\n\n`))
+  assert.equal(secondText.startsWith(SANDBOX_PROMPT), false)
+
+  // 只改给模型的文本，tool_end.output 不变
+  const ends = events.filter((event_) => event_.type === 'tool_end')
+  assert.equal(ends.length, 2)
+  for (const end of ends) {
+    if (end.type === 'tool_end') {
+      assert.equal(end.output, '')
+    }
+  }
+  assert.equal(outcome.type, 'done')
 })

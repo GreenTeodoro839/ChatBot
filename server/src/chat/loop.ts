@@ -21,6 +21,7 @@ import {
   type SandboxContext,
   type ToolOutcome,
 } from '../tools/index.ts'
+import { SANDBOX_PROMPT } from '../tools/sandbox.ts'
 import {
   createIndexAllocator,
   doneStopReason,
@@ -218,6 +219,8 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       }
     : null
   let sandboxUsed = false
+  /** 工作区说明有没有交给模型。完整模式的系统提示词里本来就有。 */
+  let sandboxDescriptionDelivered = loop.sandbox?.mode === 'full'
 
   /** 这一轮允许声明的工具：联网按开关，沙箱按模式。 */
   const enabledToolNames = (): Set<string> => {
@@ -437,6 +440,17 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
         return result.fatal.kind === 'sandbox_unavailable'
           ? { type: 'sandbox_unavailable', message: result.fatal.message }
           : { type: 'search_unavailable', message: result.fatal.message }
+      }
+      // 提示模式下，模型没先创建沙箱、直接用了别的沙箱工具时，系统提示词里只有那一句提示。
+      // 在第一个完成的沙箱工具结果前面补上工作区说明，这一轮后面就不用再补。
+      // create_sandbox 的结果本身带着说明；它失败时留着，等下一个沙箱工具补。
+      if (call.name === 'create_sandbox') {
+        if (result.status === 'done') {
+          sandboxDescriptionDelivered = true
+        }
+      } else if (isSandboxTool(call.name) && !sandboxDescriptionDelivered) {
+        result = { ...result, content: `${SANDBOX_PROMPT}\n\n${result.content}` }
+        sandboxDescriptionDelivered = true
       }
       appendToolResult(call, result)
     }
