@@ -1,5 +1,4 @@
 import type {
-  CommitImportRequest,
   CreateImportResponse,
   RenameSessionRequest,
   SelectVersionRequest,
@@ -180,13 +179,12 @@ export const updateStagingFileTypes = async (
   })
 }
 
-/**
- * 提交导入，返回提交后的摘要列表。`replace` 为 false 时只补后端没有的会话，
- * 用于把浏览器里的旧数据一次性上传。
- */
-export const commitStaging = async (replace = true): Promise<SessionSummary[]> => {
-  const body: CommitImportRequest = { replace }
-  const response = await postJson(importPath(requireImport(), '/commit'), body)
+/** 提交导入，替换掉全部旧会话，返回提交后的摘要列表。 */
+export const commitStaging = async (): Promise<SessionSummary[]> => {
+  const response = await request(importPath(requireImport(), '/commit'), {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  })
   const { sessions } = (await response.json()) as SessionsResponse
   importId = null
   stagedNames.clear()

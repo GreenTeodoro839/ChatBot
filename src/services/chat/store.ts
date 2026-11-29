@@ -30,11 +30,6 @@ import {
 import { applyEvent, settleReply } from '../../../shared/reply.js'
 import * as db from './db.js'
 import {
-  forEachLocalSession,
-  hasLocalSessionsMarker,
-  markLocalSessionsUploaded,
-} from './localSessions.js'
-import {
   clearAllDrafts,
   clearDraft,
   clearSentDraft,
@@ -95,11 +90,6 @@ const activeStreams = new Map<string, ActiveStream>()
 let historyEpoch = 0
 let accessSequence = 0
 let initTask: Promise<void> | undefined
-let localUploadTask: Promise<void> | undefined
-/** 替换历史后不再上传旧数据；旧库读不出来时也不该让替换一直等下去。 */
-let localUploadCancelled = false
-/** 等旧数据上传让出暂存区的最长时间；卡住的 IndexedDB 不能挡住用户发起的替换。 */
-const LOCAL_UPLOAD_STOP_LIMIT = 3000
 const sessionLoads = new Map<string, { promise: Promise<void> }>()
 
 const sortSessions = (sessions: SessionSummary[]) =>
@@ -624,9 +614,6 @@ export const initChat = (): Promise<void> => {
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
-        localUploadTask = uploadLocalSessions().finally(() => {
-          localUploadTask = undefined
-        })
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -640,68 +627,6 @@ export const initChat = (): Promise<void> => {
     }
   })()
   return initTask
-}
-
-/** 服务器明确拒绝的旧会话（多半是旧格式不合法），跳过它继续传后面的。 */
-const LOCAL_SKIP_STATUSES = new Set([400, 404, 409, 410, 412])
-const isRejectedLocalSession = (error: unknown) =>
-  error instanceof ApiError && error.status !== undefined && LOCAL_SKIP_STATUSES.has(error.status)
-
-/**
- * 把旧版存在浏览器 IndexedDB 里的会话一次性传到服务器，不挡界面。
- * 每份会话走导入暂存区，提交时 replace 为 false，只补后端没有的会话。
- */
-const uploadLocalSessions = async (): Promise<void> => {
-  if (hasLocalSessionsMarker() || localUploadCancelled) {
-    return
-  }
-  const epoch = historyEpoch
-  /** 替换历史开始后立刻停手，避免 new 的暂存导入把用户正在使用的导入挤掉。 */
-  const assertActive = () => {
-    if (localUploadCancelled || epoch !== historyEpoch || get().importingHistory) {
-      throw new Error('History was replaced during the local session upload')
-    }
-  }
-  try {
-    const known = new Set(get().sessions.map((session) => session.id))
-    await forEachLocalSession(async (session, files) => {
-      assertActive()
-      if (known.has(session.id)) {
-        return
-      }
-      try {
-        assertActive()
-        await db.clearStaging()
-        assertActive()
-        await db.addStagingSessions([normalizeSession(session)])
-        assertActive()
-        await db.saveStagingFiles(files)
-        assertActive()
-        const summaries = await db.commitStaging(false)
-        if (epoch !== historyEpoch) {
-          return
-        }
-        set((state) => ({ sessions: mergeSummaries(summaries, state) }))
-      } catch (error) {
-        // 单份旧会话被拒不影响其余会话；网络错误和 5xx 仍然中止，下次启动接着传。
-        if (isRejectedLocalSession(error)) {
-          db.reportStorageError(`upload local session ${session.id}`)(error)
-          known.add(session.id)
-          return
-        }
-        throw error
-      }
-      known.add(session.id)
-    })
-    if (epoch === historyEpoch && !get().importingHistory) {
-      markLocalSessionsUploaded()
-    }
-  } catch (error) {
-    // 中途出错不记标记，下次启动接着传；已传过的会话按 id 跳过。
-    if (!localUploadCancelled) {
-      db.reportStorageError('upload local sessions')(error)
-    }
-  }
 }
 
 /** 同一会话合并并发读取；切换只改变 activeId，旧请求不会把界面切回去。 */
@@ -757,8 +682,6 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
   if (get().importingHistory) {
     throw new Error('History replacement is already in progress')
   }
-  // 旧数据上传让出暂存区后不再继续；它可能卡在读不出来的 IndexedDB 上，不能一直等。
-  localUploadCancelled = true
   set({ importingHistory: true })
   try {
     for (const sessionId of Object.keys(get().streaming)) {
@@ -770,11 +693,6 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     initTask = undefined
     sessionLoads.clear()
     await waitForIdle()
-    // 旧数据上传也写暂存区，等它让出（最多几秒）再开始新的导入。
-    await Promise.race([
-      localUploadTask?.catch(() => {}),
-      new Promise<void>((resolve) => setTimeout(resolve, LOCAL_UPLOAD_STOP_LIMIT)),
-    ])
     await db.clearStaging()
     let summaries: SessionSummary[]
     try {
