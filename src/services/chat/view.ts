@@ -570,14 +570,33 @@ export const getTotalThinkingSeconds = (steps: Step[], now: number) => {
   return Math.max(1, Math.round(total / 1000))
 }
 
-/** 折叠区标题 */
+/**
+ * 常驻的工具步骤：搜索、浏览、查找、命令、文件和创建沙箱。
+ * 思考、工具调用前的说明文字不算调用；阅读链接只在进行中出现，算了会让标题忽隐忽现。
+ */
+export const isToolProcess = (steps: Step[]) =>
+  steps.filter(
+    (step) =>
+      step.type === 'search' ||
+      step.type === 'open' ||
+      step.type === 'find' ||
+      step.type === 'command' ||
+      step.type === 'file' ||
+      step.type === 'sandbox'
+  ).length >= 2
+
+/** 折叠区标题；thinking 为 false 时描述工具过程（正在处理 / 已完成），而不是思考用时。 */
 export const getAreaTitle = (
   view: ReplyView,
   streaming: boolean,
   now: number,
-  hasResponse = view.answer !== null
+  hasResponse = view.answer !== null,
+  thinking = true
 ) => {
   if (hasResponse) {
+    if (!thinking) {
+      return translate('messageCompleted')
+    }
     const count = getTotalThinkingSeconds(view.steps, now)
     if (count === null) {
       return translate('thinkingSwitch')
@@ -603,5 +622,5 @@ export const getAreaTitle = (
   if (last?.type === 'command' && last.status === 'wip') {
     return translate('commandRunning')
   }
-  return translate('messageThinking')
+  return translate(thinking ? 'messageThinking' : 'messageWorking')
 }

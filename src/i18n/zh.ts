@@ -112,6 +112,8 @@ export const zh = {
   deepSearchSearching: '正在搜索',
   groupTitleToolOpen: '正在浏览网页',
   messageThinking: '正在思考',
+  messageWorking: '正在处理',
+  messageCompleted: '已完成',
   commandRunning: '正在运行命令',
   commandTimedOut: '已超时',
   commandExitCode: '退出码 {code}',

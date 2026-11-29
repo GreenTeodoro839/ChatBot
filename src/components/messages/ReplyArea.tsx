@@ -23,6 +23,7 @@ import {
   getAreaTitle,
   isDeepSearchKind,
   isImageSearchKind,
+  isToolProcess,
   type CommandStep,
   type FileStep,
   type FindStep,
@@ -58,7 +59,8 @@ const useTicker = (active: boolean, interval: number) => {
 /**
  * 思考与工具步骤的时间线：
  * 开启深度思考时带可折叠的标题（正在思考 / 正在搜索 / 正在浏览网页 / 已思考（用时 N 秒））；
- * 未开启时只有工具步骤（如普通搜索的「已阅读 N 个网页」）。
+ * 未开启时，有两个或以上的工具步骤才有标题（正在处理 / 已完成 / 已停止），
+ * 否则直接列出步骤（如普通搜索的「已阅读 N 个网页」）。
  */
 export const ReplyArea = memo(function ReplyArea({
   sessionId,
@@ -81,9 +83,12 @@ export const ReplyArea = memo(function ReplyArea({
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
-  // 未记录请求开关时，按是否有思考内容显示标题。
+  // 未记录请求开关时，按是否有思考内容判断是否开启了深度思考。
   const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
-  const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
+  const title =
+    thinking || isToolProcess(view.steps)
+      ? getAreaTitle(view, streaming, Date.now(), hasResponse, thinking)
+      : null
   const stopped = !streaming && !hasResponse
   return (
     <div className={styles.area}>

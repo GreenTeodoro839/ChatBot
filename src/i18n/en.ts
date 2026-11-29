@@ -120,6 +120,8 @@ export const en = {
   deepSearchSearching: 'Searching the web',
   groupTitleToolOpen: 'Browsing the web',
   messageThinking: 'Thinking',
+  messageWorking: 'Working',
+  messageCompleted: 'Completed',
   commandRunning: 'Running command',
   commandTimedOut: 'Timed out',
   commandExitCode: 'Exit code {code}',
