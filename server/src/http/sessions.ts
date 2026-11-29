@@ -59,38 +59,6 @@ const settleUnfinished = (session: Session, at: number): Session => {
   }
 }
 
-/** 可选的 JSON 对象请求体：没有请求体时当作空对象。 */
-const readOptionalObjectBody = async (
-  c: Context<AppEnv>,
-  limit: number
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> => {
-  const raw = await readRawBody(c.req.raw, limit)
-  if (!raw.ok) {
-    return {
-      ok: false,
-      response: jsonError(
-        c,
-        raw.status,
-        raw.message,
-        raw.status === 400 ? 'bad_request' : undefined
-      ),
-    }
-  }
-  if (raw.data.length === 0) {
-    return { ok: true, value: {} }
-  }
-  let value: unknown
-  try {
-    value = JSON.parse(raw.data.toString('utf8')) as unknown
-  } catch {
-    return { ok: false, response: jsonError(c, 400, '请求体不是合法的 JSON', 'bad_request') }
-  }
-  if (!isRecord(value)) {
-    return { ok: false, response: jsonError(c, 400, '请求体必须是对象', 'bad_request') }
-  }
-  return { ok: true, value }
-}
-
 /** JSON 请求体必须是对象。 */
 const readObjectBody = async (
   c: Context<AppEnv>,
@@ -155,6 +123,19 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
   const { sessions, files, userDir, turns, manager, logger } = deps
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const now = deps.now ?? Date.now
+
+  /** 删一个会话的容器和工作区。删不掉只记日志，不让调用方的响应失败。 */
+  const removeWorkspace = async (id: string): Promise<void> => {
+    try {
+      if (manager === null) {
+        await rm(workspaceDir(userDir, id), { recursive: true, force: true })
+      } else {
+        await removeSessionWorkspace(id, { userDir, manager })
+      }
+    } catch (error) {
+      logger.error(`删除会话工作区失败：${describe(error)}`)
+    }
+  }
 
   app.get('/api/sessions', (c) => {
     const response: SessionsResponse = { sessions: sessions.list() }
@@ -238,16 +219,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
         logger.error(`删除附件 ${fileId} 失败：${describe(error)}`)
       }
     }
-    try {
-      if (manager === null) {
-        await rm(workspaceDir(userDir, id), { recursive: true, force: true })
-      } else {
-        await removeSessionWorkspace(id, { userDir, manager })
-      }
-    } catch (error) {
-      // 容器或工作区删不掉只记日志，会话已经删了，响应照旧成功
-      logger.error(`删除会话工作区失败：${describe(error)}`)
-    }
+    await removeWorkspace(id)
     return c.body(null, 204)
   })
 
@@ -338,25 +310,20 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
-    const body = await readOptionalObjectBody(c, bodyLimit)
-    if (!body.ok) {
-      return body.response
-    }
-    if (body.value.replace !== undefined && typeof body.value.replace !== 'boolean') {
-      return jsonError(c, 400, 'replace 必须是布尔值', 'bad_request')
-    }
-    // 不写 replace 时替换全部会话；replace 为 false 时只补后端没有的。
-    const replace = body.value.replace !== false
-    if (replace) {
-      // 替换全部会话前中止所有进行中的一轮并等它们收尾。前端只能停自己这个标签页的，
-      // 别的标签页正在跑的轮次会继续写一份马上要被替换掉的回复。
-      turns.abortAll()
-      await turns.waitForAll()
-    }
+    // 提交总是替换全部会话（没有暂存会话时就是删除全部对话）：先中止所有进行中的一轮
+    // 并等它们收尾。前端只能停自己这个标签页的，别的标签页正在跑的轮次会继续写一份
+    // 马上要被替换掉的回复。
+    turns.abortAll()
+    await turns.waitForAll()
     try {
-      const summaries = await sessions.commitImport(importId, files, replace, (message) =>
-        logger.error(message)
-      )
+      const summaries = await sessions.commitImport(importId, files, {
+        log: (message) => logger.error(message),
+        removeWorkspaces: async (sessionIds) => {
+          for (const id of sessionIds) {
+            await removeWorkspace(id)
+          }
+        },
+      })
       if (summaries === null) {
         return notFound(c)
       }

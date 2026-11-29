@@ -258,7 +258,7 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
     })
     assert.deepEqual(store.stageSessions(importId, [newSession]), { type: 'ok' })
 
-    const summaries = await store.commitImport(importId, files, true)
+    const summaries = await store.commitImport(importId, files)
     assert.deepEqual(summaries, [{ id: 'new', title: 'new', createdAt: 1000, updatedAt: 2000 }])
     assert.deepEqual(store.list(), summaries)
     assert.deepEqual(store.get('new'), newSession)
@@ -271,39 +271,7 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
     assert.deepEqual(new Set(store.remove('new').orphanFileIds), new Set(['shared', 'new-file']))
     assert.equal(existsSync(path.join(user, 'imports', importId)), false)
     assert.equal(store.isCurrentImport(importId), false)
-    assert.equal(await store.commitImport(importId, files, true), null)
-  } finally {
-    store.close()
-  }
-})
-
-test('导入只补不替换：已有的会话和附件不动，只写后端没有的', async () => {
-  const root = makeRoot()
-  const user = userDir(root)
-  const store = createSessionStore(user)
-  const files = createFileStore(user)
-  try {
-    await files.save('old-file', Buffer.from('旧'), 'old.txt', 'text/plain')
-    store.save(makeSession('old', { title: '原来的', files: [[{ id: 'old-file' }]] }))
-
-    const importId = store.beginImport()
-    const staged = createFileStore(path.join(user, 'imports', importId))
-    await staged.save('new-file', Buffer.from('新'), 'new.txt', 'text/plain')
-    store.stageSessions(importId, [
-      makeSession('old', { title: '导入的', files: [[{ id: 'new-file' }]] }),
-      makeSession('added', { files: [[{ id: 'new-file' }]] }),
-    ])
-
-    const summaries = await store.commitImport(importId, files, false)
-    assert.ok(summaries)
-    assert.deepEqual(summaries.map((summary) => summary.id).sort(), ['added', 'old'])
-    // 同 id 的会话保留原来的内容和标题
-    assert.equal(store.get('old')?.title, '原来的')
-    assert.equal((await files.get('old-file'))?.data.toString('utf8'), '旧')
-    assert.equal((await files.get('new-file'))?.data.toString('utf8'), '新')
-    // 旧会话的引用还在，删除时只清它自己的附件
-    assert.deepEqual(store.remove('old').orphanFileIds, ['old-file'])
-    assert.deepEqual(new Set(store.remove('added').orphanFileIds), new Set(['new-file']))
+    assert.equal(await store.commitImport(importId, files), null)
   } finally {
     store.close()
   }
@@ -335,7 +303,7 @@ test('导入：提交中途写附件失败时，旧会话和旧附件都还在',
         await files.save(id, data, name, type)
       },
     }
-    await assert.rejects(store.commitImport(importId, failing, true), /磁盘满了/)
+    await assert.rejects(store.commitImport(importId, failing), /磁盘满了/)
     assert.equal(copies >= 1, true)
     assert.deepEqual(
       store.list().map((summary) => summary.id),

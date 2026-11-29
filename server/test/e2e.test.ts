@@ -811,8 +811,7 @@ test('导入替换全部时中止进行中的一轮，旧会话不会再被写�
   assert.equal(staged.status, 204)
   const committed = await fetch(`${baseUrl}/api/imports/${importId}/commit`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', cookie },
-    body: JSON.stringify({ replace: true }),
+    headers: { cookie },
   })
   assert.equal(committed.status, 200)
   const summaries = (await committed.json()) as { sessions: { id: string }[] }

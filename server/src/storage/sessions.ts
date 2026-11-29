@@ -156,6 +156,16 @@ export type RemoveSessionResult = {
   orphanFileIds: string[]
 }
 
+export type CommitImportOptions = {
+  /** 删附件、删会话工作区这类不影响响应的失败 */
+  log?: (message: string) => void
+  /**
+   * 提交后不再存在的会话。调用方在这里删容器和工作区，必须在删暂存目录之前调用，
+   * 见 doc/plan/14-m4-storage.md 的提交顺序。实现方自己吞掉失败，不要抛错。
+   */
+  removeWorkspaces?: (sessionIds: readonly string[]) => Promise<void> | void
+}
+
 export type StageSessionsResult =
   | { type: 'ok' }
   | { type: 'not_current' }
@@ -193,16 +203,14 @@ export type SessionStore = {
     sessionIds: readonly string[]
   ) => boolean
   /**
-   * 提交导入：先把暂存附件写进 files/，再在一个事务里写入会话。
-   * replace 为 true 时先清空全部会话和引用，提交后删掉没人引用的附件；
-   * 为 false 时只补后端没有的 id，原有的会话和附件都不动。最后删掉 imports/<导入id>/。
-   * id 不是当前的返回 null。
+   * 提交导入：先把暂存附件写进 files/，再在一个事务里用暂存的会话替换全部会话和引用，
+   * 提交后删掉没人引用的附件，再删掉不再存在的会话的容器和工作区，最后删掉 imports/<导入id>/。
+   * 没有暂存会话时就是删除全部会话。id 不是当前的返回 null。
    */
   commitImport: (
     importId: string,
     files: FileStore,
-    replace: boolean,
-    log?: (message: string) => void
+    options?: CommitImportOptions
   ) => Promise<SessionSummary[] | null>
   close: () => void
 }
@@ -511,9 +519,9 @@ export const createSessionStore = (userDir: string): SessionStore => {
   const commitImport = async (
     importId: string,
     files: FileStore,
-    replace: boolean,
-    log?: (message: string) => void
+    options: CommitImportOptions = {}
   ): Promise<SessionSummary[] | null> => {
+    const log = options.log
     if (!isCurrentImport(importId)) {
       return null
     }
@@ -544,8 +552,11 @@ export const createSessionStore = (userDir: string): SessionStore => {
       throw new Error('导入已经被新的导入替换')
     }
 
-    // 2. 一个事务：replace 时删掉全部会话和引用，把暂存的会话写成正式的；
-    // 否则只补后端没有的 id，原有的会话和引用不动。事务失败时 SQLite 回滚，原有数据不变。
+    // 2. 一个事务：删掉全部会话和引用，把暂存的会话写成正式的。事务失败时 SQLite 回滚，原有数据不变。
+    const existingIds = db
+      .prepare('SELECT id FROM sessions')
+      .all()
+      .map((row) => stringColumn(row, 'id'))
     const stagedRows = db.prepare('SELECT id, data FROM import_sessions').all()
     const sessions: { envelope: SessionEnvelope; data: string }[] = []
     for (const row of stagedRows) {
@@ -558,21 +569,15 @@ export const createSessionStore = (userDir: string): SessionStore => {
     }
     const referencedBefore = new Set(referencedFileIds())
     transaction(() => {
-      if (replace) {
-        db.prepare('DELETE FROM session_files').run()
-        db.prepare('DELETE FROM sessions').run()
-      }
+      db.prepare('DELETE FROM session_files').run()
+      db.prepare('DELETE FROM sessions').run()
       const insert = db.prepare(
         'INSERT INTO sessions (id, title, created_at, updated_at, data) VALUES (?, ?, ?, ?, ?)'
       )
       const insertFile = db.prepare(
         'INSERT OR IGNORE INTO session_files (session_id, file_id) VALUES (?, ?)'
       )
-      const exists = db.prepare('SELECT 1 AS present FROM sessions WHERE id = ?')
       for (const { envelope, data } of sessions) {
-        if (!replace && exists.get(envelope.id) !== undefined) {
-          continue
-        }
         insert.run(envelope.id, envelope.title, envelope.createdAt, envelope.updatedAt, data)
         for (const fileId of collectFileIds(envelope.value)) {
           insertFile.run(envelope.id, fileId)
@@ -581,22 +586,32 @@ export const createSessionStore = (userDir: string): SessionStore => {
       db.prepare('DELETE FROM import_sessions').run()
     })
 
-    // 3. replace 时删掉提交前有人引用、提交后没人引用的附件。只补不替换时什么也不删。
-    if (replace) {
-      const referencedAfter = new Set(referencedFileIds())
-      for (const fileId of referencedBefore) {
-        if (referencedAfter.has(fileId)) {
-          continue
-        }
-        try {
-          await files.remove(fileId)
-        } catch (error) {
-          log?.(`删除附件 ${fileId} 失败：${describe(error)}`)
-        }
+    // 3. 删掉提交前有人引用、提交后没人引用的附件。
+    const referencedAfter = new Set(referencedFileIds())
+    for (const fileId of referencedBefore) {
+      if (referencedAfter.has(fileId)) {
+        continue
+      }
+      try {
+        await files.remove(fileId)
+      } catch (error) {
+        log?.(`删除附件 ${fileId} 失败：${describe(error)}`)
       }
     }
 
-    // 4. 暂存目录
+    // 4. 清掉提交后不再存在的会话的容器和工作区。同一 id 仍在归档里的会话保留。
+    // 失败只记日志，不影响提交结果。
+    const presentAfter = new Set(sessions.map(({ envelope }) => envelope.id))
+    const removedSessionIds = existingIds.filter((id) => !presentAfter.has(id))
+    if (options.removeWorkspaces !== undefined && removedSessionIds.length > 0) {
+      try {
+        await options.removeWorkspaces(removedSessionIds)
+      } catch (error) {
+        log?.(`删除会话工作区失败：${describe(error)}`)
+      }
+    }
+
+    // 5. 暂存目录
     await rm(stagedRoot, { recursive: true, force: true })
     // 删除附件期间也可能已经开始了新的导入，不要把它的 id 一起清掉
     if (isCurrentImport(importId)) {

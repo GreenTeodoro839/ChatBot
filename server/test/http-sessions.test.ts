@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -12,8 +12,10 @@ import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
+import { workspaceDir } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
+import { FakeSandboxManager } from './fake-sandbox.ts'
 import { replyWithText, sleep, startFakeUpstream, writeEvent } from './fake-upstream.ts'
 
 /** 会话、附件删除和导入的 HTTP 路由，以及 /api/chat 的 409。 */
@@ -53,6 +55,7 @@ type Context = {
   sessions: SessionStore
   turns: TurnRegistry
   dataDir: string
+  manager: FakeSandboxManager | null
 }
 
 type ContextOptions = {
@@ -60,6 +63,8 @@ type ContextOptions = {
   /** 聊天要走真实的 provider 适配器时设为 false */
   fakeApi?: boolean
   now?: () => number
+  /** 注入假的沙箱管理器，测试提交导入时清理工作区 */
+  sandbox?: boolean
 }
 
 const withContext = async (
@@ -77,6 +82,8 @@ const withContext = async (
         })
   const sessions = createSessionStore(userDir(dataDir))
   const turns = createTurnRegistry()
+  const manager =
+    options.sandbox === true ? new FakeSandboxManager({ userDir: userDir(dataDir) }) : null
   const app = createApp({
     config,
     registry,
@@ -84,10 +91,11 @@ const withContext = async (
     sessions,
     logger,
     staticRoot: null,
+    ...(manager === null ? {} : { sandbox: manager }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
   try {
-    await fn({ app, sessions, turns, dataDir })
+    await fn({ app, sessions, turns, dataDir, manager })
   } finally {
     sessions.close()
     rmSync(dataDir, { recursive: true, force: true })
@@ -433,31 +441,76 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
   })
 })
 
-test('导入：replace 为 false 时只补后端没有的会话，原有的不动', async () => {
-  await withContext({}, async ({ app, sessions }) => {
-    await app.request('/api/files/keep', uploadFile('留着'), fakeEnv)
-    sessions.save(makeSession('old', '原来的', [[{ id: 'keep' }]]))
+test('导入提交替换全部：删掉不再存在的会话的容器和工作区，空暂存就是删除全部对话', async () => {
+  await withContext({ sandbox: true }, async ({ app, sessions, dataDir, manager }) => {
+    assert.ok(manager)
+    const user = userDir(dataDir)
+    sessions.save(makeSession('gone', '要删的'))
+    const goneDir = path.join(workspaceDir(user, 'gone'), 'files')
+    mkdirSync(goneDir, { recursive: true })
+    writeFileSync(path.join(goneDir, 'note.txt'), 'x')
 
-    const created = await app.request('/api/imports', { method: 'POST' }, fakeEnv)
-    const { id: importId } = (await created.json()) as { id: string }
+    // 提交一份新的归档，gone 不在里面
+    const first = (await (
+      await app.request('/api/imports', { method: 'POST' }, fakeEnv)
+    ).json()) as { id: string }
     await app.request(
-      `/api/imports/${importId}/sessions`,
-      jsonRequest('POST', [makeSession('old', '导入的'), makeSession('added', '补上的')]),
+      `/api/imports/${first.id}/sessions`,
+      jsonRequest('POST', [makeSession('kept', '留下的')]),
       fakeEnv
     )
     const committed = await app.request(
-      `/api/imports/${importId}/commit`,
-      jsonRequest('POST', { replace: false }),
+      `/api/imports/${first.id}/commit`,
+      { method: 'POST' },
       fakeEnv
     )
     assert.equal(committed.status, 200)
-    const body = (await committed.json()) as { sessions: SessionSummary[] }
-    assert.deepEqual(body.sessions.map((summary) => summary.id).sort(), ['added', 'old'])
+    assert.deepEqual(manager.removed, ['gone'])
+    assert.equal(existsSync(path.join(workspaceDir(user, 'gone'))), false)
+    // 归档里有的 kept 不算删除
+    assert.equal(manager.removed.includes('kept'), false)
 
-    assert.equal(sessions.get('old')?.title, '原来的')
-    assert.equal(sessions.get('added')?.title, '补上的')
-    // 原有会话引用的附件还在
-    assert.equal((await app.request('/api/files/keep', {}, fakeEnv)).status, 200)
+    // 没有暂存会话的提交就是删除全部对话
+    const second = (await (
+      await app.request('/api/imports', { method: 'POST' }, fakeEnv)
+    ).json()) as { id: string }
+    const cleared = await app.request(
+      `/api/imports/${second.id}/commit`,
+      { method: 'POST' },
+      fakeEnv
+    )
+    assert.equal(cleared.status, 200)
+    assert.deepEqual((await cleared.json()) as { sessions: SessionSummary[] }, { sessions: [] })
+    assert.deepEqual([...manager.removed].sort(), ['gone', 'kept'])
+  })
+})
+
+test('导入提交时归档里同 id 的会话保留容器和工作区', async () => {
+  await withContext({ sandbox: true }, async ({ app, sessions, dataDir, manager }) => {
+    assert.ok(manager)
+    const user = userDir(dataDir)
+    sessions.save(makeSession('keep', '原来的'))
+    const keepDir = path.join(workspaceDir(user, 'keep'), 'files')
+    mkdirSync(keepDir, { recursive: true })
+    writeFileSync(path.join(keepDir, 'installed.txt'), 'pip 装过的东西')
+
+    const created = (await (
+      await app.request('/api/imports', { method: 'POST' }, fakeEnv)
+    ).json()) as { id: string }
+    await app.request(
+      `/api/imports/${created.id}/sessions`,
+      jsonRequest('POST', [makeSession('keep', '导入的')]),
+      fakeEnv
+    )
+    const committed = await app.request(
+      `/api/imports/${created.id}/commit`,
+      { method: 'POST' },
+      fakeEnv
+    )
+    assert.equal(committed.status, 200)
+    assert.deepEqual(manager.removed, [])
+    assert.equal(sessions.get('keep')?.title, '导入的')
+    assert.equal(existsSync(path.join(keepDir, 'installed.txt')), true)
   })
 })
 
