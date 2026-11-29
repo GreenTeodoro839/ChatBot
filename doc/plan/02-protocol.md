@@ -75,7 +75,7 @@ M2 起有联网的两个工具，细节见 [12-m2-tools-search.md](12-m2-tools-s
 
 ### 沙箱工具的事件
 
-M3 起有沙箱的五个工具，什么时候声明见 [13-m3-sandbox-files.md](13-m3-sandbox-files.md) 的「按需加载」。
+M3 起有沙箱的五个工具，什么时候声明给模型见 [18-on-demand-loading.md](18-on-demand-loading.md)。
 
 - `bash`：`input` 是 `{ command, timeout? }`，`timeout` 是秒。执行期间发 `tool_update`，`output` 是 stdout 和 stderr 按先后合并的增量。`tool_end` 的 `exitCode` 是退出码：是 0 时 `status` 为 `done`，不是 0 时为 `error`；超过 `timeout` 被终止时 `status` 为 `timeout`、`exitCode` 为 `null`。`output` 是合并后的完整输出，超过 64 KB 时保留开头和结尾。
 - `list_dir`、`read_file`、`write_file`、`create_sandbox`：`input` 分别是 `{ path? }`、`{ path, offset?, limit? }`、`{ path, content }` 和 `{}`。不发 `tool_update`，成功时 `output` 为空字符串，失败时是一句说明，`exitCode` 为 `null`。

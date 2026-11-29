@@ -6,7 +6,7 @@
 
 3. **提示词注入**。网页内容可能诱导模型跑出不该跑的命令。这是已知并接受的风险：这个站只给信任的人用，所以不写防御性的提示词，沙箱也不断网，只靠容器把沙箱和宿主机隔开。
 
-4. **沙箱命令还没有实测**。[13-m3-sandbox-files.md](13-m3-sandbox-files.md) 里的 docker 命令是设计意图。M3 实现时要在真实的 Docker 上逐条验证，尤其是这几处：同一个 uid 的 `kill -KILL -- -1` 会不会误伤 PID 1；`uploads` 嵌套挂成只读；经 stdin 传命令；闲置后 `docker start` 能否恢复。有出入就改文档。
+4. **沙箱命令的已知行为**。计划里的 docker 命令 2026-11-29 已在真实的 Docker 29.9 上逐条验证，结论写回了 [13-m3-sandbox-files.md](13-m3-sandbox-files.md)。留下三点要知道：stdout 和 stderr 是分开读再按到达顺序合并的，两条流之间的先后只是尽力而为；命令留下后台进程占着 stdout 时，`docker exec` 要多等约 2 秒才返回；内存上限默认连等量的 swap 一起算。换 Docker 版本，或者换成 rootless、Podman 之后，`kill -KILL -- -1` 不伤 PID 1 和 `uploads` 嵌套挂成只读这两条要重新验证。
 
 5. **经网关接入的模型**。pi-ai 猜不准它们的兼容性参数，表现是关不掉思考，或者请求里多了网关不认的字段。应对是配置里的 `compat` 能原样透传，见 [01-architecture.md](01-architecture.md) 的「配置」。
 

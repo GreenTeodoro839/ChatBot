@@ -2,13 +2,26 @@
 
 目标：上传附件后，模型能在对话专属的沙箱里跑命令处理文件。命令和输出在界面里可见，产出的文件可以下载。
 
-本文里的 docker 命令是设计意图，还没有在真实的 Docker 上验证过。M3 实现时逐条验证，再回来把本文定稿。下文的 `<数据目录>` 指 `data/users/<用户id>`。
+本文里的 docker 命令 2026-11-29 已在真实的 Docker（29.9.3）上逐条验证过，写的是验证后的样子，和最初的设计有出入的地方见文末的「实现后记」。下文的 `<数据目录>` 指 `data/users/<用户id>`，现在只有 `default` 一个用户。
 
 ## 沙箱镜像
 
-`sandbox/Dockerfile`，镜像名 `chatbot-sandbox:local`，用 `pnpm sandbox:build` 构建。内容：Python 3.13（numpy、pandas、openpyxl、matplotlib、pypdf、python-docx、python-pptx、pillow、requests）、Node 22、curl、wget、git、jq、zip、unzip、poppler-utils、imagemagick、中文字体（`fonts-noto-cjk`）。基础镜像和 pip 源通过构建参数换成镜像站。
+`sandbox/Dockerfile`，镜像名 `chatbot-sandbox:local`，用 `pnpm sandbox:build` 构建。全量构建约一分钟，镜像 1.17 GB。内容：Python 3.13（numpy、pandas、openpyxl、matplotlib、pypdf、python-docx、python-pptx、pillow、requests）、Node 22（连同 npm，从官方的 `node:22-slim` 镜像里拷过来）、curl、wget、git、jq、zip、unzip、poppler-utils、imagemagick、中文字体（`fonts-noto-cjk`）、`fontconfig`、`procps`（`ps` 和 `kill`）。不带编译器。构建参数 `BASE_IMAGE`、`NODE_IMAGE`、`PIP_INDEX_URL` 用来换成镜像站。
 
-镜像里带一个小工具 `sandbox/tools.py`，装在 `/opt/chatbot/tools.py`。它有四个子命令：`cat --path`、`read --path`、`write --path`（内容从 stdin 读）、`list --since <时间>`。路径都在容器里解析。
+镜像里还预置了三样东西，实测缺了都不行：
+
+- 挂载点 `/home/agent/workspace/uploads`。Docker 会把缺失的挂载目标建在 `files/` 的源目录里，属于 root，沙箱用户删不掉。
+- `/tmp/home/.config/matplotlib/matplotlibrc`：中文字体排在最前，负号用普通字符，后端是 Agg。画图的中文标题开箱就能显示。
+- `/tmp/home` 和它下面的配置、缓存目录对沙箱用户可写，`pip install --user` 和 matplotlib 的字体缓存才用得了。
+
+镜像里带一个小工具 `sandbox/tools.py`，只用标准库，装在 `/opt/chatbot/tools.py`。它有四个子命令：
+
+- `cat --path P`：原样输出文件内容。
+- `read --path P`，可以带 `--offset`、`--limit`：从第 `offset` 行起（从 1 数）最多 `limit` 行（默认 2000），最多 1 MB。
+- `write --path P`：内容从 stdin 读，新建或覆盖，父目录不存在时一并创建。
+- `list`，可以带 `--path`、`--depth`、`--since`：输出一个 JSON 数组，每项是 `{ path, size, mtime }`，只列普通文件，按路径排序。`path` 是文件时只列它自己；是目录时列它下面 `depth` 层（默认 3）。给了 `--since` 就不限层数，只列这之后修改过的文件，并且不列 `uploads/` 下的。
+
+路径都在容器里解析：相对路径按 `/home/agent/workspace` 算，写成 `/home/agent/workspace/...` 的也认，别的绝对路径当成相对路径，`..` 不能越过根目录。参数一律写成 `--path=值`，以 `-` 开头的路径不会被当成选项。退出码是 0 成功、2 用法错误、3 不存在、4 没有权限（包括往只读的 `uploads/` 里写）、1 其他，出错时 stderr 只写一行。名字不是合法 UTF-8 的文件（比如中文 Windows 上打的压缩包解出来的）列不出来，其余的照常列。
 
 ## 容器
 
@@ -32,24 +45,30 @@ docker run -d --init --name chatbot-sb-<会话id>
 - 主进程以 root 运行 `sleep infinity`，但没有任何能力。命令以宿主机上运行后端的那个 uid 执行，写进工作区的文件归后端的用户所有。
 - 执行命令：命令内容经 stdin 传进去，避免超长命令撞上参数长度上限。写法是 `docker exec -i --user <uid>:<gid> --workdir /home/agent/workspace <容器名> /bin/bash --noprofile --norc -s`。Node 里用 `spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] })`，不加 `-t`，stdout 和 stderr 分开读，退出码取 `close` 事件的值。
 - 超时或用户点停止：以沙箱用户的身份在容器里执行 `kill -KILL -- -1`，杀掉这个用户的全部进程。同一个 uid 之间发信号不需要任何能力。PID 1 是 root 的 docker-init，不受影响。
-- 联网：后端启动时建一个 bridge 网络 `chatbot-sandbox-net`，容器直接接在里面。开箱就能上网，也能访问局域网。没有联网开关。
-- 资源上限：内存和 CPU 默认不限，进程数上限 1024。配置里可以给内存和 CPU 设上限。
+- 联网：后端启动时检查 bridge 网络 `chatbot-sandbox-net`，不存在才建（`docker network create` 重复执行会报错）。容器直接接在里面。开箱就能上网，也能访问局域网。没有联网开关。
+- 资源上限：内存和 CPU 默认不限，进程数上限 1024。配置里可以给内存和 CPU 设上限。Docker 默认让容器另外用等量的 swap，所以实际能占的内存是上限的两倍。
 - 闲置：超过 30 分钟（可配置）没用的容器执行 `docker stop`，不删除，下次用时 `docker start`。这样沙箱里 `pip install` 装的东西在闲置之后还在。
-- 后端启动时：对所有带标签的容器执行 `docker stop`，清掉上次留下的进程。容器和工作区都保留。
+- 每次操作前先 `docker inspect`：容器不存在就创建，停了就先 `docker start`。对停着的容器直接 `docker exec` 会报错。
+- 后台进程：命令留下后台进程、占着 stdout 不放时，`docker exec` 在主进程退出后约 2 秒就返回，不会等到后台进程结束。
+- 后端启动时：对所有正在运行的、带标签的容器执行 `docker stop`，清掉上次留下的进程。容器和工作区都保留。
 - 删除会话：先 `docker rm -f`，再删工作区目录。挂载中的目录直接删会删不干净。
-- Docker 不可用或镜像不存在：沙箱工具不注册，`/api/models` 里 `sandbox.available` 报 `false`，界面上提示先执行 `pnpm sandbox:build`。不在运行时自动构建镜像。
+- Docker 不可用或镜像不存在：`/api/models` 里 `sandbox.available` 报 `false`，`reason` 是 `docker` 或 `image`，界面上的开关禁用并提示原因。不在运行时自动构建镜像。可用性在后端启动时查一次并缓存；上次的结果是不可用时，每次请求 `/api/models` 都重新查，所以镜像构建好之后不用重启后端。
 
 ## 宿主机和工作区之间
 
 工作区有两个目录。`uploads/` 由宿主机写入用户上传的文件，在沙箱里只读。`files/` 沙箱可写，模型把产出放在这里。
 
+创建容器之前，后端先把 `files/`、`files/output/` 和 `uploads/` 建好（权限 0755）。Docker 会把缺失的挂载源目录建成 root 的，沙箱用户就写不进去。`output/` 预先建好，模型照提示往 `output/` 写文件时不用先建目录。
+
+附件用硬链接放进 `uploads/`，跨文件系统时退回复制。名字照 dsh 的做法清洗：只留文件名部分，去掉控制字符，`< > : " | ? *` 换成下划线，最长 200 字节并保留扩展名。同一个对话里后来的同名文件覆盖先前的。
+
 宿主机不解析 `files/` 里的路径，所有读写都通过容器里的 `tools.py`：
 
-- 读取和下载：`docker exec <容器名> /opt/chatbot/tools.py cat --path <路径>`，输出直接接到 HTTP 响应上。容器没在运行时先 `docker start`。
+- 读取和下载：先用 `list --path <路径>` 确认文件存在，再执行 `docker exec <容器名> /opt/chatbot/tools.py cat --path <路径>`，输出直接接到 HTTP 响应上。容器没在运行时先 `docker start`。工作区目录本身不存在时直接回 404，不碰 Docker。
 - 下载响应的 `Content-Type` 按扩展名从白名单里取，不看文件内容。响应带 `Content-Security-Policy: sandbox`，这样模型生成的 HTML 或 SVG 在本站的域名下打开时跑不了脚本。图片和 PDF 直接显示，其余作为附件下载。
 - `read_file`、`write_file`、`list_dir` 也走 `tools.py`。
-- 列出本轮产出：轮次开始时记下时间，结束时执行 `tools.py list --since <时间>`。
-- 删除工作区目录用不跟随符号链接的递归删除。
+- 列出本轮产出：轮次开始时记下时间。这一轮跑过沙箱工具时，结束时执行 `tools.py list --since <时间>`，最多列 200 个，跳过 `.git`、`.venv`、`node_modules`、`__pycache__` 这类目录。
+- 删除工作区目录用不跟随符号链接的递归删除，沙箱里造出来的符号链接不会把宿主机的别的目录带走。删除的函数在 `storage/workspace.ts` 里，M4 的 `DELETE /api/sessions/:id` 会调用它；M3 还没有这个接口，所以只有单元测试。
 
 ## 工具
 
@@ -63,45 +82,61 @@ docker run -d --init --name chatbot-sb-<会话id>
 
 - 给模型的输出截断到约 16 KB，保留开头和结尾。界面保存的输出上限是 64 KB。
 - `tool_update` 每 100 毫秒或每 4 KB 转发一次。
+- bash 给模型的结果是输出加一行结尾标记，写法照 dsh：退出码不是 0 是 `[exit code: N]`，超时是 `[timed out after Nms]`，没有输出时是 `(no output)`。输出太长时保留开头和结尾，并用一行说明写明总共多少字节。
+- `read_file` 的格式也照 dsh：`<path>`、`<type>`、`<content>` 的信封，每行 `行号: 内容`，结尾一行说明是到文件末尾了、还是用 `offset=` 接着读。单行超过 2000 个字符会截断。
+- `list_dir` 返回缩进的目录树。`write_file` 返回一行确认，写了哪个路径、多少字节。
+- `create_sandbox` 返回工作区说明（和完整模式的系统提示词是同一段，原文见 [18-on-demand-loading.md](18-on-demand-loading.md)），加上 `uploads/` 里现有文件的名单。
 
 ## 按需加载
 
-沙箱这部分（工具定义和工作区说明）只在用得上时才进上下文。2026-11-29 用户提出：普通聊天、上传简单文本直接阅读都不需要沙箱，沙箱创建前只给模型一个「创建沙箱」的提示，不要把整个沙箱部分加进去。
-
-每一轮按下面的规则选一种。`history` 指本次请求带的历史。
-
-| 模式 | 什么时候                                                             | 模型看到什么                             |
-| ---- | -------------------------------------------------------------------- | ---------------------------------------- |
-| 完整 | 沙箱开关开着，或者 `history` 里调用过沙箱工具（含 `create_sandbox`） | 四个沙箱工具，系统提示词里带工作区说明   |
-| 提示 | 其余情况                                                             | 只有 `create_sandbox` 一个工具和一句说明 |
-| 无   | Docker 或镜像不可用                                                  | 沙箱相关的内容都没有                     |
-
-- `create_sandbox` 没有参数。模型调用它时后端启动容器、把附件放进 `uploads/`，工具结果里带上工作区说明；这一轮后面的步骤和这个对话之后的轮次都是完整模式。
-- 模型没创建就直接调用沙箱工具的，照常执行（用到时本来就会启动容器），同样切到完整模式。
-- 沙箱开关（界面上的「运行代码」）打开时跳过提示这一步，直接是完整模式。
-- 附件分两种，由后端在读到内容后判断：
-  - 读得进上下文的：内容是 UTF-8 文本、没有 NUL 字节、不超过 64 KB 的文件。后端把内容直接放进这一轮的用户消息里，历史轮次里的也照放，每个请求合计不超过 192 KB。
-  - 其余的（PDF、Office、压缩包等二进制文件，以及超限的文本）：消息里只写文件名，并说明要用沙箱读取。
-  - 图片照旧内联给支持图片的模型。
-- 沙箱不可用而请求里有读不进上下文的附件时，这一轮以 `sandbox_unavailable` 结束。
-- 完整模式的系统提示词和 `create_sandbox` 的工具结果用的是同一段说明：上传的文件在 `uploads/`（只读），产出写到 `output/` 目录，并在回答里告诉用户文件名。
+沙箱的工具定义和工作区说明只在用得上时才进上下文：创建前只给模型一个 `create_sandbox` 和一句说明，简单文本附件由后端直接读进上下文。规则、提示词和实测结果见 [18-on-demand-loading.md](18-on-demand-loading.md)。
 
 ## 后端文件
 
 - `sandbox/Dockerfile`、`sandbox/tools.py`。
-- `server/src/sandbox/docker.ts`（执行 docker 命令）、`server/src/sandbox/manager.ts`（生命周期、回收）。
-- `server/src/tools/bash.ts`、`server/src/tools/files.ts`。
-- `server/src/storage/files.ts`（附件内容）、`server/src/storage/workspace.ts`。
+- `server/src/sandbox/types.ts`（接口和 `SandboxError`）、`docker.ts`（执行 docker 命令）、`manager.ts`（生命周期、回收）。
+- `server/src/tools/bash.ts`、`server/src/tools/files.ts`（四个工具加 `create_sandbox`）、`server/src/tools/sandbox.ts`（两种模式的提示词、输出截断、错误结果）。
+- `server/src/storage/files.ts`（附件内容，存在 `<数据目录>/files/<id>/`）、`server/src/storage/workspace.ts`（把附件放进 `uploads/`、删除工作区）。
+- `server/src/http/app.ts` 加三个接口，`server/src/chat/context.ts` 负责选模式、内联文本附件，`server/src/chat/loop.ts` 负责按需声明工具和转发输出。
+- 配置加一节 `sandbox:`：`image`、`memoryMb`、`cpus`、`pidsLimit`、`idleMs`。
 
 ## 前端
 
-- 附件改走后端。`attachments.ts` 的上传改为 `PUT /api/files/:id`，`UploadTask` 去掉 `serverId`。`drafts.ts`、`DraftAttachments.tsx`、`MessageFile.tsx` 跟着改。图片在发送时仍然内联给支持图片的模型，长边上限降到 2000。
-- `view.ts` 加 `command` 和 `file` 两种步骤。折叠区的标题加一种「正在运行命令」。
-- `ReplyArea.tsx` 加 `CommandRow` 和 `FileRow`，用现有的 `.tool`、`.toolIcon`、`.toolBody`、`.chip` 类。命令输出默认折叠，点开后用现有的代码块样式（`.md-code-block`）显示。
-- 新增 `WorkspaceFiles.tsx`，放在回答下方显示 `done.files`，样子照现有的 `FileCard`，点击下载。
+- 附件改走后端。`attachments.ts` 的上传改为 `PUT /api/files/:id`，附件的本地 id 就是后端的文件 id，`UploadTask` 去掉 `serverId`，同时最多传 3 个。图片在上传前把长边缩到 2000 以内。原来只为 DeepSeek 的 Files API 存在的代码（上传用途、配额提示）删掉。
+- 「运行代码」开关加在「智能搜索」旁边，外观一致，默认关，记在本机设置里。打开时直接是完整模式；关着时模型按需创建沙箱。沙箱不可用时开关禁用，悬停提示按 `sandbox.reason` 说明是 Docker 没有运行，还是先执行 `pnpm sandbox:build`。
+- 回答上多了 `sandbox`（请求时的开关）和 `files`（`done.files`）。`reply.ts` 把 `tool_update` 追加到工具块的 `output` 上，攒到 64 KB 就不再追加，`tool_end` 的 `output` 整体替换。
+- `view.ts` 加 `command`（`bash`）、`file`（`list_dir`、`read_file`、`write_file`）和 `sandbox`（`create_sandbox`）三种步骤。折叠区的标题加一种「正在运行命令」。
+- `ReplyArea.tsx` 加 `CommandRow`、`FileRow` 和 `SandboxRow`，复用现有的工具行（`.tool`、`.toolIcon`、`.toolBody`、`.chip`），图标加在 `icons.tsx` 里。命令行只显示命令的首行，完整命令在悬停提示里；运行中有转圈标记，结束后显示用时，退出码不是 0 时用错误色显示，超时显示「已超时」。输出默认折叠，点开后用现有的代码块样式（`.md-code-block`）显示，流式输出时跟着滚到底，用户往上翻就停。
+- 新增 `WorkspaceFiles.tsx`，放在回答下方，用现有的 `FileCard` 显示 `done.files`，点击打开 `/api/workspaces/<会话id>/file?path=`。
+- 导出历史时，沙箱工具的步骤不导出，正文照常导出。DeepSeek 的归档格式里没有对应的块。
 
 ## 验证
 
-`pnpm test` 里，沙箱的路径规则和输出截断有单元测试。Docker 可用时跑一遍真实容器的集成测试：启动、执行、超时后 2 秒内杀掉进程、联网可用、闲置后停掉再启动、经 stdin 传超长命令。
+2026-11-29 做过的验证：
 
-浏览器里：上传 CSV，让模型统计并画图保存；命令步骤实时滚动输出；产出文件可下载；点停止后命令进程被杀；沙箱里 `pip install` 和 `curl` 直接可用；闲置容器被停掉，再用时能恢复；删除对话后容器和工作区被清掉。新加的控件和页面原有风格一致。
+- 单元测试（不需要 Docker）：`tools.py` 的路径规则和四个子命令、会话 id 和文件 id 的规则、文件名清洗、输出截断（给模型的 16 KB 和给界面的 64 KB）、`read_file` 的格式、文本附件的内联规则和三种模式的选择、声明给模型的工具集合、`tool_update` 的节流、三个接口。
+- 真实 Docker 的集成测试（Docker 或镜像不可用时跳过，整个套件 10 秒左右）：启动时建网络、停掉上次留下的容器；执行命令并流式返回输出；超时和中止都在 1 秒内杀掉进程；联网和 `pip install --user`；闲置后停掉再自动启动，装过的包还在；`uploads` 只读；宿主机上的文件属于后端用户；删除。另有一个走 HTTP 接口的端到端测试：上传附件后发起对话，请求里只声明了 `create_sandbox`、文本附件已经内联；模型创建沙箱、执行命令后 `done.files` 列出产出，能下载；容器里读得到 `uploads/` 里的附件；点停止后进程消失。
+- 浏览器里对着真实接口（`deepseek-flash`）：
+  - 普通聊天和只带简单文本附件的提问，模型不创建沙箱；要求统计和画图时创建，产出 3 个可下载的文件。
+  - PDF 附件：创建沙箱后用 `pdftotext` 读出来。PNG 附件：图片直接内联给模型，描述准确。
+  - 命令输出在界面上逐秒增长并跟着滚到底；点停止后容器里没有残留进程，命令行显示「已停止」，刷新后不变。
+  - `pip install --user` 和 `curl` 不需要任何开关。容器被手动停掉后，下一句消息自动把它启动，之前装的包还能导入。
+  - 下载的响应头正确，不存在的路径返回 404。退出码不是 0 时显示「退出码 N」，超时显示「已超时」。
+  - 后端重启时把正在运行的容器停掉，这个对话的下一条消息再把它启动。
+  - 深浅两套主题下新控件和原界面风格一致；375 像素宽度下没有横向滚动。
+
+[20-verification.md](20-verification.md) 的第 8、9、10 条已在浏览器里走通，第 13 条要等 M4 的删除接口。闲置回收（默认 30 分钟）只在集成测试里用短时间验证过，没有在浏览器里等 30 分钟。
+
+## 实现后记
+
+2026-11-29 完成。计划里没写细、实现时定下来的几点：
+
+- **按需加载**是做 M3 的当天用户提出来的，规则和提示词的取舍见 [18-on-demand-loading.md](18-on-demand-loading.md)。
+- **照搬 dsh 的部分**：bash 结果结尾的标记、`read_file` 的信封格式和三种结尾提示、文件名清洗、不支持图片的模型用的占位句、前端命令行「一行标题加可展开输出」的结构。**和 dsh 不同的部分**：dsh 从不把附件内容放进请求，每个文件换成一句「已存到某路径，自己去读」；这里按用户的要求把简单文本直接读进上下文。dsh 的输出截断只留尾部，外加一个完整的输出文件；这里留头尾。dsh 没有 `list_dir`，也没有「一个工具解锁一组工具」的机制，最接近的是 skill 的「常驻目录加一个加载工具」，这两处是自己写的。dsh 的隔离是给每条命令套一层内核包装，不是容器，计划里已经定了不用它。
+- **Docker 上和设计不同的地方**，都已写回上面的章节：`docker network create` 不幂等，先 inspect；镜像里要预先建好 `uploads` 的挂载点，否则 Docker 在 `files/` 里造一个 root 的目录；matplotlib 和 `pip install --user` 都要 `$HOME` 可写；后台进程占着 stdout 时 `docker exec` 多等约 2 秒；内存上限连等量的 swap 一起算。
+- **工作区里预先建好 `output/`**。不建的话，模型照提示往 `output/` 写文件会先失败一次。
+- **没有回答的轮次**。历史里被中止或出错、一个字都没输出的轮次，原来是一条悬空的请求，模型会在下一轮把它重做一遍（停掉 `sleep 60` 之后，下一句话它先把 `sleep 60` 跑了）。现在这类用户消息后面加一行说明。这是 M1 起就有的行为，不是 M3 引入的。
+- **工具输出不再被截到 500 字符**。M2 里给错误消息用的截断被接到了工具输出的 `redact` 上，单元测试看不出来，真实模型跑长输出时才暴露。
+- **删除会话的接口**留到 M4。清理容器和工作区的函数（`storage/workspace.ts` 的 `removeSessionWorkspace`）已经有了，有测试，但 M3 没有接口调用它。
+- **导出历史**时丢掉沙箱工具的步骤，正文照常导出。
+- **下载的 `Content-Type`** 只认图片和 PDF，其余（包括 CSV 和纯文本）都是 `application/octet-stream` 加附件下载，由浏览器按文件名的扩展名处理。
