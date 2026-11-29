@@ -71,22 +71,6 @@ export type SessionsResponse = {
   sessions: SessionSummary[]
 }
 
-/**
- * `GET /api/sessions/:id` 的响应，`PUT /api/sessions/:id` 发同样的形状。
- * `rev` 是版本号：没存过的会话是 0，每次保存成功后由后端加一。
- * `session` 是前端自己的会话结构。后端只读 `id`、`title`、`createdAt`、`updatedAt`
- * 和提问里的 `files[].id`，其余原样保存。
- */
-export type StoredSession = {
-  rev: number
-  session: unknown
-}
-
-/** `PUT /api/sessions/:id` 成功时返回的新版本号。 */
-export type SaveSessionResponse = {
-  rev: number
-}
-
 /** `PATCH /api/sessions/:id`：只改标题，不动版本号。 */
 export type RenameSessionRequest = {
   title: string
@@ -141,19 +125,7 @@ export type CommitImportRequest = {
   replace?: boolean
 }
 
-/** 聊天请求和流式事件 */
-export type ChatRequest = {
-  sessionId: string
-  replyId: string
-  model: ModelRef
-  reasoning: ReasoningLevel
-  tools: { web: boolean; sandbox: boolean }
-  client: { timeZone: string; locale: string; reminder: string }
-  /** 当前分支上、本次提问之前的所有轮次 */
-  history: ChatTurn[]
-  question: ChatQuestion
-}
-
+/** 上下文里的一次提问；由后端从存着的会话里取 */
 export type ChatQuestion = {
   text: string
   images: { fileId: string; mimeType: string }[]
