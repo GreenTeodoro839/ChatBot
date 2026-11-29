@@ -120,11 +120,6 @@ export type SelectVersionRequest = {
   messageId: string
 }
 
-/** `POST /api/imports/:id/commit` 的请求体。`replace` 为 false 时只补后端没有的会话。 */
-export type CommitImportRequest = {
-  replace?: boolean
-}
-
 /** 上下文里的一次提问；由后端从存着的会话里取 */
 export type ChatQuestion = {
   text: string
