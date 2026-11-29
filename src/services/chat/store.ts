@@ -434,6 +434,11 @@ const settleInterrupted = (session: Session): Session => {
   }
 }
 
+/** 服务器明确拒绝的旧会话（多半是旧格式不合法），跳过它继续传后面的。 */
+const LOCAL_SKIP_STATUSES = new Set([400, 404, 410, 412])
+const isRejectedLocalSession = (error: unknown) =>
+  error instanceof ApiError && error.status !== undefined && LOCAL_SKIP_STATUSES.has(error.status)
+
 /** 把旧版存在浏览器 IndexedDB 里的会话一次性传到服务器，不挡界面。 */
 const uploadLocalSessions = async () => {
   if (hasLocalSessionsMarker()) {
@@ -450,7 +455,16 @@ const uploadLocalSessions = async () => {
       if (known.has(session.id)) {
         return
       }
-      await db.saveSession(session, files)
+      try {
+        await db.saveSession(session, files)
+      } catch (error) {
+        // 单份旧会话被拒不影响其余会话；网络错误和 5xx 仍然中止，下次启动接着传。
+        if (isRejectedLocalSession(error)) {
+          db.reportStorageError(`upload local session ${session.id}`)(error)
+          return
+        }
+        throw error
+      }
       known.add(session.id)
       const summary = toSessionSummary(session)
       set((state) =>
