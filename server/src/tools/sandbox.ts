@@ -5,7 +5,7 @@ import type { ToolContext, ToolOutcome } from './index.ts'
 
 /** 完整模式的系统提示词，也是 create_sandbox 的工具结果。 */
 export const SANDBOX_PROMPT = [
-  '你可以用 bash 在沙箱里运行命令，用 list_dir、read_file、write_file 读写文件。',
+  '你可以用 bash 在沙箱里运行命令，用 list_dir、read_file、write_file 读写文件。你的工作目录是 /workspace，相对路径都从这里算。',
   '用户上传的文件在 uploads/ 目录里（只读），图片在 uploads/image/ 里，就是已经加载进你上下文的那几张；产出的文件写到 output/ 目录，并在回答里告诉用户文件名。',
   // 照 dsh 的 bash guidance：模型看到非 0 退出码时要先查清原因
   '每次 bash 结果末尾的 [exit code: N] 要检查，失败先查清原因再继续。',
