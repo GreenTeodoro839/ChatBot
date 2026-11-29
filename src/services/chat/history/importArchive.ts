@@ -112,8 +112,9 @@ export const importArchive = async (
     if (!sessionBatch.length) {
       return
     }
-    await flushImages()
+    // 先写会话：暂存附件的文件名要从已暂存的会话里查。
     await db.addStagingSessions(sessionBatch)
+    await flushImages()
     sessionBatch = []
     sessionBatchBytes = 0
     if (imported.size < totalSessions) {
@@ -139,7 +140,12 @@ export const importArchive = async (
       return
     }
     if (imageBatchBytes + entry.size > maxImageBatchBytes) {
-      await flushImages()
+      // 有未暂存的会话时先写会话，附件上传时才能查到文件名。
+      if (sessionBatch.length) {
+        await flushSessions()
+      } else {
+        await flushImages()
+      }
     }
     const blob = await readEntry(entry, imageType)
     imageBatch.push({ id, blob })
@@ -147,7 +153,12 @@ export const importArchive = async (
     firstImageOffset.set(id, entry.offset)
     stored.set(id, blob.type)
     if (imageBatch.length >= maxImageBatchCount || imageBatchBytes >= maxImageBatchBytes) {
-      await flushImages()
+      // 有未暂存的会话时先写会话，附件上传时才能查到文件名。
+      if (sessionBatch.length) {
+        await flushSessions()
+      } else {
+        await flushImages()
+      }
     }
   }
 
@@ -187,10 +198,6 @@ export const importArchive = async (
         }
         imported.add(sessionId)
         currentSessionId = sessionId
-        for (const fileEntry of filesBySession.get(sessionId) ?? []) {
-          const id = local.images.get(fileEntry.path)
-          await (id === undefined ? skipEntry(fileEntry) : saveImage(fileEntry, id))
-        }
         for (const message of local.session.messages) {
           if (message.role !== 'user') {
             continue
@@ -211,6 +218,11 @@ export const importArchive = async (
           sessionBatchBytes >= maxSessionBatchBytes
         ) {
           await flushSessions()
+        }
+        // 会话先写进暂存区，再读它的图片；上传图片时文件名从暂存的会话里查。
+        for (const fileEntry of filesBySession.get(sessionId) ?? []) {
+          const id = local.images.get(fileEntry.path)
+          await (id === undefined ? skipEntry(fileEntry) : saveImage(fileEntry, id))
         }
       } else if (path === INDEX_PATH && !index) {
         index = readSessionIndex(await readJson(entry))

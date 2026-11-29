@@ -10,8 +10,14 @@ import {
   useCapabilities,
 } from '../capabilities.js'
 import { useSettings } from '../settings.js'
+import { getAbortReason } from '../../utils/abort.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
+import {
+  forEachLocalSession,
+  hasLocalSessionsMarker,
+  markLocalSessionsUploaded,
+} from './localSessions.js'
 import {
   clearAllDrafts,
   clearDraft,
@@ -91,6 +97,15 @@ const pendingFiles = new Map<string, db.StoredFile[]>()
 const deletingSessions = new Set<string>()
 const deletionTasks = new Set<Promise<boolean>>()
 const streamFlushes = new Map<string, () => void>()
+/** 每个会话同一时间只有一个保存在进行中；期间又来的保存用 pending 标记，结束后再存最新内容。 */
+const saveStates = new Map<string, { pending: boolean; promise: Promise<void> }>()
+/** 收到 412 但会话仍在生成：等生成结束后先重读版本号，再强制保存。 */
+const forceRevRefresh = new Set<string>()
+/** POST /api/chat 被同一会话正在进行的轮次挡住时的重试间隔和次数。 */
+const BUSY_RETRY_DELAY = 500
+const BUSY_RETRY_LIMIT = 6
+/** 页面正在隐藏或关闭；此时流被浏览器掐断按用户停止处理。 */
+let pageLeaving = false
 let accessSequence = 0
 let historyEpoch = 0
 let initTask: Promise<void> | undefined
@@ -158,42 +173,170 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ),
   }))
 
-const persist = (sessionId: string) => {
-  const session = getSession(sessionId)
-  if (session) {
-    unsavedSessions.add(sessionId)
-    if (deletingSessions.has(sessionId)) {
+const clearSaveError = (sessionId: string) =>
+  set((state) =>
+    Object.hasOwn(state.sessionSaveErrors, sessionId)
+      ? {
+          sessionSaveErrors: Object.fromEntries(
+            Object.entries(state.sessionSaveErrors).filter(([id]) => id !== sessionId)
+          ),
+        }
+      : state
+  )
+
+const markSaveError = (sessionId: string) => {
+  if (getSession(sessionId)) {
+    set((state) => ({
+      sessionSaveErrors: { ...state.sessionSaveErrors, [sessionId]: true },
+    }))
+  }
+}
+
+/** 会话已在别处删除：从列表和缓存里去掉，正在生成就中止。 */
+const dropSession = (sessionId: string) => {
+  getStreamController(sessionId)?.abort()
+  sessionLoads.delete(sessionId)
+  sessionAccess.delete(sessionId)
+  unsavedSessions.delete(sessionId)
+  pendingFiles.delete(sessionId)
+  forceRevRefresh.delete(sessionId)
+  clearDraft(sessionId)
+  set((state) => ({
+    sessions: state.sessions.filter((session) => session.id !== sessionId),
+    sessionCache: Object.fromEntries(
+      Object.entries(state.sessionCache).filter(([id]) => id !== sessionId)
+    ),
+    sessionLoadErrors: Object.fromEntries(
+      Object.entries(state.sessionLoadErrors).filter(([id]) => id !== sessionId)
+    ),
+    sessionSaveErrors: Object.fromEntries(
+      Object.entries(state.sessionSaveErrors).filter(([id]) => id !== sessionId)
+    ),
+    activeId: state.activeId === sessionId ? null : state.activeId,
+  }))
+}
+
+/** 412 且没有在生成：以服务器上的版本重新加载这份会话，丢弃本地的旧副本。 */
+const reloadSession = async (sessionId: string): Promise<void> => {
+  const epoch = historyEpoch
+  const loaded = await db.loadSession(sessionId)
+  if (epoch !== historyEpoch) {
+    return
+  }
+  if (!loaded) {
+    dropSession(sessionId)
+    return
+  }
+  const settled = settleInterrupted(normalizeSession(loaded))
+  touchSession(sessionId)
+  set((state) => ({
+    sessionCache: { ...state.sessionCache, [sessionId]: settled },
+    sessions: state.sessions.some((session) => session.id === sessionId)
+      ? sortSessions(
+          state.sessions.map((summary) =>
+            summary.id === sessionId ? toSessionSummary(settled) : summary
+          )
+        )
+      : sortSessions([...state.sessions, toSessionSummary(settled)]),
+    sessionLoadErrors: Object.fromEntries(
+      Object.entries(state.sessionLoadErrors).filter(([id]) => id !== sessionId)
+    ),
+  }))
+  unsavedSessions.delete(sessionId)
+  pendingFiles.delete(sessionId)
+  forceRevRefresh.delete(sessionId)
+  clearSaveError(sessionId)
+  trimSessionCache()
+}
+
+const handleSaveError = (sessionId: string, error: unknown) => {
+  const status = error instanceof ApiError ? error.status : undefined
+  if (status === 410) {
+    dropSession(sessionId)
+    return
+  }
+  if (status === 412) {
+    if (getStreamController(sessionId)) {
+      // 生成期间不重载，等这一轮结束再读服务器版本号并强制保存。
+      forceRevRefresh.add(sessionId)
+      void waitForIdle(sessionId).then(() => persist(sessionId))
+      return
+    }
+    void reloadSession(sessionId).catch((cause: unknown) => {
+      db.reportStorageError('reload session')(cause)
+      markSaveError(sessionId)
+    })
+    return
+  }
+  db.reportStorageError('save session')(error)
+  markSaveError(sessionId)
+}
+
+/** 保存循环：成功后若期间又来了保存，用最新内容再存一次。 */
+const runSave = async (sessionId: string, state: { pending: boolean; promise: Promise<void> }) => {
+  for (;;) {
+    state.pending = false
+    const session = getSession(sessionId)
+    if (!session) {
+      unsavedSessions.delete(sessionId)
       return
     }
     const epoch = historyEpoch
     const files = pendingFiles.get(sessionId)
-    void db
-      .saveSession(session, files)
-      .then(() => {
-        if (epoch !== historyEpoch || !getSession(sessionId)) {
-          return
-        }
-        if (pendingFiles.get(sessionId) === files) {
-          pendingFiles.delete(sessionId)
-        }
-        if (getSession(sessionId) === session) {
-          unsavedSessions.delete(sessionId)
-          set((state) => ({
-            sessionSaveErrors: Object.fromEntries(
-              Object.entries(state.sessionSaveErrors).filter(([id]) => id !== sessionId)
-            ),
-          }))
-          trimSessionCache()
-        }
-      })
-      .catch((error: unknown) => {
-        db.reportStorageError('save session')(error)
-        if (epoch === historyEpoch && getSession(sessionId)) {
-          set((state) => ({
-            sessionSaveErrors: { ...state.sessionSaveErrors, [sessionId]: true },
-          }))
-        }
-      })
+    try {
+      if (forceRevRefresh.has(sessionId) && !getStreamController(sessionId)) {
+        forceRevRefresh.delete(sessionId)
+        // 先读服务器上的版本号；会话已经不在时 loadSession 把版本号归零。
+        await db.loadSession(sessionId)
+      }
+      await db.saveSession(session, files)
+    } catch (error) {
+      handleSaveError(sessionId, error)
+      return
+    }
+    if (epoch !== historyEpoch || !getSession(sessionId)) {
+      return
+    }
+    if (pendingFiles.get(sessionId) === files) {
+      pendingFiles.delete(sessionId)
+    }
+    if (!state.pending && getSession(sessionId) === session) {
+      unsavedSessions.delete(sessionId)
+      clearSaveError(sessionId)
+      trimSessionCache()
+    }
+    if (!state.pending) {
+      return
+    }
+  }
+}
+
+const persist = (sessionId: string) => {
+  const session = getSession(sessionId)
+  if (session) {
+    unsavedSessions.add(sessionId)
+    if (deletingSessions.has(sessionId) || get().importingHistory) {
+      return
+    }
+    const active = saveStates.get(sessionId)
+    if (active) {
+      active.pending = true
+      return
+    }
+    const state = { pending: false, promise: Promise.resolve() }
+    saveStates.set(sessionId, state)
+    state.promise = runSave(sessionId, state).finally(() => {
+      if (saveStates.get(sessionId) === state) {
+        saveStates.delete(sessionId)
+      }
+    })
+  }
+}
+
+/** 等所有在途的保存请求结束；历史替换前调用，免得旧的保存盖住刚导入的会话。 */
+const waitForSaves = async () => {
+  while (saveStates.size > 0) {
+    await Promise.allSettled([...saveStates.values()].map((state) => state.promise))
   }
 }
 
@@ -209,26 +352,48 @@ export const bindChatPersistence = () => {
     if (get().importingHistory) {
       return
     }
+    // 浏览器把同时进行的 keepalive 请求体合计限制在 64 KB 以内，按剩余额度依次发送。
+    let budget = db.KEEPALIVE_BODY_LIMIT
+    const saveOnLeave = (sessionId: string) => {
+      const session = getSession(sessionId)
+      if (session) {
+        budget -= db.saveSessionOnLeave(session, budget)
+      }
+    }
     for (const [id, flush] of streamFlushes) {
       flush()
-      persist(id)
+      saveOnLeave(id)
     }
     for (const id of unsavedSessions) {
       if (!streamFlushes.has(id)) {
-        persist(id)
+        saveOnLeave(id)
       }
     }
   }
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
+      pageLeaving = true
       save()
+    } else {
+      pageLeaving = false
     }
   }
+  const onPageHide = () => {
+    pageLeaving = true
+    save()
+  }
+  // 导航开始时就置位：刷新或离开时浏览器随后才会掐断流，赶在断开之前。
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation
+  const onNavigate = () => {
+    pageLeaving = true
+  }
   document.addEventListener('visibilitychange', onVisibilityChange)
-  window.addEventListener('pagehide', save)
+  window.addEventListener('pagehide', onPageHide)
+  navigation?.addEventListener('navigate', onNavigate)
   return () => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
-    window.removeEventListener('pagehide', save)
+    window.removeEventListener('pagehide', onPageHide)
+    navigation?.removeEventListener('navigate', onNavigate)
   }
 }
 
@@ -269,6 +434,40 @@ const settleInterrupted = (session: Session): Session => {
   }
 }
 
+/** 把旧版存在浏览器 IndexedDB 里的会话一次性传到服务器，不挡界面。 */
+const uploadLocalSessions = async () => {
+  if (hasLocalSessionsMarker()) {
+    return
+  }
+  const epoch = historyEpoch
+  try {
+    const known = new Set(get().sessions.map((session) => session.id))
+    await forEachLocalSession(async (session, files) => {
+      if (epoch !== historyEpoch) {
+        throw new Error('History was replaced during the local session upload')
+      }
+      // 服务器上已有同 id 的会话时跳过。
+      if (known.has(session.id)) {
+        return
+      }
+      await db.saveSession(session, files)
+      known.add(session.id)
+      const summary = toSessionSummary(session)
+      set((state) =>
+        state.sessions.some((item) => item.id === summary.id)
+          ? state
+          : { sessions: sortSessions([...state.sessions, summary]) }
+      )
+    })
+    if (epoch === historyEpoch) {
+      markLocalSessionsUploaded()
+    }
+  } catch (error) {
+    // 中途出错不记标记，下次启动接着传；已传过的会话按 id 跳过。
+    db.reportStorageError('upload local sessions')(error)
+  }
+}
+
 export const initChat = (): Promise<void> => {
   if (get().ready) {
     return Promise.resolve()
@@ -283,11 +482,12 @@ export const initChat = (): Promise<void> => {
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
+        void uploadLocalSessions()
       }
     } catch (error) {
       if (epoch === historyEpoch) {
         set({ initError: true })
-        db.reportStorageError('read local sessions')(error)
+        db.reportStorageError('read sessions')(error)
       }
     } finally {
       if (epoch === historyEpoch) {
@@ -322,7 +522,7 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
         return
       }
       if (!stored) {
-        throw new Error(`Session ${id} is missing from local storage`)
+        throw new Error(`Session ${id} is missing from the server`)
       }
       // 旧版本保存的会话在这里转换成新结构，展示和落盘都用新字段。
       const settled = settleInterrupted(normalizeSession(stored))
@@ -386,6 +586,8 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     initTask = undefined
     sessionLoads.clear()
     await waitForIdle()
+    // 等在途的保存结束，免得旧会话的保存盖住刚导入的内容。
+    await waitForSaves()
     await db.clearStaging()
     let summaries: SessionSummary[]
     try {
@@ -398,6 +600,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     sessionAccess.clear()
     unsavedSessions.clear()
     pendingFiles.clear()
+    forceRevRefresh.clear()
     clearAllDrafts()
     set({
       ready: true,
@@ -489,6 +692,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     sessionAccess.delete(id)
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
+    forceRevRefresh.delete(id)
     clearDraft(id)
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
@@ -738,6 +942,24 @@ const buildRequest = (
   })
 }
 
+/** 可被停止打断的等待，用于同一会话上一轮还没收尾时的重试。 */
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(getAbortReason(signal))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(getAbortReason(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
 /**
  * 请求并消费流：流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  * 停止时先中止本地请求，stopReply 另发停止接口。
@@ -767,39 +989,61 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       })
     } else {
       const blockIndexes = new Map<number, number>()
-      for await (const event of streamChat(chatRequest, controller.signal)) {
-        if (event.type === 'start') {
-          streamTurns.set(sessionId, event.turnId)
-        } else if (event.type === 'title') {
-          const title = event.title.trim()
-          if (
-            title &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
-          ) {
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
+      const consume = async () => {
+        for await (const event of streamChat(chatRequest, controller.signal)) {
+          if (event.type === 'start') {
+            streamTurns.set(sessionId, event.turnId)
+          } else if (event.type === 'title') {
+            const title = event.title.trim()
+            if (
+              title &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              updateSession(sessionId, (session) =>
+                session.title ? session : { ...session, title }
+              )
+              titleRequests.delete(controller)
+            }
+          } else if (event.type === 'error') {
+            reply = settleReply(reply, 'error', Date.now(), {
+              kind: event.kind,
+              message: event.message,
+            })
+            break
           }
-        } else if (event.type === 'error') {
-          reply = settleReply(reply, 'error', Date.now(), {
-            kind: event.kind,
-            message: event.message,
-          })
+          reply = applyEvent(reply, event, Date.now(), blockIndexes)
+          if (document.visibilityState === 'hidden') {
+            flush()
+          } else {
+            frame ||= requestAnimationFrame(flush)
+          }
+          // 每 5 秒落盘一次：刷新页面时 pagehide 里的异步写入来不及完成，已输出的内容会丢。
+          const now = Date.now()
+          if (now - lastPersist >= 5000) {
+            lastPersist = now
+            flush()
+            persist(sessionId)
+          }
+        }
+      }
+      // 同一会话上一轮还在收尾时后端返回 409；每隔 500 毫秒重试，最多 6 次。
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await consume()
           break
-        }
-        reply = applyEvent(reply, event, Date.now(), blockIndexes)
-        if (document.visibilityState === 'hidden') {
-          flush()
-        } else {
-          frame ||= requestAnimationFrame(flush)
-        }
-        // 定期落盘：刷新页面时 pagehide 里的异步写入来不及完成，已输出的内容会丢。
-        const now = Date.now()
-        if (now - lastPersist >= 500) {
-          lastPersist = now
-          flush()
-          persist(sessionId)
+        } catch (error) {
+          if (
+            error instanceof ApiError &&
+            error.status === 409 &&
+            attempt < BUSY_RETRY_LIMIT &&
+            !controller.signal.aborted
+          ) {
+            await sleep(BUSY_RETRY_DELAY, controller.signal)
+            continue
+          }
+          throw error
         }
       }
       if (reply.status !== 'error') {
@@ -807,7 +1051,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
   } catch (error) {
-    if (controller.signal.aborted) {
+    // 页面隐藏或关闭时连接会被浏览器掐断，按用户停止处理，重载后显示为已停止。
+    if (controller.signal.aborted || pageLeaving) {
       reply = settleReply(reply, 'stopped', Date.now())
     } else {
       reply = settleReply(reply, 'error', Date.now(), replyError(error))
