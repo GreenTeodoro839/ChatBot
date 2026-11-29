@@ -45,7 +45,7 @@ type ChatQuestion = {
 | `thinking_start`、`thinking_delta`、`thinking_end` | `index`、`delta`                                                          | 思考内容                                                                                        |
 | `text_start`、`text_delta`、`text_end`             | `index`、`delta`                                                          | 正文                                                                                            |
 | `tool_start`                                       | `index`、`toolCallId`、`tool`、`input`                                    | 参数校验通过，开始执行工具                                                                      |
-| `tool_update`                                      | `index`、`output`                                                         | 输出的增量，只追加。约 100 毫秒转发一次                                                         |
+| `tool_update`                                      | `index`、`output`                                                         | 输出的增量，只追加。约 100 毫秒或每 4 KB 转发一次                                               |
 | `tool_end`                                         | `index`、`status`、`exitCode`、`durationMs`、`output`、`sources`、`pages` | `status` 是 `done`、`error` 或 `timeout`；`output` 已截断                                       |
 | `usage`                                            | `input`、`output`、`cacheRead`、`cacheWrite`、`cost`                      | 本轮累计用量                                                                                    |
 | `title`                                            | `title`                                                                   | 会话标题，首轮出现                                                                              |
@@ -72,6 +72,15 @@ M2 起有联网的两个工具，细节见 [12-m2-tools-search.md](12-m2-tools-s
 - `web_fetch`：`input` 是 `{ url }`。成功时 `pages` 是 `[{ url, title }]`，`url` 是去掉 `#片段` 的请求网址，`sources` 为 `null`。失败时 `pages` 是空数组。
 - 联网工具不发 `tool_update`，`exitCode` 是 `null`。`output` 成功时是空字符串，失败时是一句说明。
 - 搜索密钥无效或余额不足时，先发当前工具的 `tool_end`（`status` 为 `error`），再发 `kind` 为 `search_unavailable` 的 `error`。
+
+### 沙箱工具的事件
+
+M3 起有沙箱的五个工具，什么时候声明见 [13-m3-sandbox-files.md](13-m3-sandbox-files.md) 的「按需加载」。
+
+- `bash`：`input` 是 `{ command, timeout? }`，`timeout` 是秒。执行期间发 `tool_update`，`output` 是 stdout 和 stderr 按先后合并的增量。`tool_end` 的 `exitCode` 是退出码：是 0 时 `status` 为 `done`，不是 0 时为 `error`；超过 `timeout` 被终止时 `status` 为 `timeout`、`exitCode` 为 `null`。`output` 是合并后的完整输出，超过 64 KB 时保留开头和结尾。
+- `list_dir`、`read_file`、`write_file`、`create_sandbox`：`input` 分别是 `{ path? }`、`{ path, offset?, limit? }`、`{ path, content }` 和 `{}`。不发 `tool_update`，成功时 `output` 为空字符串，失败时是一句说明，`exitCode` 为 `null`。
+- 五个工具的 `sources` 和 `pages` 都是 `null`。
+- 用户点停止时，后端杀掉沙箱里正在运行的进程，不发 `tool_end`。
 
 ## 历史回放（replay）
 
@@ -104,5 +113,26 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 | `GET /api/workspaces/:sessionId/file?path=`                                                                          | 下载工作区里的文件                                                                                                                                                                                |
 | `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`、`PUT /api/memory/settings` | 用户记忆的查看、添加、修改、删除和开关                                                                                                                                                            |
 | `POST /api/speech/asr`、`POST /api/speech/tts`                                                                       | 语音识别和合成，后端转发到 DeepSeek                                                                                                                                                               |
+
+### 附件
+
+`PUT /api/files/:id` 的请求体是文件的原始字节。`id` 就是请求里 `fileId` 用的值：字母或数字开头，之后是字母、数字、`_` `.` `:` `-`，最长 128。文件名和类型放在请求头里：
+
+- `X-File-Name`：文件名，`encodeURIComponent` 编码。后端只取其中的文件名部分，丢掉目录。
+- `Content-Type`：文件的 MIME，浏览器给不出时用 `application/octet-stream`。
+
+成功返回 204，同一个 `id` 再传一次就覆盖。超过 64 MB 返回 413，缺 `X-File-Name` 或者 `id` 不合法返回 400。`GET /api/files/:id` 返回内容，`Content-Type` 用上传时的值，不存在时返回 404。两者都带 `X-Content-Type-Options: nosniff` 和 `Content-Security-Policy: sandbox`。
+
+### 下载工作区里的文件
+
+`GET /api/workspaces/:sessionId/file?path=`，`path` 是相对工作区根目录的路径，例如 `output/chart.png`。后端不自己拼这个路径，交给沙箱容器里的程序去读，输出直接接到响应上。
+
+- 响应头带 `Content-Security-Policy: sandbox`、`X-Content-Type-Options: nosniff` 和 `Cache-Control: no-store`。模型生成的 HTML 或 SVG 在本站域名下打开时跑不了脚本。
+- `Content-Type` 按扩展名从白名单里取，不看内容。图片和 PDF 用 `Content-Disposition: inline` 直接显示，其余作为附件下载。
+- 文件不存在返回 404，沙箱不可用返回 503（`kind` 为 `sandbox_unavailable`）。容器闲置停掉后会先启动再读。
+
+### `/api/models` 里的沙箱
+
+`sandbox.available` 为 false 时 `reason` 是 `docker`（Docker 不可用）或 `image`（镜像还没构建），界面据此决定提示哪一句。
 
 普通接口出错时响应体是 `{ error: { message, kind? } }`。`POST /api/chat` 的请求体不合法时在开流之前回 400；受理之后的问题（模型不存在、供应商没配密钥、调用出错）都在流里用 `error` 事件报告。

@@ -170,7 +170,7 @@ test('/api/models 的档位、canDisable 和 available', async () => {
   assert.equal(deepseek.models[2].canDisable, true)
   assert.equal(gateway.models[0].available, false)
   assert.deepEqual(response.web, { available: false })
-  assert.deepEqual(response.sandbox, { available: false })
+  assert.deepEqual(response.sandbox, { available: false, reason: null })
   assert.deepEqual(response.speech, { available: false })
 })
 

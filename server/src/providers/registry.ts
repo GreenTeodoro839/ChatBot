@@ -165,7 +165,7 @@ export const createModelRegistry = async (
       const result: ModelsResponse = {
         providers: [],
         web: { available: config.search?.apiKey !== undefined },
-        sandbox: { available: false },
+        sandbox: { available: false, reason: null },
         speech: { available: false },
       }
       for (const provider of providers) {
