@@ -1,4 +1,4 @@
-import { translate } from '../../i18n/index.js'
+import { isTranslationKey, translate } from '../../i18n/index.js'
 import type { AssistantMessage, ReplyErrorKind } from '../../../shared/session.js'
 
 export type Notice = {
@@ -62,8 +62,8 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
   if (reply.status === 'error' && reply.error) {
     const { kind, status, localMessage, message } = reply.error
     // 旧版本保存的错误优先沿用当时的文案，避免升级后丢失具体原因。
-    if (localMessage) {
-      return { text: localMessage }
+    if (localMessage && isTranslationKey(localMessage.key)) {
+      return { text: translate(localMessage.key, localMessage.params) }
     }
     const text = errorText(kind, status)
     if (text) {
