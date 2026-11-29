@@ -286,7 +286,9 @@ export const createOutputCapture = (
   let totalBytes = 0
   let head = ''
   let headBytes = 0
-  let tail = ''
+  // 尾部按整块保存，超出预算时从前面整块丢掉；只在 result() 里裁一次字符边界。
+  let tailChunks: string[] = []
+  let tailStart = 0
   let tailBytes = 0
   let deliveredBytes = 0
 
@@ -317,16 +319,29 @@ export const createOutputCapture = (
     if (rest === '') {
       return
     }
-    tail += rest
+    tailChunks.push(rest)
     tailBytes += Buffer.byteLength(rest)
-    if (tailBytes > tailLimit) {
-      tail = clipEnd(tail, tailLimit)
-      tailBytes = Buffer.byteLength(tail)
+    // 丢掉前面的整块，但至少留下 tailLimit 字节（加一块的余数），避免每次 push 都裁字符串。
+    while (tailStart < tailChunks.length) {
+      const front = tailChunks[tailStart] ?? ''
+      const frontBytes = Buffer.byteLength(front)
+      if (tailBytes - frontBytes < tailLimit) {
+        break
+      }
+      tailBytes -= frontBytes
+      tailStart += 1
+    }
+    if (tailStart > 1024 && tailStart * 2 > tailChunks.length) {
+      tailChunks = tailChunks.slice(tailStart)
+      tailStart = 0
     }
   }
 
   const result = (): OutputCaptureResult => {
-    const omitted = totalBytes - headBytes - tailBytes
+    const tailText = tailStart < tailChunks.length ? tailChunks.slice(tailStart).join('') : ''
+    const tail = tailLimit > 0 ? clipEnd(tailText, tailLimit) : ''
+    const tailBytesOut = Buffer.byteLength(tail)
+    const omitted = totalBytes - headBytes - tailBytesOut
     if (omitted <= 0) {
       return { output: head + tail, outputBytes: totalBytes }
     }

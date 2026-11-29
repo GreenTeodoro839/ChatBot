@@ -93,6 +93,16 @@ test('startup 建网络，重复调用也没问题', { skip }, async () => {
   assert.equal(again.exitCode, 0)
 })
 
+test('startup 只停还在运行的容器，重启时不再重复记日志', { skip }, async () => {
+  await manager.ensure(session)
+  logs.length = 0
+  await manager.startup()
+  assert.equal(logs.filter((line) => line.includes('已停掉')).length, 1, logs.join('\n'))
+  logs.length = 0
+  await manager.startup()
+  assert.deepEqual(logs, [])
+})
+
 test('exec：流式回调、退出码、stdout 和 stderr 合并', { skip }, async () => {
   const chunks: string[] = []
   const result = await manager.exec(

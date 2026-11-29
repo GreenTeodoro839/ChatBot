@@ -473,9 +473,11 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
         log(`已创建沙箱网络 ${options.network}`)
       }
 
-      const listed = await docker(['ps', '-q', '--filter', `label=${options.label}`], {
-        timeoutMs: DOCKER_TIMEOUT_MS,
-      })
+      // 只找还在运行的容器；已经停掉的不再记日志，正常重启应该是安静的。
+      const listed = await docker(
+        ['ps', '-q', '--filter', `label=${options.label}`, '--filter', 'status=running'],
+        { timeoutMs: DOCKER_TIMEOUT_MS }
+      )
       if (listed.exitCode !== 0) {
         throw new SandboxError(
           'unavailable',

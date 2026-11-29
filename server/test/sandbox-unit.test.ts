@@ -204,6 +204,23 @@ test('输出截断：跨块的 emoji 和汉字按整字符切', () => {
   assert.match(result.output, /\[省略 10 字节\]/)
 })
 
+test('输出截断：256 MiB 的输出在 1 秒内收完', () => {
+  const chunk = 'a'.repeat(64 * 1024)
+  const total = 256 * 1024 * 1024
+  const capture = createOutputCapture(65536)
+  const started = performance.now()
+  for (let pushed = 0; pushed < total; pushed += chunk.length) {
+    capture.push(chunk)
+  }
+  const elapsed = performance.now() - started
+  const result = capture.result()
+  assert.equal(result.outputBytes, total)
+  const half = 'a'.repeat(32 * 1024)
+  const omitted = total - 64 * 1024
+  assert.equal(result.output, `${half}\n[省略 ${omitted} 字节]\n${half}`)
+  assert.ok(elapsed < 1000, `收了 ${Math.round(elapsed)}ms`)
+})
+
 test('输出回调：按顺序、合计不超过上限', () => {
   const chunks: string[] = []
   const capture = createOutputCapture(100, (chunk) => chunks.push(chunk))
