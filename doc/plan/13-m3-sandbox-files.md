@@ -109,7 +109,7 @@ docker run -d --init --name chatbot-sb-<会话id>
 - `view.ts` 加 `command`（`bash`）、`file`（`list_dir`、`read_file`、`write_file`）和 `sandbox`（`create_sandbox`）三种步骤。折叠区的标题加一种「正在运行命令」。
 - `ReplyArea.tsx` 加 `CommandRow`、`FileRow` 和 `SandboxRow`，复用现有的工具行（`.tool`、`.toolIcon`、`.toolBody`、`.chip`），图标加在 `icons.tsx` 里。命令行把完整命令压成一行：换行连同两侧缩进合成一个空格，制表符换成空格，放不下时用省略号截断；命令有换行或有输出时可展开，默认折叠；展开后先按原文显示完整命令，再显示输出，都用现有的代码块样式（`.md-code-block`）。运行中有转圈标记，结束后显示用时，退出码不是 0 时用错误色显示，超时显示「已超时」。输出流式时跟着滚到底，用户往上翻就停。
 - 未开启深度思考时，回答里有两个或以上的常驻工具步骤（搜索、浏览、查找、命令、文件、创建沙箱）就显示折叠标题：运行中显示步骤状态或「正在处理」，结束后显示「已完成」，被停止时显示「已停止」；只有一个工具步骤时不显示标题，步骤直接列出。深度思考开启时的标题不变。
-- 折叠区域默认展开：生成中的回答一直展开，有正文的回答结束后默认折叠，没有正文就结束的（被停止或出错）保持展开；点击标题后的选择优先于默认。这是用户试过 chat-demo 和 DeepSeek 官网后要求的，与 chat-demo 不同。
+- 有正文的回答结束后，折叠区域默认折叠；生成中的回答，以及没有正文就结束的（被停止或出错）保持展开；点击标题后的选择优先于默认。这是用户试过 chat-demo 和 DeepSeek 官网后要求的，与 chat-demo 不同。
 - 新增 `WorkspaceFiles.tsx`，放在回答下方，用现有的 `FileCard` 显示 `done.files`，点击打开 `/api/workspaces/<会话id>/file?path=`。
 - 图片附件点击后在页内预览：遮罩上居中显示原图，点遮罩、按 Esc 或右上角关闭按钮关闭，焦点回到缩略图。已发送的消息和输入框里的草稿都一样。PDF 仍然在新标签页打开，其余文件仍然下载。预览在 `src/components/files/ImagePreview.tsx`，用 `openImagePreview(url, alt, trigger)` 打开，宿主挂在 `main.tsx`；遮罩沿用 `Modal.module.css` 的背景浓度和模糊。无障碍名称「图片预览」加到 `zh.ts` 和 `en.ts`。1280 和 375 像素、深浅两套主题都在浏览器里试过。
 - 回答里的工作区图片直接显示，点击也走上面的预览。地址是 `/workspace/<路径>` 或相对工作区根目录的路径时，从 `GET /api/workspaces/<会话id>/file` 加载；别的地址保持原来的链接。生成过程中先显示链接，这一段正文生成完再换成图片。规则和实测见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「回答里的图片」。
