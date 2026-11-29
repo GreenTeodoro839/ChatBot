@@ -25,6 +25,6 @@
 
 ## 实现后记
 
-- 重名检查在 `createModelRegistry` 里：先补全所有模型的名字，再在加载任何协议适配器和注册供应商之前比较，抛 `ConfigError`。`main.ts` 在打开数据目录、会话数据库和清理沙箱之前调用它，所以报错时进程以非零状态码退出，不监听端口。
+- 重名检查在 `createModelRegistry` 里：先补全所有模型的名字，再在加载任何协议适配器和注册供应商之前比较，抛 `ConfigError`。`main.ts` 在建用户目录、打开会话数据库和清理沙箱容器之前调用它，所以报错时进程以非零状态码退出，不监听端口。
 - 供应商名重复时报 `供应商名重复：Same（providers[0]、providers[1]）`；模型名在同一个供应商里查重，报 `模型名重复：Same（providers[0].models[0]、providers[0].models[1]）`。两类问题同时出现时用「；」连接，报错不含密钥。
 - `getModel(供应商名, 模型名)` 用这一对名字查表。前端选中的模型是 `ModelInfo` 加上供应商名，本地保存的 `defaultModel` 也是这一对。
