@@ -10,7 +10,7 @@
 
 镜像里还预置了三样东西，实测缺了都不行：
 
-- 挂载点 `/home/agent/workspace/uploads`。Docker 会把缺失的挂载目标建在 `files/` 的源目录里，属于 root，沙箱用户删不掉。
+- 挂载点 `/workspace/uploads`。Docker 会把缺失的挂载目标建在 `files/` 的源目录里，属于 root，沙箱用户删不掉。
 - `/tmp/home/.config/matplotlib/matplotlibrc`：中文字体排在最前，负号用普通字符，后端是 Agg。画图的中文标题开箱就能显示。
 - `/tmp/home` 和它下面的配置、缓存目录对沙箱用户可写，`pip install --user` 和 matplotlib 的字体缓存才用得了。
 
@@ -21,7 +21,7 @@
 - `write --path P`：内容从 stdin 读，新建或覆盖，父目录不存在时一并创建。
 - `list`，可以带 `--path`、`--depth`、`--since`：输出一个 JSON 数组，每项是 `{ path, size, mtime }`，只列普通文件，按路径排序。`path` 是文件时只列它自己；是目录时列它下面 `depth` 层（默认 3）。给了 `--since` 就不限层数，只列这之后修改过的文件，并且不列 `uploads/` 下的。
 
-路径都在容器里解析：相对路径按 `/home/agent/workspace` 算，写成 `/home/agent/workspace/...` 的也认，别的绝对路径当成相对路径，`..` 不能越过根目录。参数一律写成 `--path=值`，以 `-` 开头的路径不会被当成选项。退出码是 0 成功、2 用法错误、3 不存在、4 没有权限（包括往只读的 `uploads/` 里写）、1 其他，出错时 stderr 只写一行。名字不是合法 UTF-8 的文件（比如中文 Windows 上打的压缩包解出来的）列不出来，其余的照常列。
+路径都在容器里解析：相对路径按 `/workspace` 算，写成 `/workspace/...` 的也认，别的绝对路径当成相对路径，`..` 不能越过根目录。参数一律写成 `--path=值`，以 `-` 开头的路径不会被当成选项。退出码是 0 成功、2 用法错误、3 不存在、4 没有权限（包括往只读的 `uploads/` 里写）、1 其他，出错时 stderr 只写一行。名字不是合法 UTF-8 的文件（比如中文 Windows 上打的压缩包解出来的）列不出来，其余的照常列。
 
 ## 容器
 
@@ -35,15 +35,15 @@ docker run -d --init --name chatbot-sb-<会话id>
   --network chatbot-sandbox-net
   --env HOME=/tmp/home --env LANG=C.UTF-8
   --env PYTHONUNBUFFERED=1 --env MPLBACKEND=Agg
-  --workdir /home/agent/workspace
-  --mount type=bind,src=<数据目录>/workspaces/<会话id>/files,dst=/home/agent/workspace
-  --mount type=bind,src=<数据目录>/workspaces/<会话id>/uploads,dst=/home/agent/workspace/uploads,readonly
+  --workdir /workspace
+  --mount type=bind,src=<数据目录>/workspaces/<会话id>/files,dst=/workspace
+  --mount type=bind,src=<数据目录>/workspaces/<会话id>/uploads,dst=/workspace/uploads,readonly
   --log-driver none
   chatbot-sandbox:local sleep infinity
 ```
 
 - 主进程以 root 运行 `sleep infinity`，但没有任何能力。命令以宿主机上运行后端的那个 uid 执行，写进工作区的文件归后端的用户所有。
-- 执行命令：命令内容经 stdin 传进去，避免超长命令撞上参数长度上限。写法是 `docker exec -i --user <uid>:<gid> --workdir /home/agent/workspace <容器名> /bin/bash --noprofile --norc -s`。Node 里用 `spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] })`，不加 `-t`，stdout 和 stderr 分开读，退出码取 `close` 事件的值。
+- 执行命令：命令内容经 stdin 传进去，避免超长命令撞上参数长度上限。写法是 `docker exec -i --user <uid>:<gid> --workdir /workspace <容器名> /bin/bash --noprofile --norc -s`。Node 里用 `spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] })`，不加 `-t`，stdout 和 stderr 分开读，退出码取 `close` 事件的值。
 - 超时或用户点停止：以沙箱用户的身份在容器里执行 `kill -KILL -- -1`，杀掉这个用户的全部进程。同一个 uid 之间发信号不需要任何能力。PID 1 是 root 的 docker-init，不受影响。
 - 联网：后端启动时检查 bridge 网络 `chatbot-sandbox-net`，不存在才建（`docker network create` 重复执行会报错）。容器直接接在里面。开箱就能上网，也能访问局域网。没有联网开关。
 - 资源上限：内存和 CPU 默认不限，进程数上限 1024。配置里可以给内存和 CPU 设上限。Docker 默认让容器另外用等量的 swap，所以实际能占的内存是上限的两倍。
@@ -154,3 +154,4 @@ docker run -d --init --name chatbot-sb-<会话id>
 - **下载的 `Content-Type`** 只认图片和 PDF，其余（包括 CSV 和纯文本）都是 `application/octet-stream` 加附件下载，由浏览器按文件名的扩展名处理。
 - **图片也放进工作区**（2026-11-29，用户的要求）。M3 只把图片内联给模型，模型要用代码处理图片时找不到文件。现在图片照样内联，同时放进 `uploads/image/`，提示词里告诉模型这些就是已经加载进上下文的图片。dsh 不把图片放进工作区，只在每张图片旁放一句说明；这里照搬了这一句，完整模式下每张内联的图片旁边写明它在 `uploads/` 里的路径。照搬的那一句实测不够，改过一次，经过见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「图片的两头」。
 - **去掉了「运行代码」开关**（2026-11-29，用户认为没必要）。开关原本管两件事：手动进入完整模式，不可用时在按钮上提示原因。现在完整模式只能由模型的 `create_sandbox` 进入；不可用时系统提示词里写明原因，由模型转告用户。请求里的 `tools.sandbox`、回答上的 `sandbox`、`/api/models` 的 `sandbox` 和前端的本机设置一并删掉。原来靠开关进入完整模式的测试，改成让模型先调一次 `create_sandbox`。重测的结果见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「去掉开关之后」。
+- **容器里的工作目录改成 `/workspace`**（2026-11-29，用户的决定：顺应大多数模型的习惯）。M3 定的是 `/home/agent/workspace`，工作区说明里又没写当前目录，模型会猜成 `/workspace`，第一条命令失败一次再自己改正。现在镜像、挂载点和 `tools.py` 都用 `/workspace`，宿主机上的目录不变。改了 Dockerfile，要重新 `pnpm sandbox:build`；在这之前建的容器挂载点还是旧路径，后端不会替它迁移，删掉那个对话（会连容器一起删）就好。
