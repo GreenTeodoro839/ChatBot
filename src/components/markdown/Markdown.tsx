@@ -18,6 +18,7 @@ export const Markdown = memo(function Markdown({
   className,
   disableLink,
   sources,
+  sessionId,
 }: {
   content: string
   loading: boolean
@@ -25,6 +26,8 @@ export const Markdown = memo(function Markdown({
   className?: string
   disableLink: boolean
   sources?: Source[]
+  /** 正文所属会话：工作区图片从这里取；不传时图片按原样显示 */
+  sessionId?: string
 }) {
   const scrollToBottom = useScrollToBottom()
   const throttledMarkdown = useThrottleMarkdownRender(content, loading)
@@ -38,6 +41,7 @@ export const Markdown = memo(function Markdown({
       className={className}
       ast={ast}
       loading={loading}
+      sessionId={sessionId}
       onUpdate={scrollToBottom}
     />
   ) : null

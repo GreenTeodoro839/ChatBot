@@ -1,0 +1,17 @@
+/* 回复里的工作区图片：直接显示，点击在页内预览 */
+.imageButton {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  vertical-align: bottom;
+}
+
+.image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}

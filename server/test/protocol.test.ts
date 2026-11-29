@@ -5,6 +5,7 @@ import type { ChatCommand, ChatQuestion } from '../../shared/protocol.ts'
 import type { UserMessage } from '../../shared/session.ts'
 import { buildContext, buildSystemPrompt, sandboxModeFor } from '../src/chat/context.ts'
 import { doneStopReason, toReplay, usageEvent } from '../src/chat/stream.ts'
+import { SANDBOX_IMAGE_HINT } from '../src/tools/sandbox.ts'
 import { generateTitle } from '../src/chat/title.ts'
 import { validateChatCommand } from '../src/chat/validate.ts'
 import { encodeSseData, SSE_PING } from '../src/http/sse.ts'
@@ -410,6 +411,10 @@ test('系统提示词：完整模式带工作区说明，提示模式只有一�
   assert.match(full, /uploads\//)
   assert.match(full, /output\//)
   assert.match(full, /list_dir、read_file、write_file/)
+  // 在回答里内联展示图片的那一句只在完整模式出现
+  assert.equal(full.includes(SANDBOX_IMAGE_HINT), true)
+  assert.equal(hint.includes(SANDBOX_IMAGE_HINT), false)
+  assert.equal(off.includes(SANDBOX_IMAGE_HINT), false)
 })
 
 test('沙箱不可用时系统提示词写明原因，提示模式和完整模式不出现这句', () => {

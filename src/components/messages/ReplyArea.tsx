@@ -61,11 +61,14 @@ const useTicker = (active: boolean, interval: number) => {
  * 未开启时只有工具步骤（如普通搜索的「已阅读 N 个网页」）。
  */
 export const ReplyArea = memo(function ReplyArea({
+  sessionId,
   message,
   view,
   streaming,
   hasResponse,
 }: {
+  /** 正文所属会话：工作区图片从这里取 */
+  sessionId: string
   message: AssistantMessage
   view: ReplyView
   streaming: boolean
@@ -98,6 +101,7 @@ export const ReplyArea = memo(function ReplyArea({
           {view.steps.map((step, index) => (
             <StepItem
               key={stepKey(step, index)}
+              sessionId={sessionId}
               step={step}
               message={message}
               sources={view.sources}
@@ -122,12 +126,14 @@ const stepKey = (step: Step, index: number) =>
     : `${step.type}-${index}`
 
 const StepItem = ({
+  sessionId,
   step,
   message,
   sources,
   streaming,
   isLast,
 }: {
+  sessionId: string
   step: Step
   message: AssistantMessage
   sources: Source[]
@@ -161,6 +167,7 @@ const StepItem = ({
             cacheKey={`${message.id}-${step.key}`}
             disableLink={false}
             sources={sources}
+            sessionId={sessionId}
           />
         </ContentItem>
       )

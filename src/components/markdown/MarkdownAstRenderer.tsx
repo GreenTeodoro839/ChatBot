@@ -11,6 +11,7 @@ import type {
 import { CitationLink } from '../search/CitationLink.js'
 import { CodeBlock } from './CodeBlock.js'
 import { ImageAsLink, Link } from './Link.js'
+import { MarkdownImageProvider } from './markdownImageContext.js'
 import { InlineMath, MathBlock } from './MathFormula.js'
 
 const Html = memo(function Html({ value }: { value: string }) {
@@ -217,10 +218,13 @@ export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
   onUpdate,
   className,
   loading = false,
+  sessionId,
 }: {
   ast: Root
   className?: string
   loading?: boolean
+  /** 正文所属会话：工作区图片从这里取；不传时图片按原样显示 */
+  sessionId?: string
   /**
    * layoutEffect 之后触发 -> 进行页面滚动
    */
@@ -232,7 +236,8 @@ export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
     onUpdateRef.current()
   }, [ast.children])
 
-  return useMemo(
+  const imageContext = useMemo(() => ({ sessionId, streaming: loading }), [sessionId, loading])
+  const content = useMemo(
     () => (
       <div className={clsx('ds-markdown', className)}>
         {/* 解析器在根节点下产出块级内容。 */}
@@ -244,4 +249,5 @@ export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
     ),
     [className, ast.children, loading]
   )
+  return <MarkdownImageProvider value={imageContext}>{content}</MarkdownImageProvider>
 })

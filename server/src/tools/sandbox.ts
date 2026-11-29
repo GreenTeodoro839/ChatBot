@@ -3,10 +3,15 @@ import type { ToolContext, ToolOutcome } from './index.ts'
 
 /** 沙箱工具共用：系统提示词、输出截断、错误结果。 */
 
+/** 完整模式才给的一句：在回答里内联展示沙箱里产出的图片（照 dsh 的 file references）。 */
+export const SANDBOX_IMAGE_HINT =
+  '想在回答里展示沙箱里生成的图片时，用 ![说明](</workspace/文件路径>) 的写法，图片会直接显示在回答里。'
+
 /** 完整模式的系统提示词，也是 create_sandbox 的工具结果。 */
 export const SANDBOX_PROMPT = [
   '你可以用 bash 在沙箱里运行命令，用 list_dir、read_file、write_file 读写文件。你的工作目录是 /workspace，相对路径都从这里算。',
   '用户上传的文件在 uploads/ 目录里（只读），图片在 uploads/image/ 里，就是已经加载进你上下文的那几张；产出的文件写到 output/ 目录，并在回答里告诉用户文件名。',
+  SANDBOX_IMAGE_HINT,
   // 照 dsh 的 bash guidance：模型看到非 0 退出码时要先查清原因
   '每次 bash 结果末尾的 [exit code: N] 要检查，失败先查清原因再继续。',
 ].join('\n')
