@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { FileAttachment } from '../../../shared/session.js'
 import { IconPhotoErrorFill20 } from '../base/icons.js'
 import { FileCard } from '../files/FileCard.js'
+import { openImagePreview } from '../files/ImagePreview.js'
 import { useFileView } from '../files/useFileView.js'
 import styles from './MessageFile.module.css'
 
@@ -26,10 +27,16 @@ export const MessageFile = ({ file }: { file: FileAttachment }) => {
       )
     ) : null
 
-    return link ? (
-      <a className={clsx(styles.image, styles.imageThumb)} {...link} title={file.name}>
+    // 正常态：点击在页内预览
+    return url ? (
+      <button
+        type="button"
+        className={clsx(styles.image, styles.imageThumb)}
+        title={file.name}
+        onClick={(event) => openImagePreview(url, file.name, event.currentTarget)}
+      >
         {preview}
-      </a>
+      </button>
     ) : (
       // 原件还没加载出来（极短暂）
       <div className={styles.image} />

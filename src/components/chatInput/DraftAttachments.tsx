@@ -6,6 +6,7 @@ import type { DraftAttachment } from '../../services/chat/drafts.js'
 import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
+import { openImagePreview } from '../files/ImagePreview.js'
 import { useFileView } from '../files/useFileView.js'
 import styles from './ChatInput.module.css'
 
@@ -65,7 +66,17 @@ const AttachmentItem = ({
       className={clsx(styles.attachment, failed && styles.attachmentFailed)}
       title={error ?? item.file.name}
     >
-      {link && status === 'done' ? <a {...link}>{preview}</a> : preview}
+      {url && status === 'done' ? (
+        <button
+          type="button"
+          className={styles.preview}
+          onClick={(event) => openImagePreview(url, item.file.name, event.currentTarget)}
+        >
+          {preview}
+        </button>
+      ) : (
+        preview
+      )}
       {status === 'uploading' ? <div className={styles.uploading} /> : null}
       {failed && retry ? (
         <Tooltip content={retryLabel}>
