@@ -6,17 +6,14 @@ import { test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
 import type { ProviderStreams } from '@earendil-works/pi-ai'
 import type { ChatRequest, SessionSummary } from '../../shared/protocol.ts'
+import type { AssistantMessage, Session, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry, type TurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { userDir } from '../src/storage/files.ts'
-import {
-  createSessionStore,
-  DELETED_SESSION_TTL_MS,
-  type SessionStore,
-} from '../src/storage/sessions.ts'
+import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { replyWithText, sleep, startFakeUpstream, writeEvent } from './fake-upstream.ts'
 
 /** 会话、附件删除和导入的 HTTP 路由，以及 /api/chat 的 409。 */
@@ -78,10 +75,7 @@ const withContext = async (
           loadApi: async () => fakeApi,
           lookupBuiltin: () => undefined,
         })
-  const sessions = createSessionStore(
-    userDir(dataDir),
-    options.now === undefined ? {} : { now: options.now }
-  )
+  const sessions = createSessionStore(userDir(dataDir))
   const turns = createTurnRegistry()
   const app = createApp({
     config,
@@ -102,28 +96,39 @@ const withContext = async (
 
 type FileSpec = { id: string }
 
-const makeSession = (
-  id: string,
-  title = id,
-  files: FileSpec[][] = []
-): Record<string, unknown> => ({
+const userMessage = (id: string, content = id, files: FileSpec[] = []): UserMessage => ({
+  id,
+  role: 'user',
+  content,
+  createdAt: 1,
+  files: files.map((file) => ({
+    id: file.id,
+    name: `${file.id}.txt`,
+    size: 1,
+    isImage: false,
+    mimeType: 'text/plain',
+  })),
+})
+
+const assistantMessage = (id: string, status: AssistantMessage['status']): AssistantMessage => ({
+  id,
+  role: 'assistant',
+  createdAt: 2,
+  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  thinking: false,
+  search: false,
+  sandbox: false,
+  replay: null,
+  status,
+  blocks: [],
+})
+
+const makeSession = (id: string, title = id, files: FileSpec[][] = []): Session => ({
   id,
   title,
   createdAt: 1000,
   updatedAt: 2000,
-  messages: files.map((list, index) => ({
-    id: `${id}-m${index}`,
-    role: 'user',
-    content: `问题 ${index}`,
-    createdAt: index,
-    files: list.map((file) => ({
-      id: file.id,
-      name: `${file.id}.txt`,
-      size: 1,
-      isImage: false,
-      mimeType: 'text/plain',
-    })),
-  })),
+  messages: files.map((list, index) => userMessage(`${id}-m${index}`, `问题 ${index}`, list)),
 })
 
 const jsonRequest = (method: string, body: unknown) => ({
@@ -166,20 +171,14 @@ const chatRequest = (sessionId: string): ChatRequest => ({
   question: { text: '你好', images: [], files: [] },
 })
 
-test('会话：保存、读取、列表、改标题、删除', async () => {
-  await withContext({}, async ({ app }) => {
+test('会话：写入、读取、列表、改标题、删除', async () => {
+  await withContext({}, async ({ app, sessions }) => {
     const session = makeSession('s1', '标题')
-    const put = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session }),
-      fakeEnv
-    )
-    assert.equal(put.status, 200)
-    assert.deepEqual(await put.json(), { rev: 1 })
+    sessions.save(session)
 
     const get = await app.request('/api/sessions/s1', {}, fakeEnv)
     assert.equal(get.status, 200)
-    assert.deepEqual(await get.json(), { rev: 1, session })
+    assert.deepEqual(await get.json(), session)
 
     const list = await app.request('/api/sessions', {}, fakeEnv)
     assert.deepEqual(await list.json(), { sessions: [summaryOf('s1', '标题')] })
@@ -191,11 +190,9 @@ test('会话：保存、读取、列表、改标题、删除', async () => {
     )
     assert.equal(patch.status, 204)
     const renamed = (await (await app.request('/api/sessions/s1', {}, fakeEnv)).json()) as {
-      rev: number
-      session: { title: string }
+      title: string
     }
-    assert.equal(renamed.rev, 1)
-    assert.equal(renamed.session.title, '改名')
+    assert.equal(renamed.title, '改名')
 
     const del = await app.request('/api/sessions/s1', { method: 'DELETE' }, fakeEnv)
     assert.equal(del.status, 204)
@@ -209,96 +206,133 @@ test('会话：保存、读取、列表、改标题、删除', async () => {
   })
 })
 
-test('PUT：rev 对不上返回 412 且不覆盖；id 或字段不对返回 400', async () => {
+test('PUT 已经移除', async () => {
   await withContext({}, async ({ app }) => {
-    const first = makeSession('s1', '第一版')
-    await app.request('/api/sessions/s1', jsonRequest('PUT', { rev: 0, session: first }), fakeEnv)
-    const stale = await app.request(
+    const put = await app.request(
       '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session: makeSession('s1', '第二版') }),
+      jsonRequest('PUT', { rev: 0, session: makeSession('s1') }),
       fakeEnv
     )
-    assert.equal(stale.status, 412)
-    const stored = (await (await app.request('/api/sessions/s1', {}, fakeEnv)).json()) as {
-      rev: number
-      session: { title: string }
-    }
-    assert.equal(stored.rev, 1)
-    assert.equal(stored.session.title, '第一版')
-
-    const mismatched = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session: makeSession('other') }),
-      fakeEnv
-    )
-    assert.equal(mismatched.status, 400)
-
-    const badTitle = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 1, session: { ...first, title: 1 } }),
-      fakeEnv
-    )
-    assert.equal(badTitle.status, 400)
-
-    const badRev = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: -1, session: first }),
-      fakeEnv
-    )
-    assert.equal(badRev.status, 400)
-
-    const badId = await app.request(
-      '/api/sessions/_bad',
-      jsonRequest('PUT', { rev: 0, session: makeSession('_bad') }),
-      fakeEnv
-    )
-    assert.equal(badId.status, 400)
+    assert.equal(put.status, 404)
   })
 })
 
-test('删除后的 10 分钟内 PUT 返回 410，过了保护期可以重新保存', async () => {
-  let clock = 10_000
-  await withContext({ now: () => clock }, async ({ app }) => {
-    await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session: makeSession('s1') }),
+test('GET：没有进行中的一轮时把没收尾的回复标成 stopped 并写回', async () => {
+  await withContext({ now: () => 9000 }, async ({ app, sessions }) => {
+    const session: Session = {
+      id: 's1',
+      title: '半截',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [userMessage('u1'), assistantMessage('a1', 'streaming')],
+      rootMessageId: 'u1',
+    }
+    session.messages[0].selectedChildId = 'a1'
+    session.messages[1].parentId = 'u1'
+    sessions.save(session)
+
+    const get = await app.request('/api/sessions/s1', {}, fakeEnv)
+    assert.equal(get.status, 200)
+    const body = (await get.json()) as Session
+    const reply = body.messages[1]
+    assert.equal(reply.role, 'assistant')
+    if (reply.role === 'assistant') {
+      assert.equal(reply.status, 'stopped')
+    }
+    // 写回之后库里也是 stopped
+    const stored = sessions.get('s1')
+    assert.ok(stored)
+    const storedReply = stored.messages[1]
+    assert.equal(storedReply.role, 'assistant')
+    if (storedReply.role === 'assistant') {
+      assert.equal(storedReply.status, 'stopped')
+    }
+  })
+})
+
+test('GET：有进行中的一轮时不收尾', async () => {
+  await withContext({}, async ({ app, sessions, turns }) => {
+    const session: Session = {
+      id: 's1',
+      title: '',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [userMessage('u1'), assistantMessage('a1', 'streaming')],
+      rootMessageId: 'u1',
+    }
+    sessions.save(session)
+    const turnId = 'turn-1'
+    assert.equal(turns.claim(turnId, 's1', new AbortController()), true)
+
+    const get = await app.request('/api/sessions/s1', {}, fakeEnv)
+    const body = (await get.json()) as Session
+    const reply = body.messages[1]
+    assert.equal(reply.role, 'assistant')
+    if (reply.role === 'assistant') {
+      assert.equal(reply.status, 'streaming')
+    }
+    turns.remove(turnId)
+  })
+})
+
+test('POST /api/sessions/:id/select：切换版本返回改完的会话，不在路径上 400', async () => {
+  await withContext({}, async ({ app, sessions }) => {
+    const session: Session = {
+      id: 's1',
+      title: '版本',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [
+        { ...userMessage('u1', '问题'), parentId: null, selectedChildId: 'a1' },
+        { ...assistantMessage('a1', 'done'), parentId: 'u1' },
+        { ...assistantMessage('a2', 'done'), parentId: 'u1' },
+      ],
+      rootMessageId: 'u1',
+    }
+    sessions.save(session)
+
+    const select = await app.request(
+      '/api/sessions/s1/select',
+      jsonRequest('POST', { messageId: 'a2' }),
       fakeEnv
     )
-    await app.request('/api/sessions/s1', { method: 'DELETE' }, fakeEnv)
-    const blocked = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session: makeSession('s1') }),
+    assert.equal(select.status, 200)
+    const body = (await select.json()) as Session
+    assert.equal(body.messages[0].selectedChildId, 'a2')
+    assert.equal(sessions.get('s1')?.messages[0].selectedChildId, 'a2')
+
+    const missing = await app.request(
+      '/api/sessions/s1/select',
+      jsonRequest('POST', { messageId: 'nope' }),
       fakeEnv
     )
-    assert.equal(blocked.status, 410)
-    clock += DELETED_SESSION_TTL_MS
-    const accepted = await app.request(
-      '/api/sessions/s1',
-      jsonRequest('PUT', { rev: 0, session: makeSession('s1') }),
+    assert.equal(missing.status, 400)
+    assert.deepEqual(await missing.json(), {
+      error: { message: '消息不在当前路径上', kind: 'bad_request' },
+    })
+
+    const notFound = await app.request(
+      '/api/sessions/missing/select',
+      jsonRequest('POST', { messageId: 'a2' }),
       fakeEnv
     )
-    assert.equal(accepted.status, 200)
-    assert.deepEqual(await accepted.json(), { rev: 1 })
+    assert.equal(notFound.status, 404)
+
+    const badBody = await app.request(
+      '/api/sessions/s1/select',
+      jsonRequest('POST', { messageId: 1 }),
+      fakeEnv
+    )
+    assert.equal(badBody.status, 400)
   })
 })
 
 test('删除会话只删没人引用的附件，共用的那份还在', async () => {
-  await withContext({}, async ({ app }) => {
+  await withContext({}, async ({ app, sessions }) => {
     assert.equal((await app.request('/api/files/f1', uploadFile('一'), fakeEnv)).status, 204)
     assert.equal((await app.request('/api/files/f2', uploadFile('二'), fakeEnv)).status, 204)
-    await app.request(
-      '/api/sessions/a',
-      jsonRequest('PUT', { rev: 0, session: makeSession('a', 'a', [[{ id: 'f1' }]]) }),
-      fakeEnv
-    )
-    await app.request(
-      '/api/sessions/b',
-      jsonRequest('PUT', {
-        rev: 0,
-        session: makeSession('b', 'b', [[{ id: 'f1' }, { id: 'f2' }]]),
-      }),
-      fakeEnv
-    )
+    sessions.save(makeSession('a', 'a', [[{ id: 'f1' }]]))
+    sessions.save(makeSession('b', 'b', [[{ id: 'f1' }, { id: 'f2' }]]))
 
     await app.request('/api/sessions/a', { method: 'DELETE' }, fakeEnv)
     assert.equal((await app.request('/api/files/f1', {}, fakeEnv)).status, 200)
@@ -310,18 +344,11 @@ test('删除会话只删没人引用的附件，共用的那份还在', async ()
 })
 
 test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', async () => {
-  await withContext({}, async ({ app }) => {
+  await withContext({}, async ({ app, sessions }) => {
     // 提交前的旧会话和旧附件；shared 在导入后仍被新会话引用
     await app.request('/api/files/old', uploadFile('旧'), fakeEnv)
     await app.request('/api/files/shared', uploadFile('共用'), fakeEnv)
-    await app.request(
-      '/api/sessions/old',
-      jsonRequest('PUT', {
-        rev: 0,
-        session: makeSession('old', '旧会话', [[{ id: 'shared' }, { id: 'old' }]]),
-      }),
-      fakeEnv
-    )
+    sessions.save(makeSession('old', '旧会话', [[{ id: 'shared' }, { id: 'old' }]]))
 
     const created = await app.request('/api/imports', { method: 'POST' }, fakeEnv)
     assert.equal(created.status, 200)
@@ -375,20 +402,48 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
     assert.equal((await app.request('/api/files/shared', {}, fakeEnv)).status, 200)
     assert.equal((await app.request('/api/files/new', {}, fakeEnv)).status, 200)
 
-    const stored = (await (await app.request('/api/sessions/i1', {}, fakeEnv)).json()) as {
-      rev: number
-      session: { messages: { files: { id: string; mimeType: string }[] }[] }
+    const stored = (await (await app.request('/api/sessions/i1', {}, fakeEnv)).json()) as Session
+    const first = stored.messages[0]
+    assert.equal(first.role, 'user')
+    if (first.role === 'user') {
+      assert.deepEqual(
+        first.files.map((file) => file.mimeType),
+        ['image/png', 'image/png']
+      )
     }
-    assert.equal(stored.rev, 1)
-    assert.deepEqual(
-      stored.session.messages[0].files.map((file) => file.mimeType),
-      ['image/png', 'image/png']
-    )
 
     // 导入时写了引用，删除这份会话时附件跟着删掉
     await app.request('/api/sessions/i1', { method: 'DELETE' }, fakeEnv)
     assert.equal((await app.request('/api/files/shared', {}, fakeEnv)).status, 404)
     assert.equal((await app.request('/api/files/new', {}, fakeEnv)).status, 404)
+  })
+})
+
+test('导入：replace 为 false 时只补后端没有的会话，原有的不动', async () => {
+  await withContext({}, async ({ app, sessions }) => {
+    await app.request('/api/files/keep', uploadFile('留着'), fakeEnv)
+    sessions.save(makeSession('old', '原来的', [[{ id: 'keep' }]]))
+
+    const created = await app.request('/api/imports', { method: 'POST' }, fakeEnv)
+    const { id: importId } = (await created.json()) as { id: string }
+    await app.request(
+      `/api/imports/${importId}/sessions`,
+      jsonRequest('POST', [makeSession('old', '导入的'), makeSession('added', '补上的')]),
+      fakeEnv
+    )
+    const committed = await app.request(
+      `/api/imports/${importId}/commit`,
+      jsonRequest('POST', { replace: false }),
+      fakeEnv
+    )
+    assert.equal(committed.status, 200)
+    const body = (await committed.json()) as { sessions: SessionSummary[] }
+    assert.deepEqual(body.sessions.map((summary) => summary.id).sort(), ['added', 'old'])
+
+    assert.equal(sessions.get('old')?.title, '原来的')
+    assert.equal(sessions.get('added')?.title, '补上的')
+    // 原有会话引用的附件还在
+    assert.equal((await app.request('/api/files/keep', {}, fakeEnv)).status, 200)
   })
 })
 
@@ -423,7 +478,7 @@ test('导入：id 不是当前的返回 404，同一批重复 id 返回 409', as
     )
     assert.equal(notArray.status, 400)
 
-    // id 要能当工作区目录名，和 PUT 的路径校验一致
+    // id 要能当工作区目录名
     const badId = await app.request(
       `/api/imports/${second.id}/sessions`,
       jsonRequest('POST', [makeSession('a:b')]),

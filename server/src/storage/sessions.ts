@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, type Dirent } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { SessionSummary } from '../../../shared/protocol.ts'
+import type { Session, SessionSummary } from '../../../shared/session.ts'
 import { isSessionId } from '../sandbox/types.ts'
 import { isRecord } from '../values.ts'
 import { createFileStore, isFileId, type FileStore } from './files.ts'
@@ -15,14 +15,12 @@ import { createFileStore, isFileId, type FileStore } from './files.ts'
  * 和提问里的 files[].id，其余原样保存。导入的暂存会话放在 import_sessions，
  * 暂存附件放在 imports/<导入id>/files/，格式和 files/ 相同。
  *
- * node:sqlite 是同步接口，这里每个方法都会阻塞事件循环；事务只包住几条语句，不跨 await。
+ * 后端是唯一的写入者，所以没有版本号。node:sqlite 是同步接口，这里每个方法都会
+ * 阻塞事件循环；事务只包住几条语句，不跨 await。
  */
 
 /** 建表结构版本，存在 PRAGMA user_version 里。 */
 export const SESSION_SCHEMA_VERSION = 1
-
-/** 删除会话后的这段时间里，同 id 的 PUT 返回 410，免得别的标签页把它存回来。 */
-export const DELETED_SESSION_TTL_MS = 10 * 60_000
 
 /** chat.db 的路径。 */
 export const sessionDbPath = (userDir: string): string => path.join(userDir, 'chat.db')
@@ -151,12 +149,6 @@ export const applyImportTypes = (
   return { ...session, messages }
 }
 
-export type SaveSessionResult =
-  | { type: 'saved'; rev: number }
-  | { type: 'conflict' }
-  /** 会话在删除后的保护期内 */
-  | { type: 'deleted' }
-
 export type RemoveSessionResult = {
   /** 会话原来在不在 */
   existed: boolean
@@ -173,11 +165,11 @@ export type StageSessionsResult =
 export type SessionStore = {
   /** 摘要列表，按 updatedAt 降序 */
   list: () => SessionSummary[]
-  /** 整份会话和版本号；不存在时返回 null */
-  get: (id: string) => { rev: number; session: unknown } | null
-  /** 保存整份会话。rev 和服务器上的一致才写，写入后版本号加一。 */
-  save: (id: string, rev: number, envelope: SessionEnvelope) => SaveSessionResult
-  /** 只改标题，不动版本号；会话不存在时返回 false */
+  /** 整份会话；不存在时返回 null */
+  get: (id: string) => Session | null
+  /** 写入整份会话：摘要列和附件引用在同一个事务里更新 */
+  save: (session: Session) => void
+  /** 只改标题；会话不存在时返回 false */
   rename: (id: string, title: string) => boolean
   /** 删除行和引用，返回需要跟着删的附件 */
   remove: (id: string) => RemoveSessionResult
@@ -194,12 +186,15 @@ export type SessionStore = {
     sessionIds: readonly string[]
   ) => boolean
   /**
-   * 提交导入：先把暂存附件写进 files/，再在一个事务里替换全部会话，然后删掉没人引用的附件，
-   * 最后删掉 imports/<导入id>/。id 不是当前的返回 null。
+   * 提交导入：先把暂存附件写进 files/，再在一个事务里写入会话。
+   * replace 为 true 时先清空全部会话和引用，提交后删掉没人引用的附件；
+   * 为 false 时只补后端没有的 id，原有的会话和附件都不动。最后删掉 imports/<导入id>/。
+   * id 不是当前的返回 null。
    */
   commitImport: (
     importId: string,
     files: FileStore,
+    replace: boolean,
     log?: (message: string) => void
   ) => Promise<SessionSummary[] | null>
   close: () => void
@@ -208,7 +203,6 @@ export type SessionStore = {
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
-  rev INTEGER NOT NULL,
   title TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -246,16 +240,7 @@ const numberColumn = (row: Record<string, SQLOutputValue>, name: string): number
   return value
 }
 
-export type SessionStoreOptions = {
-  /** 测试里注入时钟，用来验证删除后的 410 保护期 */
-  now?: () => number
-}
-
-export const createSessionStore = (
-  userDir: string,
-  options: SessionStoreOptions = {}
-): SessionStore => {
-  const now = options.now ?? Date.now
+export const createSessionStore = (userDir: string): SessionStore => {
   const file = sessionDbPath(userDir)
   const importsRoot = path.join(userDir, 'imports')
 
@@ -324,8 +309,6 @@ export const createSessionStore = (
     )
   }
 
-  /** 删除后的保护期：id 到删除时刻。只在内存里，重启后不再拦截。 */
-  const deleted = new Map<string, number>()
   let currentImportId: string | null = null
   let open = true
 
@@ -348,52 +331,39 @@ export const createSessionStore = (
         updatedAt: numberColumn(row, 'updated_at'),
       }))
 
-  const save = (id: string, rev: number, envelope: SessionEnvelope): SaveSessionResult => {
-    const deletedAt = deleted.get(id)
-    if (deletedAt !== undefined) {
-      if (now() - deletedAt < DELETED_SESSION_TTL_MS) {
-        return { type: 'deleted' }
-      }
-      deleted.delete(id)
+  const save = (session: Session): void => {
+    const envelope = readSessionEnvelope(session)
+    if (!envelope.ok) {
+      throw new Error(`会话不合法：${envelope.message}`)
     }
-    const row = db.prepare('SELECT rev FROM sessions WHERE id = ?').get(id)
-    const current = row === undefined ? 0 : numberColumn(row, 'rev')
-    if (rev !== current) {
-      return { type: 'conflict' }
-    }
-    const nextRev = current + 1
-    const data = JSON.stringify(envelope.value)
+    const value = envelope.envelope
+    const data = JSON.stringify(value.value)
     transaction(() => {
       db.prepare(
-        `INSERT INTO sessions (id, rev, title, created_at, updated_at, data)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (id, title, created_at, updated_at, data)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           rev = excluded.rev,
            title = excluded.title,
            created_at = excluded.created_at,
            updated_at = excluded.updated_at,
            data = excluded.data`
-      ).run(id, nextRev, envelope.title, envelope.createdAt, envelope.updatedAt, data)
-      db.prepare('DELETE FROM session_files WHERE session_id = ?').run(id)
+      ).run(value.id, value.title, value.createdAt, value.updatedAt, data)
+      db.prepare('DELETE FROM session_files WHERE session_id = ?').run(value.id)
       const insertFile = db.prepare(
         'INSERT OR IGNORE INTO session_files (session_id, file_id) VALUES (?, ?)'
       )
-      for (const fileId of collectFileIds(envelope.value)) {
-        insertFile.run(id, fileId)
+      for (const fileId of collectFileIds(value.value)) {
+        insertFile.run(value.id, fileId)
       }
     })
-    return { type: 'saved', rev: nextRev }
   }
 
-  const get = (id: string): { rev: number; session: unknown } | null => {
-    const row = db.prepare('SELECT rev, data FROM sessions WHERE id = ?').get(id)
+  const get = (id: string): Session | null => {
+    const row = db.prepare('SELECT data FROM sessions WHERE id = ?').get(id)
     if (row === undefined) {
       return null
     }
-    return {
-      rev: numberColumn(row, 'rev'),
-      session: JSON.parse(stringColumn(row, 'data')) as unknown,
-    }
+    return JSON.parse(stringColumn(row, 'data')) as Session
   }
 
   const rename = (id: string, title: string): boolean => {
@@ -413,8 +383,8 @@ export const createSessionStore = (
     return true
   }
 
-  const remove = (id: string): RemoveSessionResult => {
-    const result = transaction(() => {
+  const remove = (id: string): RemoveSessionResult =>
+    transaction(() => {
       const fileIds = db
         .prepare('SELECT file_id FROM session_files WHERE session_id = ?')
         .all(id)
@@ -431,11 +401,6 @@ export const createSessionStore = (
         : []
       return { existed, orphanFileIds }
     })
-    if (result.existed) {
-      deleted.set(id, now())
-    }
-    return result
-  }
 
   const beginImport = (): string => {
     transaction(() => {
@@ -504,6 +469,7 @@ export const createSessionStore = (
   const commitImport = async (
     importId: string,
     files: FileStore,
+    replace: boolean,
     log?: (message: string) => void
   ): Promise<SessionSummary[] | null> => {
     if (!isCurrentImport(importId)) {
@@ -536,8 +502,8 @@ export const createSessionStore = (
       throw new Error('导入已经被新的导入替换')
     }
 
-    // 2. 一个事务：删掉全部会话和引用，把暂存的会话写成正式的，版本号记为 1，清空暂存。
-    // 事务失败时 SQLite 回滚，原有会话和引用不变。
+    // 2. 一个事务：replace 时删掉全部会话和引用，把暂存的会话写成正式的；
+    // 否则只补后端没有的 id，原有的会话和引用不动。事务失败时 SQLite 回滚，原有数据不变。
     const stagedRows = db.prepare('SELECT id, data FROM import_sessions').all()
     const sessions: { envelope: SessionEnvelope; data: string }[] = []
     for (const row of stagedRows) {
@@ -550,15 +516,21 @@ export const createSessionStore = (
     }
     const referencedBefore = new Set(referencedFileIds())
     transaction(() => {
-      db.prepare('DELETE FROM session_files').run()
-      db.prepare('DELETE FROM sessions').run()
+      if (replace) {
+        db.prepare('DELETE FROM session_files').run()
+        db.prepare('DELETE FROM sessions').run()
+      }
       const insert = db.prepare(
-        'INSERT INTO sessions (id, rev, title, created_at, updated_at, data) VALUES (?, 1, ?, ?, ?, ?)'
+        'INSERT INTO sessions (id, title, created_at, updated_at, data) VALUES (?, ?, ?, ?, ?)'
       )
       const insertFile = db.prepare(
         'INSERT OR IGNORE INTO session_files (session_id, file_id) VALUES (?, ?)'
       )
+      const exists = db.prepare('SELECT 1 AS present FROM sessions WHERE id = ?')
       for (const { envelope, data } of sessions) {
+        if (!replace && exists.get(envelope.id) !== undefined) {
+          continue
+        }
         insert.run(envelope.id, envelope.title, envelope.createdAt, envelope.updatedAt, data)
         for (const fileId of collectFileIds(envelope.value)) {
           insertFile.run(envelope.id, fileId)
@@ -567,16 +539,18 @@ export const createSessionStore = (
       db.prepare('DELETE FROM import_sessions').run()
     })
 
-    // 3. 提交前有人引用、提交后没人引用的附件
-    const referencedAfter = new Set(referencedFileIds())
-    for (const fileId of referencedBefore) {
-      if (referencedAfter.has(fileId)) {
-        continue
-      }
-      try {
-        await files.remove(fileId)
-      } catch (error) {
-        log?.(`删除附件 ${fileId} 失败：${describe(error)}`)
+    // 3. replace 时删掉提交前有人引用、提交后没人引用的附件。只补不替换时什么也不删。
+    if (replace) {
+      const referencedAfter = new Set(referencedFileIds())
+      for (const fileId of referencedBefore) {
+        if (referencedAfter.has(fileId)) {
+          continue
+        }
+        try {
+          await files.remove(fileId)
+        } catch (error) {
+          log?.(`删除附件 ${fileId} 失败：${describe(error)}`)
+        }
       }
     }
 

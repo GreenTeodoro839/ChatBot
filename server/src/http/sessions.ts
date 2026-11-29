@@ -1,12 +1,9 @@
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { Context, Hono } from 'hono'
-import type {
-  CreateImportResponse,
-  SaveSessionResponse,
-  SessionsResponse,
-  StoredSession,
-} from '../../../shared/protocol.ts'
+import type { CreateImportResponse, SessionsResponse } from '../../../shared/protocol.ts'
+import { settleReply } from '../../../shared/reply.ts'
+import { normalizeSession, selectVersion, type Session } from '../../../shared/session.ts'
 import type { TurnRegistry } from '../chat/turns.ts'
 import type { Logger } from '../log.ts'
 import { isSessionId, workspaceDir, type SandboxManager } from '../sandbox/types.ts'
@@ -30,15 +27,69 @@ export type SessionRoutesDeps = {
   manager: SandboxManager | null
   logger: Logger
   bodyLimit?: number
+  now?: () => number
 }
 
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
-const isNonNegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 0
-
 const notFound = (c: Context<AppEnv>): Response => jsonError(c, 404, '导入不存在')
+
+/** 没走完的回复：进程在模型请求中途退出时留下的 pending 或 streaming。 */
+const isUnfinished = (session: Session): boolean =>
+  session.messages.some(
+    (message) =>
+      message.role === 'assistant' &&
+      (message.status === 'pending' || message.status === 'streaming')
+  )
+
+/** 没有进行中的一轮时，把没收尾的回复标成 stopped。没有要改的就返回原对象。 */
+const settleUnfinished = (session: Session, at: number): Session => {
+  if (!isUnfinished(session)) {
+    return session
+  }
+  return {
+    ...session,
+    messages: session.messages.map((message) =>
+      message.role === 'assistant' &&
+      (message.status === 'pending' || message.status === 'streaming')
+        ? settleReply(message, 'stopped', at)
+        : message
+    ),
+  }
+}
+
+/** 可选的 JSON 对象请求体：没有请求体时当作空对象。 */
+const readOptionalObjectBody = async (
+  c: Context<AppEnv>,
+  limit: number
+): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> => {
+  const raw = await readRawBody(c.req.raw, limit)
+  if (!raw.ok) {
+    return {
+      ok: false,
+      response: jsonError(
+        c,
+        raw.status,
+        raw.message,
+        raw.status === 400 ? 'bad_request' : undefined
+      ),
+    }
+  }
+  if (raw.data.length === 0) {
+    return { ok: true, value: {} }
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(raw.data.toString('utf8')) as unknown
+  } catch {
+    return { ok: false, response: jsonError(c, 400, '请求体不是合法的 JSON', 'bad_request') }
+  }
+  if (!isRecord(value)) {
+    return { ok: false, response: jsonError(c, 400, '请求体必须是对象', 'bad_request') }
+  }
+  return { ok: true, value }
+}
 
 /** JSON 请求体必须是对象。 */
 const readObjectBody = async (
@@ -103,6 +154,7 @@ export const handleFileUpload = async (
 export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps): void => {
   const { sessions, files, userDir, turns, manager, logger } = deps
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
+  const now = deps.now ?? Date.now
 
   app.get('/api/sessions', (c) => {
     const response: SessionsResponse = { sessions: sessions.list() }
@@ -118,11 +170,16 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (stored === null) {
       return jsonError(c, 404, '会话不存在')
     }
-    const response: StoredSession = { rev: stored.rev, session: stored.session }
-    return c.json(response)
+    // 这个会话没有进行中的一轮，却留着没收尾的回复：进程在模型请求中途退出过。
+    // 标成 stopped 写一次盘再返回，前端不用自己收尾。
+    const settled = turns.isRunning(id) ? stored : settleUnfinished(stored, now())
+    if (settled !== stored) {
+      sessions.save(settled)
+    }
+    return c.json(settled)
   })
 
-  app.put('/api/sessions/:id', async (c) => {
+  app.post('/api/sessions/:id/select', async (c) => {
     const id = c.req.param('id')
     if (!isSessionId(id)) {
       return jsonError(c, 400, '会话 id 不合法', 'bad_request')
@@ -131,26 +188,20 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (!body.ok) {
       return body.response
     }
-    if (!isNonNegativeInteger(body.value.rev)) {
-      return jsonError(c, 400, 'rev 必须是非负整数', 'bad_request')
+    if (typeof body.value.messageId !== 'string' || body.value.messageId === '') {
+      return jsonError(c, 400, 'messageId 必须是非空字符串', 'bad_request')
     }
-    const envelope = readSessionEnvelope(body.value.session, id)
-    if (!envelope.ok) {
-      return jsonError(c, 400, envelope.message, 'bad_request')
+    const stored = sessions.get(id)
+    if (stored === null) {
+      return jsonError(c, 404, '会话不存在')
     }
-    const result = sessions.save(id, body.value.rev, envelope.envelope)
-    switch (result.type) {
-      case 'conflict':
-        return jsonError(c, 412, '会话已经被修改，请重新加载')
-      case 'deleted':
-        return jsonError(c, 410, '会话已经删除')
-      case 'saved': {
-        const response: SaveSessionResponse = { rev: result.rev }
-        return c.json(response)
-      }
-      default:
-        return jsonError(c, 500, '保存会话失败')
+    const session = normalizeSession(stored)
+    const selected = selectVersion(session, body.value.messageId)
+    if (selected === session) {
+      return jsonError(c, 400, '消息不在当前路径上', 'bad_request')
     }
+    sessions.save(selected)
+    return c.json(selected)
   })
 
   app.patch('/api/sessions/:id', async (c) => {
@@ -287,8 +338,17 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
+    const body = await readOptionalObjectBody(c, bodyLimit)
+    if (!body.ok) {
+      return body.response
+    }
+    if (body.value.replace !== undefined && typeof body.value.replace !== 'boolean') {
+      return jsonError(c, 400, 'replace 必须是布尔值', 'bad_request')
+    }
+    // 不写 replace 时替换全部会话；replace 为 false 时只补后端没有的。
+    const replace = body.value.replace !== false
     try {
-      const summaries = await sessions.commitImport(importId, files, (message) =>
+      const summaries = await sessions.commitImport(importId, files, replace, (message) =>
         logger.error(message)
       )
       if (summaries === null) {

@@ -4,19 +4,18 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
+import type { Session, UserMessage } from '../../shared/session.ts'
 import { createFileStore, userDir, type FileStore } from '../src/storage/files.ts'
 import {
   applyImportTypes,
   collectFileIds,
   createSessionStore,
-  DELETED_SESSION_TTL_MS,
   readSessionEnvelope,
   sessionDbPath,
-  type SessionEnvelope,
   type SessionStore,
 } from '../src/storage/sessions.ts'
 
-/** 会话库：外壳读取、附件引用、版本号、删除保护期、导入提交和重新打开。 */
+/** 会话库：外壳读取、附件引用、写入、删除、导入提交和重新打开。 */
 
 const tempDirs: string[] = []
 
@@ -40,11 +39,11 @@ const makeSession = (
     title?: string
     updatedAt?: number
     createdAt?: number
-    messages?: unknown[]
+    messages?: UserMessage[]
     files?: FileSpec[][]
   } = {}
-): Record<string, unknown> => {
-  const messages =
+): Session => {
+  const messages: UserMessage[] =
     options.messages ??
     (options.files ?? []).map((files, index) => ({
       id: `${id}-m${index}`,
@@ -68,20 +67,11 @@ const makeSession = (
   }
 }
 
-const envelopeOf = (value: unknown): SessionEnvelope => {
-  const result = readSessionEnvelope(value)
-  if (!result.ok) {
-    assert.fail(result.message)
-  }
-  return result.envelope
-}
-
 const withStore = async (
-  fn: (store: SessionStore, root: string) => Promise<void> | void,
-  options: { now?: () => number } = {}
+  fn: (store: SessionStore, root: string) => Promise<void> | void
 ): Promise<void> => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root), options)
+  const store = createSessionStore(userDir(root))
   try {
     await fn(store, root)
   } finally {
@@ -172,21 +162,17 @@ test('applyImportTypes：按 types 回填 mimeType，没有的改成空字符串
   assert.equal(original[0].files[0].mimeType, 'text/plain')
 })
 
-test('关掉再打开 chat.db，数据还在；库是 WAL、版本号 1', async () => {
+test('关掉再打开 chat.db，数据还在；库是 WAL、版本号 1、没有 rev 列', async () => {
   const root = makeRoot()
   const sessionValue = makeSession('s1', { title: '你好', updatedAt: 3000 })
   const first = createSessionStore(userDir(root))
-  const saved = first.save('s1', 0, envelopeOf(sessionValue))
-  assert.deepEqual(saved, { type: 'saved', rev: 1 })
+  first.save(sessionValue)
   first.close()
 
   const second = createSessionStore(userDir(root))
   try {
     assert.deepEqual(second.list(), [{ id: 's1', title: '你好', createdAt: 1000, updatedAt: 3000 }])
-    const stored = second.get('s1')
-    assert.ok(stored)
-    assert.equal(stored.rev, 1)
-    assert.deepEqual(stored.session, sessionValue)
+    assert.deepEqual(second.get('s1'), sessionValue)
   } finally {
     second.close()
   }
@@ -195,66 +181,58 @@ test('关掉再打开 chat.db，数据还在；库是 WAL、版本号 1', async 
   try {
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1)
     assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
+    const columns = db
+      .prepare('PRAGMA table_info(sessions)')
+      .all()
+      .map((row) => row.name)
+    assert.deepEqual(columns, ['id', 'title', 'created_at', 'updated_at', 'data'])
   } finally {
     db.close()
   }
 })
 
-test('版本号：rev 对不上时冲突且不覆盖，改标题不动版本号', async () => {
+test('保存是 upsert：同 id 覆盖内容和摘要，改标题只动标题', async () => {
   await withStore(async (store) => {
-    const first = makeSession('s1', { title: '第一版' })
-    assert.deepEqual(store.save('s1', 0, envelopeOf(first)), { type: 'saved', rev: 1 })
-    const second = makeSession('s1', { title: '第二版' })
-    assert.deepEqual(store.save('s1', 0, envelopeOf(second)), { type: 'conflict' })
-    assert.deepEqual(store.get('s1')?.session, first)
+    store.save(makeSession('s1', { title: '第一版' }))
+    const second = makeSession('s1', { title: '第二版', updatedAt: 5000 })
+    store.save(second)
+    assert.deepEqual(store.get('s1'), second)
+    assert.deepEqual(store.list(), [
+      { id: 's1', title: '第二版', createdAt: 1000, updatedAt: 5000 },
+    ])
 
-    assert.deepEqual(store.save('s1', 1, envelopeOf(second)), { type: 'saved', rev: 2 })
     assert.equal(store.rename('s1', '改名'), true)
     const renamed = store.get('s1')
     assert.ok(renamed)
-    assert.equal(renamed.rev, 2)
-    assert.equal((renamed.session as { title: string }).title, '改名')
+    assert.equal(renamed.title, '改名')
+    assert.equal(renamed.updatedAt, 5000)
     assert.deepEqual(store.list()[0], {
       id: 's1',
       title: '改名',
       createdAt: 1000,
-      updatedAt: 2000,
+      updatedAt: 5000,
     })
     assert.equal(store.rename('missing', 'x'), false)
   })
 })
 
-test('删除后 10 分钟内 PUT 是已删除，过了保护期按新会话接受', async () => {
-  let clock = 1000
-  await withStore(
-    (store) => {
-      store.save('s1', 0, envelopeOf(makeSession('s1', { files: [[{ id: 'f1' }]] })))
-      assert.deepEqual(store.remove('s1'), { existed: true, orphanFileIds: ['f1'] })
+test('删除会话：不存在的再删是空操作，删掉之后同 id 可以直接再保存', async () => {
+  await withStore((store) => {
+    store.save(makeSession('s1', { files: [[{ id: 'f1' }]] }))
+    assert.deepEqual(store.remove('s1'), { existed: true, orphanFileIds: ['f1'] })
+    assert.equal(store.get('s1'), null)
+    assert.deepEqual(store.remove('missing'), { existed: false, orphanFileIds: [] })
 
-      assert.deepEqual(store.save('s1', 0, envelopeOf(makeSession('s1'))), {
-        type: 'deleted',
-      })
-      clock += DELETED_SESSION_TTL_MS - 1
-      assert.deepEqual(store.save('s1', 0, envelopeOf(makeSession('s1'))), {
-        type: 'deleted',
-      })
-      clock += 1
-      assert.deepEqual(store.save('s1', 0, envelopeOf(makeSession('s1'))), {
-        type: 'saved',
-        rev: 1,
-      })
-      // 不存在的会话再删一次是空操作，也不进保护期
-      assert.deepEqual(store.remove('missing'), { existed: false, orphanFileIds: [] })
-      assert.equal(store.get('missing'), null)
-    },
-    { now: () => clock }
-  )
+    // 没有删除保护期，后端是唯一的写入者
+    store.save(makeSession('s1', { title: '新的' }))
+    assert.equal(store.get('s1')?.title, '新的')
+  })
 })
 
 test('附件引用：共用的附件留着，最后一个引用删掉才跟着删', async () => {
   await withStore(async (store) => {
-    store.save('a', 0, envelopeOf(makeSession('a', { files: [[{ id: 'f1' }]] })))
-    store.save('b', 0, envelopeOf(makeSession('b', { files: [[{ id: 'f1' }, { id: 'f2' }]] })))
+    store.save(makeSession('a', { files: [[{ id: 'f1' }]] }))
+    store.save(makeSession('b', { files: [[{ id: 'f1' }, { id: 'f2' }]] }))
     assert.deepEqual(store.remove('a'), { existed: true, orphanFileIds: [] })
     assert.deepEqual(store.remove('b'), { existed: true, orphanFileIds: ['f1', 'f2'] })
     assert.deepEqual(store.list(), [])
@@ -269,11 +247,7 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
   try {
     await files.save('old-file', Buffer.from('旧'), 'old.txt', 'text/plain')
     await files.save('shared', Buffer.from('共用'), 'shared.txt', 'text/plain')
-    store.save(
-      'old',
-      0,
-      envelopeOf(makeSession('old', { files: [[{ id: 'shared' }, { id: 'old-file' }]] }))
-    )
+    store.save(makeSession('old', { files: [[{ id: 'shared' }, { id: 'old-file' }]] }))
 
     const importId = store.beginImport()
     assert.equal(store.isCurrentImport(importId), true)
@@ -284,10 +258,10 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
     })
     assert.deepEqual(store.stageSessions(importId, [newSession]), { type: 'ok' })
 
-    const summaries = await store.commitImport(importId, files)
+    const summaries = await store.commitImport(importId, files, true)
     assert.deepEqual(summaries, [{ id: 'new', title: 'new', createdAt: 1000, updatedAt: 2000 }])
     assert.deepEqual(store.list(), summaries)
-    assert.equal(store.get('new')?.rev, 1)
+    assert.deepEqual(store.get('new'), newSession)
     assert.equal(store.get('old'), null)
     assert.equal(await files.get('old-file'), null, '提交后没人引用的旧附件要删掉')
     // 导入的会话也引用它，导入后仍然有人引用
@@ -297,7 +271,39 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
     assert.deepEqual(new Set(store.remove('new').orphanFileIds), new Set(['shared', 'new-file']))
     assert.equal(existsSync(path.join(user, 'imports', importId)), false)
     assert.equal(store.isCurrentImport(importId), false)
-    assert.equal(await store.commitImport(importId, files), null)
+    assert.equal(await store.commitImport(importId, files, true), null)
+  } finally {
+    store.close()
+  }
+})
+
+test('导入只补不替换：已有的会话和附件不动，只写后端没有的', async () => {
+  const root = makeRoot()
+  const user = userDir(root)
+  const store = createSessionStore(user)
+  const files = createFileStore(user)
+  try {
+    await files.save('old-file', Buffer.from('旧'), 'old.txt', 'text/plain')
+    store.save(makeSession('old', { title: '原来的', files: [[{ id: 'old-file' }]] }))
+
+    const importId = store.beginImport()
+    const staged = createFileStore(path.join(user, 'imports', importId))
+    await staged.save('new-file', Buffer.from('新'), 'new.txt', 'text/plain')
+    store.stageSessions(importId, [
+      makeSession('old', { title: '导入的', files: [[{ id: 'new-file' }]] }),
+      makeSession('added', { files: [[{ id: 'new-file' }]] }),
+    ])
+
+    const summaries = await store.commitImport(importId, files, false)
+    assert.ok(summaries)
+    assert.deepEqual(summaries.map((summary) => summary.id).sort(), ['added', 'old'])
+    // 同 id 的会话保留原来的内容和标题
+    assert.equal(store.get('old')?.title, '原来的')
+    assert.equal((await files.get('old-file'))?.data.toString('utf8'), '旧')
+    assert.equal((await files.get('new-file'))?.data.toString('utf8'), '新')
+    // 旧会话的引用还在，删除时只清它自己的附件
+    assert.deepEqual(store.remove('old').orphanFileIds, ['old-file'])
+    assert.deepEqual(new Set(store.remove('added').orphanFileIds), new Set(['new-file']))
   } finally {
     store.close()
   }
@@ -310,7 +316,7 @@ test('导入：提交中途写附件失败时，旧会话和旧附件都还在',
   const files = createFileStore(user)
   try {
     await files.save('old-file', Buffer.from('旧'), 'old.txt', 'text/plain')
-    store.save('old', 0, envelopeOf(makeSession('old', { files: [[{ id: 'old-file' }]] })))
+    store.save(makeSession('old', { files: [[{ id: 'old-file' }]] }))
 
     const importId = store.beginImport()
     const staged = createFileStore(path.join(user, 'imports', importId))
@@ -329,7 +335,7 @@ test('导入：提交中途写附件失败时，旧会话和旧附件都还在',
         await files.save(id, data, name, type)
       },
     }
-    await assert.rejects(store.commitImport(importId, failing), /磁盘满了/)
+    await assert.rejects(store.commitImport(importId, failing, true), /磁盘满了/)
     assert.equal(copies >= 1, true)
     assert.deepEqual(
       store.list().map((summary) => summary.id),

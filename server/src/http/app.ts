@@ -678,6 +678,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     manager,
     logger,
     bodyLimit,
+    now,
   })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))
