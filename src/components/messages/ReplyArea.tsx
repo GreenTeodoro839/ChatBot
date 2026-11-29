@@ -313,15 +313,18 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
   const outputRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
   const running = step.status === 'wip'
+  const stopped = step.status === 'stopped'
   const outcome = running
     ? null
     : step.status === 'timeout'
       ? t('commandTimedOut')
-      : step.exitCode !== null && step.exitCode !== 0
-        ? t('commandExitCode', { code: step.exitCode })
-        : step.status === 'failed'
-          ? t('commandFailed')
-          : null
+      : stopped
+        ? t('commandStopped')
+        : step.exitCode !== null && step.exitCode !== 0
+          ? t('commandExitCode', { code: step.exitCode })
+          : step.status === 'failed'
+            ? t('commandFailed')
+            : null
   const hasOutput = step.output.length > 0
   const expandable = hasOutput
   const toggle = () => {
@@ -364,7 +367,11 @@ const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) =>
             {firstLine(step.command)}
           </span>
           {running ? <span className={styles.commandSpinner} aria-hidden /> : null}
-          {outcome ? <span className={styles.commandOutcome}>{outcome}</span> : null}
+          {outcome ? (
+            <span className={clsx(styles.commandOutcome, stopped && styles.commandStopped)}>
+              {outcome}
+            </span>
+          ) : null}
           {step.durationMs !== null ? (
             <span className={styles.commandDuration}>{formatDuration(step.durationMs)}</span>
           ) : null}
@@ -392,13 +399,14 @@ const FileRow = ({ step, isLast }: { step: FileStep; isLast: boolean }) => {
   const t = useTranslate()
   const wip = step.status === 'wip'
   const failed = step.status === 'failed'
+  const stopped = step.status === 'stopped'
   return (
     <ToolRow icon={<IconFileOutline16 />} isLast={isLast}>
       <span
         className={clsx(styles.chip, failed && styles.chipFailed)}
         title={failed ? t('fileStepFailed') : step.path}
       >
-        {wip ? null : (
+        {wip || stopped ? null : (
           <span className={styles.chipIcon}>
             {failed ? <IconCloseFill14 /> : <IconCheckedOutline14 />}
           </span>
@@ -416,7 +424,7 @@ const SandboxRow = ({ step, isLast }: { step: SandboxStep; isLast: boolean }) =>
   return (
     <ToolRow icon={<IconSandboxOutline16 />} isLast={isLast}>
       <span className={clsx(styles.intro, wip && styles.shimmer)}>{t('sandboxStep')}</span>
-      {wip ? null : (
+      {wip || step.status === 'stopped' ? null : (
         <span className={styles.rowStatusIcon}>
           {step.status === 'failed' ? <IconCloseFill14 /> : <IconCheckedOutline14 />}
         </span>

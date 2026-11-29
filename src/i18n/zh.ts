@@ -114,6 +114,7 @@ export const zh = {
   commandTimedOut: '已超时',
   commandExitCode: '退出码 {code}',
   commandFailed: '执行失败',
+  commandStopped: '已停止',
   fileStepFailed: '操作失败',
   sandboxStep: '创建沙箱',
   backupInvalidJson: '文件不是有效的 JSON',

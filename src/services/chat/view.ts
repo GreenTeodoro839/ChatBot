@@ -75,11 +75,14 @@ export type CommandStep = {
   key: string
   /** 完整命令；界面用首行作标签，完整内容放在悬停提示里 */
   command: string
-  status: 'wip' | 'done' | 'failed' | 'timeout'
+  status: 'wip' | 'done' | 'failed' | 'timeout' | 'stopped'
   exitCode: number | null
   durationMs: number | null
   output: string
 }
+
+/** 沙箱里的文件与建沙箱步骤；回复被停止时用 stopped 而不是失败。 */
+export type SandboxStepStatus = ToolStatus | 'stopped'
 
 /** 文件步骤：list_dir、read_file、write_file */
 export type FileStep = {
@@ -87,11 +90,11 @@ export type FileStep = {
   key: string
   tool: 'list_dir' | 'read_file' | 'write_file'
   path: string
-  status: ToolStatus
+  status: SandboxStepStatus
 }
 
 /** 创建沙箱：只显示一句短说明 */
-export type SandboxStep = { type: 'sandbox'; key: string; status: ToolStatus }
+export type SandboxStep = { type: 'sandbox'; key: string; status: SandboxStepStatus }
 
 export type Step =
   | SearchStep
@@ -145,14 +148,22 @@ const getToolStatus = (tool: ToolPart): ToolStatus =>
   tool.status === 'running' ? 'wip' : tool.status === 'done' ? 'done' : 'failed'
 
 /** 命令保留超时状态，界面据此显示「已超时」而不是普通失败。 */
-const getCommandStatus = (tool: ToolPart): CommandStep['status'] =>
-  tool.status === 'running'
+const getCommandStatus = (tool: ToolPart, stoppedReply: boolean): CommandStep['status'] => {
+  if (stoppedReply && tool.status === 'error' && tool.exitCode === null) {
+    return 'stopped'
+  }
+  return tool.status === 'running'
     ? 'wip'
     : tool.status === 'timeout'
       ? 'timeout'
       : tool.status === 'done'
         ? 'done'
         : 'failed'
+}
+
+/** 回复被停止时，没收到结果的沙箱文件步骤显示为中立状态，而不是失败。 */
+const getSandboxStepStatus = (tool: ToolPart, stoppedReply: boolean): SandboxStepStatus =>
+  stoppedReply && tool.status === 'error' ? 'stopped' : getToolStatus(tool)
 
 /** 工具调用参数的字段，不是字符串时按没有处理。 */
 const getInputText = (input: JsonValue, key: string): string | null => {
@@ -261,6 +272,7 @@ const joinTextBlocks = (
 }
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
+  const stoppedReply = reply.status === 'stopped'
   const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
   for (const block of reply.blocks) {
     if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
@@ -358,7 +370,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           type: 'command',
           key: block.toolCallId,
           command: getInputText(block.input, 'command') ?? '',
-          status: getCommandStatus(block),
+          status: getCommandStatus(block, stoppedReply),
           exitCode: block.exitCode,
           durationMs: block.durationMs,
           output: block.output,
@@ -372,13 +384,17 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           key: block.toolCallId,
           tool: block.tool,
           path: getInputText(block.input, 'path') ?? (block.tool === 'list_dir' ? '.' : ''),
-          status: getToolStatus(block),
+          status: getSandboxStepStatus(block, stoppedReply),
         })
         return
       }
       if (block.tool === 'create_sandbox') {
         flushPreamble()
-        steps.push({ type: 'sandbox', key: block.toolCallId, status: getToolStatus(block) })
+        steps.push({
+          type: 'sandbox',
+          key: block.toolCallId,
+          status: getSandboxStepStatus(block, stoppedReply),
+        })
         return
       }
       // 联网工具映射到搜索和浏览步骤。

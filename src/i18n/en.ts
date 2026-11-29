@@ -123,6 +123,7 @@ export const en = {
   commandTimedOut: 'Timed out',
   commandExitCode: 'Exit code {code}',
   commandFailed: 'Command failed',
+  commandStopped: 'Stopped',
   fileStepFailed: 'Failed',
   sandboxStep: 'Creating sandbox',
   backupInvalidJson: 'The file is not valid JSON.',
