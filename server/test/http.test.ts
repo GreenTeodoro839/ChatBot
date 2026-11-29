@@ -46,6 +46,7 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   ],
   search: null,
   fetch: { provider: 'deepseek' },
+  sandbox: { image: 'chatbot-sandbox:local', pidsLimit: 1024, idleMs: 1_800_000 },
   limits: {},
   ...overrides,
 })

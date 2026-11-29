@@ -66,6 +66,11 @@ providers: []
   assert.equal(config.staticDir, null)
   assert.equal(config.search, null)
   assert.deepEqual(config.fetch, { provider: 'deepseek' })
+  assert.deepEqual(config.sandbox, {
+    image: 'chatbot-sandbox:local',
+    pidsLimit: 1024,
+    idleMs: 1_800_000,
+  })
   assert.deepEqual(config.limits, {})
   assert.deepEqual(config.listen, { host: '0.0.0.0', port: 1234 })
 })
@@ -259,6 +264,62 @@ limits:
 providers: []
 `)
   await assert.rejects(loadConfig(badSteps), /limits\.maxSteps/)
+})
+
+test('sandbox 一节缺省时用默认值，写了的项覆盖默认值', async () => {
+  const defaults = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers: []
+`)
+  )
+  assert.deepEqual(defaults.sandbox, {
+    image: 'chatbot-sandbox:local',
+    pidsLimit: 1024,
+    idleMs: 1_800_000,
+  })
+
+  const custom = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+sandbox:
+  image: my-sandbox:latest
+  memoryMb: 2048
+  cpus: 1.5
+  pidsLimit: 256
+  idleMs: 60000
+providers: []
+`)
+  )
+  assert.deepEqual(custom.sandbox, {
+    image: 'my-sandbox:latest',
+    memoryMb: 2048,
+    cpus: 1.5,
+    pidsLimit: 256,
+    idleMs: 60000,
+  })
+})
+
+test('sandbox 的数值项校验类型和范围', async () => {
+  for (const [section, label] of [
+    ['image: ""', /sandbox\.image/],
+    ['memoryMb: 0', /sandbox\.memoryMb/],
+    ['cpus: 0', /sandbox\.cpus/],
+    ['cpus: abc', /sandbox\.cpus/],
+    ['pidsLimit: -1', /sandbox\.pidsLimit/],
+    ['idleMs: 1.5', /sandbox\.idleMs/],
+  ] as const) {
+    const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+sandbox:
+  ${section}
+providers: []
+`)
+    await assert.rejects(loadConfig(file), label)
+  }
 })
 
 test('search 从文件或环境变量读密钥，缺失时算作未配置', async () => {

@@ -81,6 +81,18 @@ providers:
 #   # apiKeyFile: /tmp/api.key
 #   # apiKeyEnv: DEEPSEEK_FETCH_API_KEY
 
+# 沙箱容器。整节不写时用下面的默认值。先用 pnpm sandbox:build 构建镜像。
+# sandbox:
+#   # 镜像名。镜像不存在时沙箱不可用，/api/models 里 sandbox.reason 报 image。
+#   image: chatbot-sandbox:local
+#   # 内存上限（MB）和 CPU 上限，不写时不限。
+#   # memoryMb: 2048
+#   # cpus: 2
+#   # 进程数上限，默认 1024。
+#   # pidsLimit: 1024
+#   # 这么久没有使用就停掉容器（不删除），单位毫秒，默认 1800000（30 分钟）。
+#   # idleMs: 1800000
+
 # 各类上限。
 limits:
   # 单次回答的输出上限，不写时用模型自己的 maxTokens。

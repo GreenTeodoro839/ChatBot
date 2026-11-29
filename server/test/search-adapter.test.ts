@@ -36,6 +36,7 @@ const makeConfig = (options: ConfigOptions): Config => ({
     provider: options.fetch ?? 'deepseek',
     apiKey: 'fetchKey' in options ? options.fetchKey : 'fetch-key',
   },
+  sandbox: { image: 'chatbot-sandbox:local', pidsLimit: 1024, idleMs: 1_800_000 },
   limits: {},
 })
 

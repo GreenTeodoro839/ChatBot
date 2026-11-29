@@ -91,6 +91,24 @@ export type LimitsConfig = {
   maxSteps?: number
 }
 
+/** 沙箱容器。整节可以不写，用下面的默认值。 */
+export type SandboxConfig = {
+  /** 沙箱镜像，先用 pnpm sandbox:build 构建 */
+  image: string
+  /** 内存上限（MB），不写时不限 */
+  memoryMb?: number
+  /** CPU 上限，不写时不限 */
+  cpus?: number
+  /** 进程数上限 */
+  pidsLimit: number
+  /** 这么久没用就停掉容器，单位毫秒 */
+  idleMs: number
+}
+
+export const DEFAULT_SANDBOX_IMAGE = 'chatbot-sandbox:local'
+export const DEFAULT_SANDBOX_PIDS_LIMIT = 1024
+export const DEFAULT_SANDBOX_IDLE_MS = 30 * 60_000
+
 export type Config = {
   /** 配置文件自身的绝对路径 */
   path: string
@@ -104,6 +122,7 @@ export type Config = {
   /** null 表示没有配置联网搜索 */
   search: SearchConfig | null
   fetch: FetchConfig
+  sandbox: SandboxConfig
   limits: LimitsConfig
 }
 
@@ -168,6 +187,13 @@ const expectPositiveInt = (value: unknown, label: string): number => {
 const expectNumber = (value: unknown, label: string): number => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     throw new ConfigError(`配置项 ${label} 必须是非负数`)
+  }
+  return value
+}
+
+const expectPositiveNumber = (value: unknown, label: string): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new ConfigError(`配置项 ${label} 必须是正数`)
   }
   return value
 }
@@ -358,6 +384,40 @@ const parseFetch = async (
   }
 }
 
+const defaultSandbox = (): SandboxConfig => ({
+  image: DEFAULT_SANDBOX_IMAGE,
+  pidsLimit: DEFAULT_SANDBOX_PIDS_LIMIT,
+  idleMs: DEFAULT_SANDBOX_IDLE_MS,
+})
+
+const parseSandbox = (value: unknown): SandboxConfig => {
+  if (value === undefined || value === null) {
+    return defaultSandbox()
+  }
+  const sandbox = expectRecord(value, 'sandbox')
+  const result: SandboxConfig = {
+    image:
+      sandbox.image === undefined
+        ? DEFAULT_SANDBOX_IMAGE
+        : expectString(sandbox.image, 'sandbox.image'),
+    pidsLimit:
+      sandbox.pidsLimit === undefined
+        ? DEFAULT_SANDBOX_PIDS_LIMIT
+        : expectPositiveInt(sandbox.pidsLimit, 'sandbox.pidsLimit'),
+    idleMs:
+      sandbox.idleMs === undefined
+        ? DEFAULT_SANDBOX_IDLE_MS
+        : expectPositiveInt(sandbox.idleMs, 'sandbox.idleMs'),
+  }
+  if (sandbox.memoryMb !== undefined) {
+    result.memoryMb = expectPositiveInt(sandbox.memoryMb, 'sandbox.memoryMb')
+  }
+  if (sandbox.cpus !== undefined) {
+    result.cpus = expectPositiveNumber(sandbox.cpus, 'sandbox.cpus')
+  }
+  return result
+}
+
 const parseCost = (value: unknown, label: string): ModelCost => {
   const cost = expectRecord(value, label)
   return {
@@ -494,6 +554,7 @@ export const loadConfig = async (
     root.staticDir === undefined ? null : resolvePath(configDir, root.staticDir, 'staticDir')
   const auth = await parseAuth(root.auth, configDir, env)
   const search = await parseSearch(root.search, configDir, env)
+  const sandbox = parseSandbox(root.sandbox)
   const fetchSectionPresent = root.fetch !== undefined && root.fetch !== null
   let fetch = await parseFetch(root.fetch, configDir, env)
   // 读网页沿用搜索密钥的条件：fetch 自己没写，且搜索用的也是 DeepSeek 的密钥
@@ -552,5 +613,16 @@ export const loadConfig = async (
     throw new ConfigError(`无法创建 dataDir ${dataDir}`)
   }
 
-  return { path: filePath, listen, dataDir, staticDir, auth, providers, search, fetch, limits }
+  return {
+    path: filePath,
+    listen,
+    dataDir,
+    staticDir,
+    auth,
+    providers,
+    search,
+    fetch,
+    sandbox,
+    limits,
+  }
 }

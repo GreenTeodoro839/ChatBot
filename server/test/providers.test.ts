@@ -31,6 +31,7 @@ const config = (
   providers,
   search,
   fetch,
+  sandbox: { image: 'chatbot-sandbox:local', pidsLimit: 1024, idleMs: 1_800_000 },
   limits: maxTokens === undefined ? {} : { maxTokens },
 })
 
