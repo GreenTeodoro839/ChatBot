@@ -417,6 +417,69 @@ test('tools.py list：不列符号链接，也不进符号链接目录', { skip:
   }
 })
 
+test('tools.py：工作区里的绝对路径按工作区解析', { skip: skipPython }, async () => {
+  assert.ok(python !== null)
+  const workspace = await makeWorkspace()
+  try {
+    await mkdir(path.join(workspace, 'output'))
+    const absolute = path.join(workspace, 'output/ok.txt')
+    await writeFile(absolute, 'hello')
+    const cat = await runTools(python, workspace, ['cat', `--path=${absolute}`])
+    assert.equal(cat.code, 0, cat.stderr)
+    assert.equal(cat.stdout.toString('utf8'), 'hello')
+
+    const read = await runTools(python, workspace, ['read', `--path=${absolute}`])
+    assert.equal(read.code, 0)
+    assert.equal(read.stdout.toString('utf8'), 'hello')
+
+    const written = await runTools(python, workspace, ['write', `--path=${absolute}`], 'new')
+    assert.equal(written.code, 0)
+    assert.equal(await readFile(absolute, 'utf8'), 'new')
+
+    const rootList = await runTools(python, workspace, ['list', `--path=${workspace}`])
+    assert.equal(rootList.code, 0, rootList.stderr)
+    assert.deepEqual(
+      JSON.parse(rootList.stdout.toString('utf8')).map((entry: { path: string }) => entry.path),
+      ['output/ok.txt']
+    )
+    const dirList = await runTools(python, workspace, ['list', `--path=${workspace}/output`])
+    assert.equal(dirList.code, 0)
+    assert.deepEqual(
+      JSON.parse(dirList.stdout.toString('utf8')).map((entry: { path: string }) => entry.path),
+      ['output/ok.txt']
+    )
+
+    // 工作区外面的绝对路径仍按相对工作区根目录处理。
+    const outside = await runTools(python, workspace, ['cat', '--path=/etc/passwd'])
+    assert.equal(outside.code, 3)
+  } finally {
+    await removeWorkspace(workspace)
+  }
+})
+
+test('tools.py list：文件名不是 UTF-8 时跳过它，其余照列', { skip: skipPython }, async () => {
+  assert.ok(python !== null)
+  const workspace = await makeWorkspace()
+  try {
+    await mkdir(path.join(workspace, 'output'))
+    await writeFile(path.join(workspace, 'output/ok.txt'), 'ok')
+    const badName = Buffer.concat([
+      Buffer.from(`${workspace}/output/`),
+      Buffer.from([0x67, 0x62, 0x6b, 0x2d, 0xd6, 0xd0, 0xce, 0xc4, 0x2e, 0x63, 0x73, 0x76]),
+    ])
+    await writeFile(badName, 'x')
+    const result = await runTools(python, workspace, ['list'])
+    assert.equal(result.code, 0, result.stderr)
+    const entries = JSON.parse(result.stdout.toString('utf8')) as { path: string }[]
+    assert.deepEqual(
+      entries.map((entry) => entry.path),
+      ['output/ok.txt']
+    )
+  } finally {
+    await removeWorkspace(workspace)
+  }
+})
+
 test('tools.py：退出码和一行 stderr', { skip: skipPython }, async () => {
   assert.ok(python !== null)
   const missing = await runTools(python, root, ['cat', '--path=does-not-exist'])

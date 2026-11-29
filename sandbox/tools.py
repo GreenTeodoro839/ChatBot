@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """沙箱工作区的小工具，只用标准库，装在容器的 /opt/chatbot/tools.py。
 
-路径一律按 /home/agent/workspace 解析：绝对路径也当成相对工作区根目录，
-`..` 不能越过根目录。环境变量 CHATBOT_SANDBOX_WORKSPACE 只给单元测试用，
-容器里不设置。
+路径一律按 /home/agent/workspace 解析。落在工作区里的绝对路径会去掉工作区
+前缀；其他绝对路径也当成相对工作区根目录。`..` 不能越过根目录。环境变量
+CHATBOT_SANDBOX_WORKSPACE 只给单元测试用，容器里不设置。
 
 子命令：
   cat --path P
@@ -33,7 +33,9 @@ import shutil
 import stat
 import sys
 
-WORKSPACE = os.environ.get("CHATBOT_SANDBOX_WORKSPACE") or "/home/agent/workspace"
+WORKSPACE = os.path.normpath(
+    os.environ.get("CHATBOT_SANDBOX_WORKSPACE") or "/home/agent/workspace"
+)
 READ_MAX_BYTES = 1024 * 1024
 DEFAULT_DEPTH = 3
 DEFAULT_OFFSET = 1
@@ -66,10 +68,17 @@ def resolve(input_path):
         raise ToolError(2, "path 不能为空")
     if "\x00" in input_path:
         raise ToolError(2, "path 不能包含 NUL")
-    relative = input_path
-    # 绝对路径也按工作区根目录解析，避免模型碰容器里的其他位置。
-    while relative.startswith("/"):
-        relative = relative[1:]
+    if input_path == WORKSPACE or input_path == WORKSPACE + "/":
+        return WORKSPACE
+    prefix = WORKSPACE + "/"
+    if input_path.startswith(prefix):
+        # 模型从 pwd/list 里看到的绝对路径，直接对应到工作区里。
+        relative = input_path[len(prefix):]
+    else:
+        relative = input_path
+        # 其他绝对路径按工作区根目录解析，避免模型碰容器里的其他位置。
+        while relative.startswith("/"):
+            relative = relative[1:]
     normalized = os.path.normpath(relative)
     if normalized == ".." or normalized.startswith("../"):
         raise ToolError(2, "path 不能越过工作区根目录")
@@ -99,6 +108,15 @@ def under_uploads(relative):
     return relative == "uploads" or relative.startswith("uploads" + os.sep) or relative.startswith("uploads/")
 
 
+def utf8_encodable(text):
+    """不是合法 UTF-8 的文件名进不了 JSON，也没法通过参数传回来，直接跳过。"""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def entry_record(abs_path, relative):
     info = os.stat(abs_path, follow_symlinks=False)
     return {
@@ -123,6 +141,9 @@ def walk_files(base_abs, depth_left, since, records):
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
+            relative = workspace_relative(entry.path)
+            if not utf8_encodable(relative):
+                continue
             if is_dir:
                 if since is not None:
                     walk_files(entry.path, 0, since, records)
@@ -131,7 +152,6 @@ def walk_files(base_abs, depth_left, since, records):
                 continue
             if not is_file:
                 continue
-            relative = workspace_relative(entry.path)
             if since is not None and under_uploads(relative):
                 continue
             try:
@@ -203,7 +223,9 @@ def command_list(options):
         records = []
     elif stat.S_ISREG(info.st_mode):
         relative = workspace_relative(base)
-        if since is None or (not under_uploads(relative) and int(info.st_mtime_ns // 1_000_000) >= since):
+        if utf8_encodable(relative) and (
+            since is None or (not under_uploads(relative) and int(info.st_mtime_ns // 1_000_000) >= since)
+        ):
             records.append(entry_record(base, relative))
     elif stat.S_ISDIR(info.st_mode):
         walk_files(base, options.depth, since, records)
