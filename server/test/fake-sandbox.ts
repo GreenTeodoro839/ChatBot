@@ -11,6 +11,7 @@ import {
   type ReadOptions,
   type SandboxAvailability,
   type SandboxManager,
+  type SandboxState,
   type WorkspaceEntry,
 } from '../src/sandbox/types.ts'
 
@@ -54,6 +55,12 @@ export class FakeSandboxManager implements SandboxManager {
   readonly stopped: string[] = []
   readonly killed: string[] = []
   readonly execCalls: FakeExecCall[] = []
+  /** beginTurn / endTurn 的调用记录，顺序和传入的一致 */
+  readonly beganTurns: string[] = []
+  readonly endedTurns: string[] = []
+  /** 见过的会话（有容器）和正在运行的会话 */
+  private readonly known = new Set<string>()
+  private readonly running = new Set<string>()
   started = 0
   disposed = 0
 
@@ -89,11 +96,30 @@ export class FakeSandboxManager implements SandboxManager {
     this.disposed += 1
   }
 
-  async ensure(sessionId: string): Promise<void> {
+  async ensure(sessionId: string): Promise<'created' | 'reused'> {
     this.ensured.push(sessionId)
+    const created = this.known.has(sessionId) ? 'reused' : 'created'
+    this.known.add(sessionId)
+    this.running.add(sessionId)
     const dir = workspaceDir(this.opts.userDir, sessionId)
     await mkdir(path.join(dir, 'files'), { recursive: true })
     await mkdir(path.join(dir, 'uploads'), { recursive: true })
+    return created
+  }
+
+  async state(sessionId: string): Promise<SandboxState> {
+    if (!this.known.has(sessionId)) {
+      return 'missing'
+    }
+    return this.running.has(sessionId) ? 'running' : 'stopped'
+  }
+
+  beginTurn(sessionId: string): void {
+    this.beganTurns.push(sessionId)
+  }
+
+  endTurn(sessionId: string): void {
+    this.endedTurns.push(sessionId)
   }
 
   async exec(sessionId: string, command: string, options: ExecOptions): Promise<ExecResult> {
@@ -222,9 +248,12 @@ export class FakeSandboxManager implements SandboxManager {
 
   async stop(sessionId: string): Promise<void> {
     this.stopped.push(sessionId)
+    this.running.delete(sessionId)
   }
 
   async remove(sessionId: string): Promise<void> {
     this.removed.push(sessionId)
+    this.known.delete(sessionId)
+    this.running.delete(sessionId)
   }
 }

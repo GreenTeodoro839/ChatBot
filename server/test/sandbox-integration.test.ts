@@ -59,6 +59,43 @@ const inspectRunning = async (name: string): Promise<boolean | null> => {
 
 const containerOf = (id: string): string => `chatbot-sb-${id}`
 
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+
+/** 用独立标签和 idleMs 建一个管理器，跑完删掉它的容器。 */
+const withManager = async (
+  name: string,
+  idleMs: number,
+  body: (scoped: SandboxManager, session: string) => Promise<void>
+): Promise<void> => {
+  const session = name
+  const scoped = createSandboxManager({ ...options(), idleMs, label: `${label}-${name}` })
+  await scoped.startup()
+  try {
+    await body(scoped, session)
+  } finally {
+    try {
+      await scoped.remove(session)
+    } catch {
+      // 没建过或已经删掉
+    }
+    scoped.dispose()
+  }
+}
+
+const waitUntilStopped = async (session: string, timeoutMs: number): Promise<void> => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if ((await inspectRunning(containerOf(session))) === false) {
+      return
+    }
+    await sleep(100)
+  }
+  assert.equal(await inspectRunning(containerOf(session)), false, '闲置回收没有把容器停掉')
+}
+
 before(async () => {
   if (skip !== false) {
     return
@@ -237,4 +274,67 @@ test('remove 删掉容器', { skip }, async () => {
   assert.equal(await inspectRunning(containerOf(session)), true)
   await manager.remove(session)
   assert.equal(await inspectRunning(containerOf(session)), null)
+})
+
+test('一轮进行中暂停闲置回收，结束后按剩余时间停掉', { skip }, async () => {
+  await withManager('lease-a', 800, async (scoped, leaseSession) => {
+    await scoped.ensure(leaseSession)
+    scoped.beginTurn(leaseSession)
+    await sleep(1500)
+    assert.equal(await inspectRunning(containerOf(leaseSession)), true, '轮次进行中容器被停掉了')
+    scoped.endTurn(leaseSession)
+    await sleep(200)
+    assert.equal(
+      await inspectRunning(containerOf(leaseSession)),
+      true,
+      'endTurn 后还有剩余时间，不应该马上停'
+    )
+    await waitUntilStopped(leaseSession, 4000)
+  })
+})
+
+test('正在执行的命令不会被闲置回收打断', { skip }, async () => {
+  await withManager('lease-b', 600, async (scoped, execSession) => {
+    await scoped.ensure(execSession)
+    const pending = scoped.exec(execSession, 'sleep 1.5; echo 跑完了', { timeoutMs: 10_000 })
+    await sleep(1100)
+    assert.equal(await inspectRunning(containerOf(execSession)), true, '命令跑着时容器被停掉了')
+    const result = await pending
+    assert.equal(result.status, 'done', result.output)
+    assert.match(result.output, /跑完了/)
+  })
+})
+
+test('stop 还没结束时开始的操作会等它结束，再在启动的容器里成功执行', { skip }, async () => {
+  await withManager('lease-c', 60_000, async (scoped, raceSession) => {
+    await scoped.ensure(raceSession)
+    const stopping = scoped.stop(raceSession)
+    const pending = scoped.exec(raceSession, 'echo 停完再跑', { timeoutMs: 10_000 })
+    await stopping
+    const result = await pending
+    assert.equal(result.status, 'done', result.output)
+    assert.equal(result.output.trim(), '停完再跑')
+    assert.equal(await inspectRunning(containerOf(raceSession)), true)
+  })
+})
+
+test('闲置计时暂停而不是清零：endTurn 后按剩下的时间停', { skip }, async () => {
+  await withManager('lease-d', 3000, async (scoped, pauseSession) => {
+    await scoped.ensure(pauseSession)
+    await sleep(1000)
+    scoped.beginTurn(pauseSession)
+    await sleep(3000)
+    assert.equal(await inspectRunning(containerOf(pauseSession)), true)
+    scoped.endTurn(pauseSession)
+    const endedAt = Date.now()
+    await sleep(1200)
+    assert.equal(await inspectRunning(containerOf(pauseSession)), true, '剩余时间没到，容器就停了')
+    let running: boolean | null = true
+    while (Date.now() - endedAt < 2800 && running !== false) {
+      await sleep(50)
+      running = await inspectRunning(containerOf(pauseSession))
+    }
+    // 剩余约 2 秒；如果实现成了「清零重计」，这里 3 秒的计时还没到，会仍然是 running
+    assert.equal(running, false, `endTurn 后 ${Date.now() - endedAt}ms 容器还没停`)
+  })
 })

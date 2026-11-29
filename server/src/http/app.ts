@@ -318,6 +318,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       }
       const turnId = randomUUID()
       turns.register(turnId, controller)
+      // 这一轮的沙箱租约有没有拿到；finally 里据此释放
+      let sandboxTurn = false
       const ping = setInterval(() => {
         void writer.ping()
       }, heartbeatMs)
@@ -367,6 +369,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           requested: request.tools.sandbox,
           history: request.history,
         })
+        // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
+        if (manager !== null && sandboxMode !== 'off') {
+          manager.beginTurn(request.sessionId)
+          sandboxTurn = true
+        }
         const attachments = attachmentsOf(request)
         if (!status.available && (request.tools.sandbox || (await hasNonInlinableFiles(request)))) {
           await emit({
@@ -513,6 +520,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           await emit({ type: 'error', kind: 'internal', message: safe })
         }
       } finally {
+        // done.files 已经列完；正常结束、出错、中止、断开都从这里释放轮次
+        if (sandboxTurn && manager !== null) {
+          manager.endTurn(request.sessionId)
+        }
         clearInterval(ping)
         turns.remove(turnId)
         c.req.raw.signal.removeEventListener('abort', onRequestAbort)

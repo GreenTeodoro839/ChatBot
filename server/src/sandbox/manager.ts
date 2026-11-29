@@ -22,6 +22,7 @@ import type {
   SandboxAvailability,
   SandboxManager,
   SandboxOptions,
+  SandboxState,
   WorkspaceEntry,
 } from './types.ts'
 
@@ -54,10 +55,22 @@ const TOOL_OUTPUT_LIMIT = 16 * 1024 * 1024
 
 type SessionState = {
   timer: NodeJS.Timeout | undefined
+  /** timer 到期的时间，暂停计时时用它算还剩多少 */
+  deadline: number | undefined
+  /** 一轮生成开始时暂停的剩余毫秒，结束时接着计 */
+  pausedRemaining: number | undefined
   /** 正在进行的操作数；闲置计时只在 0 时生效 */
   busy: number
+  /** 正在进行的轮次数；进行中不触发闲置回收 */
+  turns: number
+  /** 这一轮里有没有用过容器。用过的话计时从满格重新开始 */
+  usedDuringTurn: boolean
   /** 创建或启动容器的进行中任务，避免并发执行 docker run */
-  starting: Promise<void> | undefined
+  starting: Promise<'created' | 'reused'> | undefined
+  /** 正在进行的 docker stop；新的操作先等它结束，免得被它顺手杀掉 */
+  stopping: Promise<void> | undefined
+  /** 这个会话有没有过容器。没有过的不安排闲置计时，纯聊天不碰 Docker */
+  hasContainer: boolean
 }
 
 const messageOf = (error: unknown): string =>
@@ -126,7 +139,17 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     if (existing !== undefined) {
       return existing
     }
-    const created: SessionState = { timer: undefined, busy: 0, starting: undefined }
+    const created: SessionState = {
+      timer: undefined,
+      deadline: undefined,
+      pausedRemaining: undefined,
+      busy: 0,
+      turns: 0,
+      usedDuringTurn: false,
+      starting: undefined,
+      stopping: undefined,
+      hasContainer: false,
+    }
     sessions.set(sessionId, created)
     return created
   }
@@ -175,22 +198,29 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     await chmod(output, 0o755)
   }
 
-  const startContainer = async (sessionId: string): Promise<void> => {
+  const startContainer = async (sessionId: string): Promise<'created' | 'reused'> => {
     const state = stateFor(sessionId)
     if (state.starting !== undefined) {
       await state.starting
-      return
+      return 'reused'
     }
-    const task = (async (): Promise<void> => {
+    const task = (async (): Promise<'created' | 'reused'> => {
+      // 闲置回收可能正在 docker stop：先等它结束再 inspect，否则这个操作会撞上停下来的容器。
+      if (state.stopping !== undefined) {
+        await state.stopping
+      }
       const name = containerName(sessionId)
       const current = await inspectState(sessionId)
+      if (current !== 'missing') {
+        state.hasContainer = true
+      }
       if (current === 'running') {
-        return
+        return 'reused'
       }
       if (current === 'stopped') {
         const started = await docker(['start', name], { timeoutMs: DOCKER_TIMEOUT_MS })
         if (started.exitCode === 0) {
-          return
+          return 'reused'
         }
         // 启动的时候容器被删掉了，下面按不存在处理，重建一次。
         if (!isMissingContainer(started)) {
@@ -212,10 +242,12 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
           firstLine(created.stderr.toString('utf8')) || '容器创建失败'
         )
       }
+      state.hasContainer = true
+      return 'created'
     })()
     state.starting = task
     try {
-      await task
+      return await task
     } finally {
       state.starting = undefined
     }
@@ -226,48 +258,112 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
       clearTimeout(state.timer)
       state.timer = undefined
     }
+    state.deadline = undefined
   }
 
-  const scheduleIdle = (sessionId: string): void => {
+  /** docker stop，同时记成这个会话的进行中任务：新的操作会先等它结束。 */
+  const stopContainer = (sessionId: string): Promise<void> => {
+    const state = stateFor(sessionId)
+    const task = (async (): Promise<void> => {
+      const result = await docker(['stop', containerName(sessionId)], {
+        timeoutMs: DOCKER_TIMEOUT_MS,
+      })
+      if (result.exitCode === 0 || isMissingContainer(result)) {
+        return
+      }
+      throw new SandboxError('unavailable', sessionId, firstLine(result.stderr.toString('utf8')))
+    })()
+    state.stopping = task
+    const done = (): void => {
+      if (state.stopping === task) {
+        state.stopping = undefined
+      }
+    }
+    void task.then(done, done)
+    return task
+  }
+
+  const scheduleIdle = (sessionId: string, delayMs = options.idleMs): void => {
     const state = stateFor(sessionId)
     clearTimer(state)
-    if (disposed) {
+    // 从没用过容器的会话不安排回收，纯聊天不会因此调用 docker
+    if (disposed || !state.hasContainer) {
       return
     }
+    const delay = Math.max(0, delayMs)
+    state.deadline = Date.now() + delay
     state.timer = setTimeout(() => {
       state.timer = undefined
-      if (disposed || state.busy > 0) {
+      state.deadline = undefined
+      // 一轮生成或一个操作正在进行时不动容器；endTurn / endUse 会重新安排
+      if (disposed || state.busy > 0 || state.turns > 0) {
         return
       }
       void stopContainer(sessionId).catch((error: unknown) => {
         log(`沙箱闲置回收失败（${sessionId}）：${messageOf(error)}`)
       })
-    }, options.idleMs)
+    }, delay)
     state.timer.unref()
   }
 
   const beginUse = (sessionId: string): void => {
     const state = stateFor(sessionId)
     state.busy += 1
+    // 这一轮里用过容器：轮次结束时从满格重新计
+    if (state.turns > 0) {
+      state.usedDuringTurn = true
+    }
     clearTimer(state)
   }
 
   const endUse = (sessionId: string): void => {
     const state = stateFor(sessionId)
     state.busy = Math.max(0, state.busy - 1)
-    if (state.busy === 0) {
-      scheduleIdle(sessionId)
-    }
-  }
-
-  const stopContainer = async (sessionId: string): Promise<void> => {
-    const result = await docker(['stop', containerName(sessionId)], {
-      timeoutMs: DOCKER_TIMEOUT_MS,
-    })
-    if (result.exitCode === 0 || isMissingContainer(result)) {
+    if (state.busy > 0) {
       return
     }
-    throw new SandboxError('unavailable', sessionId, firstLine(result.stderr.toString('utf8')))
+    if (state.turns > 0) {
+      state.usedDuringTurn = true
+      return
+    }
+    scheduleIdle(sessionId)
+  }
+
+  const beginTurn = (sessionId: string): void => {
+    const state = stateFor(sessionId)
+    if (state.turns === 0) {
+      if (state.timer !== undefined) {
+        // 暂停而不是清零：结束时接着用剩下的这段时间
+        state.pausedRemaining = Math.max(0, (state.deadline ?? Date.now()) - Date.now())
+        clearTimer(state)
+      }
+      state.usedDuringTurn = false
+    }
+    state.turns += 1
+  }
+
+  const endTurn = (sessionId: string): void => {
+    const state = stateFor(sessionId)
+    if (state.turns === 0) {
+      return
+    }
+    state.turns -= 1
+    if (state.turns > 0) {
+      return
+    }
+    const used = state.usedDuringTurn
+    const remaining = state.pausedRemaining
+    state.usedDuringTurn = false
+    state.pausedRemaining = undefined
+    if (state.busy > 0) {
+      // 操作比这一轮活得久，它结束时再安排
+      return
+    }
+    if (used) {
+      scheduleIdle(sessionId)
+    } else if (remaining !== undefined) {
+      scheduleIdle(sessionId, remaining)
+    }
   }
 
   const killSandboxProcesses = async (name: string): Promise<void> => {
@@ -513,9 +609,19 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     sessions.clear()
   }
 
-  const ensure = async (sessionId: string): Promise<void> => {
+  const ensure = async (sessionId: string): Promise<'created' | 'reused'> => {
     assertSession(sessionId)
-    await withContainer(sessionId, async () => {})
+    beginUse(sessionId)
+    try {
+      return await startContainer(sessionId)
+    } finally {
+      endUse(sessionId)
+    }
+  }
+
+  const state = async (sessionId: string): Promise<SandboxState> => {
+    assertSession(sessionId)
+    return inspectState(sessionId)
   }
 
   const exec = async (
@@ -650,6 +756,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     let stderrSample = ''
     let finished = false
     let settled = false
+    let cancelled = false
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined
 
     const finish = (): void => {
@@ -668,6 +775,9 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
         child.stdout?.resume()
       },
       cancel() {
+        // 取消之后不能再 enqueue 或 close，否则 controller 已关闭会抛 ERR_INVALID_STATE。
+        cancelled = true
+        controller = undefined
         child.kill('SIGKILL')
         finish()
       },
@@ -678,11 +788,19 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
 
     return await new Promise<ReadableStream<Uint8Array>>((resolve, reject) => {
       child.stdout?.on('data', (chunk: Buffer) => {
+        if (cancelled) {
+          return
+        }
         if (!settled) {
           settled = true
           resolve(stream)
         }
-        controller?.enqueue(new Uint8Array(chunk))
+        try {
+          controller?.enqueue(new Uint8Array(chunk))
+        } catch {
+          // 流已经被取消或出错关闭，丢掉这段数据。
+          return
+        }
         if ((controller?.desiredSize ?? 1) <= 0) {
           child.stdout?.pause()
         }
@@ -718,6 +836,9 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
             reject(toolFailure(target, failure))
           }
         }
+        if (cancelled) {
+          return
+        }
         try {
           controller?.close()
         } catch {
@@ -732,7 +853,6 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     clearTimer(stateFor(sessionId))
     await stopContainer(sessionId)
   }
-
   const remove = async (sessionId: string): Promise<void> => {
     assertSession(sessionId)
     clearTimer(stateFor(sessionId))
@@ -750,6 +870,9 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     startup,
     dispose,
     ensure,
+    state,
+    beginTurn,
+    endTurn,
     exec,
     kill,
     readFile,

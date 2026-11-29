@@ -36,7 +36,7 @@ export type SandboxOptions = {
   cpus?: number
   /** 进程数上限 */
   pidsLimit: number
-  /** 这么久没有使用就 docker stop */
+  /** 这么久没有使用就 docker stop。一轮生成进行中暂停计时 */
   idleMs: number
   /** 收集命令输出的上限（字节），超过时保留开头和结尾 */
   maxOutputBytes: number
@@ -133,6 +133,9 @@ export type ReadOptions = {
   limit?: number
 }
 
+/** 容器现在的状态 */
+export type SandboxState = 'running' | 'stopped' | 'missing'
+
 export type SandboxManager = {
   /** Docker 能不能用、镜像在不在。调用方负责缓存，不要每次请求都查 */
   availability: () => Promise<SandboxAvailability>
@@ -140,8 +143,18 @@ export type SandboxManager = {
   startup: () => Promise<void>
   /** 进程退出前调用：清掉闲置计时器。不停容器，下次启动时 startup 会停 */
   dispose: () => void
-  /** 现在就启动容器（没创建就创建，停了就启动），并算作一次使用。其余操作用到时也会自己启动 */
-  ensure: (sessionId: string) => Promise<void>
+  /**
+   * 现在就启动容器（没创建就创建，停了就启动），并算作一次使用。其余操作用到时也会自己启动。
+   * created：这次是新建的，工作区里只有 uploads/。
+   * reused：启动了停着的容器，或者它本来就在运行，里面的文件都还在。
+   */
+  ensure: (sessionId: string) => Promise<'created' | 'reused'>
+  /** 容器现在的状态。只查看，不启动 */
+  state: (sessionId: string) => Promise<SandboxState>
+  /** 一轮生成开始。这一轮可能用到沙箱：进行中不触发闲置回收，闲置计时暂停，结束后接着计 */
+  beginTurn: (sessionId: string) => void
+  /** 一轮生成结束，正常结束、出错、中止都算 */
+  endTurn: (sessionId: string) => void
   /** 容器没启动时先启动。Docker 层面的问题抛 SandboxError（unavailable），命令自己退出码不是 0 不算 */
   exec: (sessionId: string, command: string, options: ExecOptions) => Promise<ExecResult>
   /** 杀掉这个对话沙箱里的全部进程。容器没在运行时什么也不做 */
