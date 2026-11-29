@@ -44,7 +44,7 @@ const updateBlock = (
  * 把一条流式事件合并进回复。index 是块在一轮里的序号，用 blockIndexes 映射到 blocks 的位置；
  * 思考块的用时由 thinking_start / thinking_end 的时间算出来。
  * tool_start 新建工具块，tool_update 只追加输出，tool_end 补上结束状态和结果；
- * index 对不上的工具事件跳过。未知事件和 memory 也跳过。
+ * index 对不上的工具事件跳过。未知事件也跳过。
  */
 export const applyEvent = (
   reply: AssistantMessage,
@@ -180,7 +180,6 @@ export const applyEvent = (
         files: event.files,
       }
     default:
-      // memory 留给 M5 处理。
       return next
   }
 }

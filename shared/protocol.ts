@@ -178,15 +178,22 @@ export type OutputFile = {
   mtime: number
 }
 
-export type MemoryCategory = 'profile' | 'preference' | 'work' | 'other'
-
+/** 用户在设置里手动保存的一条记忆。模型不写入记忆，见 doc/plan/16-m5-memory.md。 */
 export type MemoryEntry = {
   id: string
   text: string
-  category: MemoryCategory
-  source: 'auto' | 'manual'
   createdAt: number
   updatedAt: number
+}
+
+/** `GET /api/memory` 和 `POST /api/memory` 的响应。 */
+export type MemoryResponse = {
+  entries: MemoryEntry[]
+}
+
+/** `POST /api/memory` 和 `PATCH /api/memory/:id` 的请求体。 */
+export type MemoryTextRequest = {
+  text: string
 }
 
 /** SSE 的每条 data。`index` 是这一块在一轮回答里的序号，一轮之内连续递增。 */
@@ -232,7 +239,5 @@ export type ChatEvent =
       /** 本轮在工作区里新增或修改的文件 */
       files: OutputFile[]
     }
-  /** 这一轮改变了用户记忆。在 done 之后发送 */
-  | { type: 'memory'; added: MemoryEntry[]; updated: MemoryEntry[]; deleted: string[] }
   /** 出错，流随即结束 */
   | { type: 'error'; kind: ChatErrorKind; message: string }

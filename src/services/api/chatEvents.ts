@@ -128,13 +128,6 @@ export const readChatEvent = (value: unknown): ChatEvent | null => {
         replay: asArray(event.replay, type) as Record<string, unknown>[],
         files: asArray(event.files, type) as { path: string; size: number; mtime: number }[],
       }
-    case 'memory':
-      return {
-        type,
-        added: asArray(event.added, type) as never,
-        updated: asArray(event.updated, type) as never,
-        deleted: asArray(event.deleted, type) as never,
-      }
     case 'error': {
       if (!isChatErrorKind(event.kind)) {
         fail(type)
