@@ -65,14 +65,6 @@ export const useSpeechAvailable = () =>
 export const useWebSearchAvailable = () =>
   useCapabilities((state) => state.models?.web.available ?? false)
 
-/** 沙箱是否可用；不可用时 reason 说明是 Docker 没运行还是镜像没构建 */
-export type SandboxAvailability = ModelsResponse['sandbox']
-
-const SANDBOX_UNAVAILABLE: SandboxAvailability = { available: false, reason: null }
-
-export const useSandboxAvailability = (): SandboxAvailability =>
-  useCapabilities((state) => state.models?.sandbox ?? SANDBOX_UNAVAILABLE)
-
 const reconcileDefaultModel = (models: ModelsResponse) => {
   const current = useSettings.getState().defaultModel
   const selected = resolveSelectedModel(models, current)

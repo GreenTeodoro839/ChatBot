@@ -290,7 +290,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 /** 按当前模型和开关创建回复占位；形状和后端存下的一致。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, thinkingLevel, search, sandbox } = useSettings.getState()
+  const { thinking, thinkingLevel, search } = useSettings.getState()
   const models = useCapabilities.getState().models
   const model = getSelectedModelInfo()
   const thinkingState = getThinkingState(model, thinking, thinkingLevel)
@@ -301,7 +301,6 @@ const createReply = (): AssistantMessage => {
     model: model ? { provider: model.provider, id: model.id } : null,
     thinking: thinkingState.reasoning !== 'off',
     search: search && models?.web.available === true,
-    sandbox: sandbox && models?.sandbox.available === true,
     replay: null,
     status: 'pending',
     blocks: [],
@@ -326,7 +325,6 @@ const buildTurnSettings = (reply: AssistantMessage): TurnSettings | null => {
     reasoning,
     tools: {
       web: reply.search === true && models?.web.available === true,
-      sandbox: reply.sandbox === true && models?.sandbox.available === true,
     },
     client: {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',

@@ -1,17 +1,15 @@
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
-  IconCodeOutline14,
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSandbox, setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { setSearch, setThinking, useSettings } from '../../services/settings.js'
 import {
   getThinkingState,
-  useSandboxAvailability,
   useSelectedModel,
   useWebSearchAvailable,
 } from '../../services/capabilities.js'
@@ -68,8 +66,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
   const webSearchAvailable = useWebSearchAvailable()
-  const sandbox = useSettings((state) => state.sandbox)
-  const sandboxAvailability = useSandboxAvailability()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
@@ -160,13 +156,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const searchTooltip = webSearchAvailable
     ? t('deactivatedSearchTooltip')
     : t('searchUnavailableTooltip')
-  const sandboxTooltip = sandboxAvailability.available
-    ? t('sandboxTooltip')
-    : t(
-        sandboxAvailability.reason === 'image'
-          ? 'sandboxUnavailableImage'
-          : 'sandboxUnavailableDocker'
-      )
 
   const send = () => {
     if (
@@ -272,26 +261,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             >
               <IconGlobeLanguageOutline14 />
               <span className={styles.toggleLabel}>{t('search')}</span>
-            </button>
-          </Tooltip>
-          <Tooltip content={sandboxTooltip}>
-            <button
-              type="button"
-              className={clsx(
-                styles.toggle,
-                sandbox && sandboxAvailability.available && styles.selected
-              )}
-              aria-label={
-                sandboxAvailability.available
-                  ? t('sandboxSwitch')
-                  : `${t('sandboxSwitch')}：${sandboxTooltip}`
-              }
-              aria-pressed={sandbox && sandboxAvailability.available}
-              disabled={!sandboxAvailability.available}
-              onClick={() => setSandbox(!sandbox)}
-            >
-              <IconCodeOutline14 />
-              <span className={styles.toggleLabel}>{t('sandboxSwitch')}</span>
             </button>
           </Tooltip>
         </div>
