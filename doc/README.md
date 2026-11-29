@@ -21,6 +21,7 @@
 | [plan/16-m5-memory.md](plan/16-m5-memory.md)                 | M5 用户级记忆                                                | 做 M5 时                           |
 | [plan/17-m6-wrap-up.md](plan/17-m6-wrap-up.md)               | M6 收尾                                                      | 做 M6 时                           |
 | [plan/18-on-demand-loading.md](plan/18-on-demand-loading.md) | 按需加载：沙箱的三种模式、文本附件内联、提示词和实测         | 改工具声明、系统提示词或附件处理时 |
+| [plan/19-backend-sessions.md](plan/19-backend-sessions.md)   | 对话由后端掌管：只传操作、断开不中止、接上实时输出           | 改聊天流程、流的处理或保存时机时   |
 | [plan/20-verification.md](plan/20-verification.md)           | 整体验证清单                                                 | 每个里程碑结束时，以及全部完成后   |
 | [plan/21-risks.md](plan/21-risks.md)                         | 已知风险和应对                                               | 实现中碰到对应问题时               |
 

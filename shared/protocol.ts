@@ -3,6 +3,8 @@
  * 前端导入写 `.js` 后缀（rspack 解析到 `.ts`），后端写 `.ts` 后缀。字段说明见 doc/plan/02-protocol.md。
  */
 
+import type { UserMessage } from './session.js'
+
 export type JsonValue =
   | null
   | boolean
@@ -100,6 +102,43 @@ export type UpdateImportTypesRequest = {
   /** 附件 id 到 MIME 的对应；这里没有的附件改成空字符串 */
   types: Record<string, string>
   sessionIds: string[]
+}
+
+/** 一轮生成用的设置。前端每次操作都带上。 */
+export type TurnSettings = {
+  model: ModelRef
+  reasoning: ReasoningLevel
+  tools: { web: boolean; sandbox: boolean }
+  client: { timeZone: string; locale: string; reminder: string }
+}
+
+/**
+ * `POST /api/chat` 的请求体：用户的一次操作。前端不传历史，后端从存着的会话里取。
+ * 提问的消息 id 和占位回复的 id 由前端生成并带上，本地的乐观更新和后端存下的一致。
+ */
+export type ChatCommand = TurnSettings &
+  (
+    | { op: 'send'; sessionId: string; question: UserMessage; replyId: string }
+    | { op: 'regenerate'; sessionId: string; messageId?: string; replyId: string }
+    | {
+        op: 'edit'
+        sessionId: string
+        /** 被编辑的提问 */
+        messageId: string
+        /** 编辑后的新提问，沿用原来的附件 */
+        question: UserMessage
+        replyId: string
+      }
+  )
+
+/** `POST /api/sessions/:id/select`：切换消息版本。 */
+export type SelectVersionRequest = {
+  messageId: string
+}
+
+/** `POST /api/imports/:id/commit` 的请求体。`replace` 为 false 时只补后端没有的会话。 */
+export type CommitImportRequest = {
+  replace?: boolean
 }
 
 /** 聊天请求和流式事件 */

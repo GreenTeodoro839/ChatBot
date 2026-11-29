@@ -6,11 +6,11 @@
 
 ```
 浏览器（chat-demo 前端，改造）
-  │ 同源 /api/*：登录、会话读写、附件、SSE 聊天流、文件下载
+  │ 同源 /api/*：登录、读会话、用户操作、附件、SSE 聊天流、文件下载
   ▼
 后端 server/（Node 26 原生运行 TypeScript，HTTP 框架用 Hono，不打包）
   ├ 模型层   @earendil-works/pi-ai
-  ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答
+  ├ 循环     流式调模型 → 执行工具 → 回传结果 → 直到给出回答；一轮在后端跑完，回复写进会话
   ├ 工具     web_search / web_fetch（后端可选，见 15-web-backends.md）
   │          bash / list_dir / read_file / write_file（沙箱）
   │          remember（用户记忆）
@@ -25,6 +25,8 @@
 | ----------------------- | ------------------------------------------------------------ |
 | `src/`                  | 前端（React 18.3、zustand、rspack），在 chat-demo 基础上改造 |
 | `shared/protocol.ts`    | 前后端共用的协议类型，只有类型                               |
+| `shared/session.ts`     | 会话、消息的类型和消息树的操作，前后端共用的纯函数           |
+| `shared/reply.ts`       | 把流式事件合并进回复、拼历史的纯函数，前后端共用             |
 | `server/`               | 后端                                                         |
 | `server/src/http/`      | Hono 应用、请求体、静态文件、SSE                             |
 | `server/src/auth.ts`    | 口令登录                                                     |

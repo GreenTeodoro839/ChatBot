@@ -6,34 +6,31 @@
 
 ## 聊天请求
 
+`POST /api/chat` 的请求体是用户的一次操作。前端不传历史：会话存在后端，历史由后端从存着的会话里取。有哪几种操作、后端各自做什么，见 [19-backend-sessions.md](19-backend-sessions.md)。类型是 `shared/protocol.ts` 里的 `ChatCommand` 和 `TurnSettings`。
+
 ```ts
-type ChatRequest = {
-  sessionId: string
-  replyId: string
-  model: { provider: string; id: string }
-  reasoning: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  tools: { web: boolean; sandbox: boolean }
-  client: { timeZone: string; locale: string; reminder: string }
-  history: ChatTurn[]
-  question: ChatQuestion
-}
-
-type ChatTurn = {
-  user: ChatQuestion
-  assistant: { replay: ReplayItem[] | null; text: string } | null
-}
-
-type ChatQuestion = {
-  text: string
-  images: { fileId: string; mimeType: string }[]
-  files: { fileId: string; name: string; size: number }[]
-}
+type ChatCommand = TurnSettings &
+  (
+    | { op: 'send'; sessionId: string; question: UserMessage; replyId: string }
+    | { op: 'regenerate'; sessionId: string; messageId?: string; replyId: string }
+    | {
+        op: 'edit'
+        sessionId: string
+        /** 被编辑的提问 */
+        messageId: string
+        /** 编辑后的新提问，沿用原来的附件 */
+        question: UserMessage
+        replyId: string
+      }
+  )
 ```
 
-- `history` 是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时，前端传截断后的路径，和现在 `regenerateReply`、`editMessage` 的做法一致。
+- 提问的消息 id 和占位回复的 id 由前端生成并带上，本地的乐观更新和后端存下的一致。占位回复的形状两边也一样：`{ id, role: 'assistant', createdAt, model, thinking, search, sandbox, replay: null, status: 'pending', blocks: [] }`，其中 `thinking` 是 `reasoning` 不是 `'off'`，`search` 和 `sandbox` 取自 `tools`。
+- 历史是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时取截断后的路径，和原来前端的做法一致。
 - 没有走完的轮次（出错、中途停止）`replay` 为 `null`，后端只用 `text` 重建上下文。
 - `client.reminder` 是前端用 `createLatestReminder()` 算出来的一行字：日期、星期、位置、平台、语言。后端原样放进系统提示词，这样地区数据不用搬到后端。
 - `reasoning` 是 `'off'` 时，后端不传推理档位。开关打开时带用户选的档位。没选过时是 `GET /api/models` 里这个模型的 `levels[0]`，后端按 high、medium、low 的优先顺序排。
+- 请求不合法返回 400。这个会话已有一轮在生成返回 409。`regenerate` 和 `edit` 的会话不存在返回 404，消息不在当前路径上返回 400。这些都是普通的 HTTP 状态码，在开流之前给出。
 
 ## 流式事件
 
@@ -56,7 +53,7 @@ type ChatQuestion = {
 - `index` 在一轮之内连续递增。pi-ai 每次调模型给出的 `contentIndex` 都从 0 开始，后端要换算。
 - `done.stopReason` 有三种。`end_turn` 是模型给出了回答，`max_tokens` 是达到输出上限，`max_steps` 是达到单轮步数上限。达到步数上限，或者模型的输出被截断却带着工具调用时，后端再调一次模型让它直接给出结论，说明写在工具结果里，工具定义不撤（原因见 [12-m2-tools-search.md](12-m2-tools-search.md) 的「联网关着时」）。
 - `done.files` 是本轮在工作区里新增或修改的文件，每项是 `{ path, size, mtime }`。
-- 用户点停止或断开连接时，后端中止这一轮，流直接结束，不发 `done`，前端把回复标成已停止。停止也可以走 `POST /api/chat/:turnId/stop`，因为反向代理不一定把浏览器的断开及时传到后端。
+- 这一轮在后端跑完，浏览器断开不影响它。用户点停止时后端才中止这一轮：流直接结束，不发 `done`，回复记成已停止并写进会话。停止走 `POST /api/chat/:turnId/stop`。断开、刷新之后怎么接上见 [19-backend-sessions.md](19-backend-sessions.md)。
 - `error.kind` 有这几种：`model_not_found`、`provider_unconfigured`、`provider_auth`、`rate_limited`、`provider_error`、`network`、`context_overflow`、`bad_request`、`sandbox_unavailable`、`search_unavailable`、`internal`。
 - HTTP 状态码 401 只表示需要登录本站。模型供应商的鉴权失败走流里的 `error`，`kind` 是 `provider_auth`。
 
@@ -89,7 +86,7 @@ M3 起有沙箱的五个工具，什么时候声明给模型见 [18-on-demand-lo
 - 模型的输出块：正文、带签名的思考块、工具调用（含签名）。
 - 工具结果：`{ role: 'toolResult', toolCallId, toolName, content, isError }`，内容在产生时就已截断，搜索摘要 800 字，网页正文约 32 KB。
 
-前端把它当作不透明数据存在 `AssistantMessage.replay` 上，下次请求原样带回。后端用它重建 `Context.messages`，签名不会丢，Anthropic、Gemini 这些要求回传思考签名的接口也能续上。前端不需要理解里面的内容。
+后端把它存在会话里那条回复的 `replay` 上，下一轮原样带回，用它重建 `Context.messages`，签名不会丢，Anthropic、Gemini 这些要求回传思考签名的接口也能续上。前端把它当作不透明数据，不需要理解里面的内容。
 
 有一个例外：这一轮联网关着时，用过工具的历史轮次只用 `text` 重建，不回放工具块。所以 `ChatTurn.assistant.text` 不能省，要和回答的正文一致（不带 `[citation:N]`）。
 
@@ -102,11 +99,12 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 | `GET /api/status`                                                                                                    | 登录状态 `{ authRequired, loggedIn }`。没配口令时 `authRequired` 为 false，所有接口都不需要登录                                                                                                   |
 | `POST /api/auth/login`、`POST /api/auth/logout`                                                                      | 登录、登出                                                                                                                                                                                        |
 | `POST /api/chat/:turnId/stop`                                                                                        | 停止一轮生成                                                                                                                                                                                      |
+| `GET /api/sessions/:id/stream`                                                                                       | 接上这个会话正在进行的生成，SSE。没有进行中的一轮时返回 404，见 [19-backend-sessions.md](19-backend-sessions.md)                                                                                  |
 | `GET /api/models`                                                                                                    | 供应商和模型列表，以及搜索、沙箱、语音是否可用。每个模型带 `levels`（支持的思考档位）、`canDisable`（思考能否关掉）、`available`（密钥是否配齐），形状见 `shared/protocol.ts` 的 `ModelsResponse` |
 | `GET /api/sessions`                                                                                                  | 会话摘要列表                                                                                                                                                                                      |
-| `GET /api/sessions/:id`                                                                                              | 读取整份会话和版本号                                                                                                                                                                              |
-| `PUT /api/sessions/:id`                                                                                              | 整份保存，带版本号                                                                                                                                                                                |
-| `PATCH /api/sessions/:id`                                                                                            | 改标题                                                                                                                                                                                            |
+| `GET /api/sessions/:id`                                                                                              | 读取整份会话，不存在时返回 404                                                                                                                                                                    |
+| `POST /api/sessions/:id/select`                                                                                      | 切换消息版本，返回改完的会话                                                                                                                                                                      |
+| `PATCH /api/sessions/:id`                                                                                            | 改标题，不存在时返回 404                                                                                                                                                                          |
 | `DELETE /api/sessions/:id`                                                                                           | 删除会话，同时清理附件、沙箱容器和工作区                                                                                                                                                          |
 | `PUT /api/files/:id`、`GET /api/files/:id`                                                                           | 附件内容                                                                                                                                                                                          |
 | `POST /api/imports` 及其下的 `sessions`、`files`、`commit`                                                           | 导入历史用的暂存区，见 [14-m4-storage.md](14-m4-storage.md)                                                                                                                                       |
@@ -116,11 +114,11 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 
 ### 会话存储
 
-M4 起会话存在服务器上。规则、导入的接口和前端的对应实现见 [14-m4-storage.md](14-m4-storage.md)。协议类型是 `shared/protocol.ts` 里的 `SessionSummary`、`StoredSession`、`SaveSessionResponse`、`RenameSessionRequest`、`CreateImportResponse`、`UpdateImportTypesRequest`。
+M4 起会话存在服务器上，由后端掌管。存储的规则和导入的接口见 [14-m4-storage.md](14-m4-storage.md)，操作和一轮生成的过程见 [19-backend-sessions.md](19-backend-sessions.md)。
 
-- `rev` 是版本号。没存过的会话是 0，每次保存成功后加一。`PUT` 带的 `rev` 和服务器上的不一致返回 412，会话删掉后的 10 分钟内返回 410。
-- `PATCH` 只改标题，不动版本号。
-- 同一个会话已有一轮在生成时，`POST /api/chat` 返回 409。
+- 前端只发操作，不发整份会话，没有版本号。
+- `GET /api/sessions/:id/stream` 接上这个会话进行中的一轮，事件从头重发。没有进行中的一轮时返回 404。
+- 同一个会话同一时间只允许一轮生成。
 
 ### 附件
 
