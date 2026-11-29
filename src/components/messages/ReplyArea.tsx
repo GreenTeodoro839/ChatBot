@@ -61,6 +61,8 @@ const useTicker = (active: boolean, interval: number) => {
  * 开启深度思考时带可折叠的标题（正在思考 / 正在搜索 / 正在浏览网页 / 已思考（用时 N 秒））；
  * 未开启时，有两个或以上的工具步骤才有标题（正在处理 / 已完成 / 已停止），
  * 否则直接列出步骤（如普通搜索的「已阅读 N 个网页」）。
+ * 区域默认展开：生成中的回答一直展开；有正文的回答结束后默认折叠，没有正文就结束的（被停止或出错）保持展开。
+ * 点击标题后的选择优先于默认，直到组件卸载。
  */
 export const ReplyArea = memo(function ReplyArea({
   sessionId,
@@ -77,7 +79,8 @@ export const ReplyArea = memo(function ReplyArea({
   hasResponse: boolean
 }) {
   useTranslate()
-  const [open, setOpen] = useState(true)
+  // 没点过时按状态定：生成中、或没有正文就结束的回答展开，有正文的回答结束后折叠；点过之后以用户的选择为准。
+  const [choice, setChoice] = useState<boolean | null>(null)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
@@ -90,10 +93,11 @@ export const ReplyArea = memo(function ReplyArea({
       ? getAreaTitle(view, streaming, Date.now(), hasResponse, thinking)
       : null
   const stopped = !streaming && !hasResponse
+  const open = choice ?? (streaming || !hasResponse)
   return (
     <div className={styles.area}>
       {title ? (
-        <div className={styles.title} onClick={() => setOpen((value) => !value)}>
+        <div className={styles.title} onClick={() => setChoice(!open)}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
             <IconThinkOutline16 />
           </span>
