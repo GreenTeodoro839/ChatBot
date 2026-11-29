@@ -17,10 +17,14 @@ export type JsonValue =
 export type ReasoningLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 /**
- * 模型的名字。前端只认名字，不知道供应商 id 和模型 id。
- * 模型名在全部供应商里唯一，后端启动时检查，见 doc/plan/23-model-names.md。
+ * 模型的引用，两个都是名字：前端只认名字，不知道供应商 id 和模型 id。
+ * 供应商名在全部供应商里唯一，模型名在同一个供应商里唯一，后端启动时检查，
+ * 见 doc/plan/23-model-names.md。
  */
 export type ModelRef = {
+  /** 供应商的 name */
+  provider: string
+  /** 模型的 name */
   name: string
 }
 
@@ -87,7 +91,7 @@ export type UpdateImportTypesRequest = {
 
 /** 一轮生成用的设置。前端每次操作都带上。 */
 export type TurnSettings = {
-  /** 要用的模型，按名字 */
+  /** 要用的模型：供应商名加模型名 */
   model: ModelRef
   reasoning: ReasoningLevel
   tools: { web: boolean }

@@ -26,7 +26,7 @@
 - 新增 `src/services/auth.ts`（登录状态）、`src/services/capabilities.ts`（模型列表和能力）。
 - 新增 `src/components/auth/LoginScreen.tsx`。`App.tsx` 在未登录时渲染它，登录成功后调用 `initChat()`。登录页用现有的输入框样式变量（`--dsw-specific-login-input`）和 `Button`。
 - `src/services/settings.ts`：去掉 `apiKey`，加默认模型。
-- `src/services/chat/types.ts`：`model` 改成 `{ provider, id }`（2026-11-30 起是 `{ name }`，见 [23-model-names.md](23-model-names.md)）。回答上的 `prefix`、`latestReminder` 两个字段去掉。
+- `src/services/chat/types.ts`：`model` 改成 `{ provider, id }`（2026-11-30 起是 `{ provider, name }`，见 [23-model-names.md](23-model-names.md)）。回答上的 `prefix`、`latestReminder` 两个字段去掉。
 - `src/services/chat/reply.ts`：`applyEvent` 按新事件重写。删 `canContinueReply`。`toRequestMessages` 改为生成 `ChatRequest`。
 - `src/services/chat/store.ts`：`streamReply` 重写。删除 `continueReply`、`retryUpload`、Files API 补传（`ensureServerId`、`prepareFiles`、`reuploadInvalidatedFiles`）和写死的 `SYSTEM_PROMPT`。标题改为接收后端的 `title` 事件。
 - `src/services/chat/latestReminder.ts` 保留。每次请求前用 `createLatestReminder()` 算出日期、星期、位置这些信息，放进 `client.reminder`。

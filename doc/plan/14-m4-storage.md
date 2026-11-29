@@ -32,7 +32,7 @@ data/users/<用户id>/
 ## 规则
 
 - **写入者只有后端**：前端不发整份会话，所以没有版本号，也不存在旧数据覆盖新数据。
-- **读取**：`GET /api/sessions/:id` 返回会话。读到没收尾的回复、而这个会话没有进行中的一轮时，先标成 `stopped` 再返回，见 [19-backend-sessions.md](19-backend-sessions.md)。旧会话里回答的 `model` 是 `{ provider, id }`，返回前换成名字，存着的那一行不改，见 [23-model-names.md](23-model-names.md)。
+- **读取**：`GET /api/sessions/:id` 返回会话。读到没收尾的回复、而这个会话没有进行中的一轮时，先标成 `stopped` 再返回，见 [19-backend-sessions.md](19-backend-sessions.md)。
 - **改标题**：列表和 `data` 里的 `title` 一起改。
 - **删除会话**：先中止它正在进行的生成，等这一轮收尾，再删行。只被这个会话引用的附件跟着删。最后删沙箱容器和工作区，删不掉只记日志，不影响响应。
 - **替换全部会话**（导入历史、删除全部对话）：换掉的会话，它的容器和工作区一起删，删不掉只记日志。

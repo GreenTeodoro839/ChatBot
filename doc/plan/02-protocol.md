@@ -29,7 +29,7 @@ type ChatCommand = TurnSettings &
 - 历史是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时取截断后的路径，和原来前端的做法一致。
 - 没有走完的轮次（出错、中途停止）`replay` 为 `null`，后端只用 `text` 重建上下文。
 - `client.reminder` 是前端用 `createLatestReminder()` 算出来的一行字：日期、星期、位置、平台、语言。后端原样放进系统提示词，这样地区数据不用搬到后端。
-- `model` 是 `{ name }`，名字来自 `GET /api/models`。前端不接触供应商 id 和模型 id，见 [23-model-names.md](23-model-names.md)。
+- `model` 是 `{ provider, name }`，供应商名和模型名，来自 `GET /api/models`。前端不接触供应商 id 和模型 id，见 [23-model-names.md](23-model-names.md)。
 - `reasoning` 是 `'off'` 时，后端不传推理档位。开关打开时带用户选的档位。没选过时是 `GET /api/models` 里这个模型的 `levels[0]`，后端按 high、medium、low 的优先顺序排。
 - 请求不合法返回 400。这个会话已有一轮在生成返回 409。`regenerate` 和 `edit` 的会话不存在返回 404，消息不在当前路径上返回 400。这些都是普通的 HTTP 状态码，在开流之前给出。
 

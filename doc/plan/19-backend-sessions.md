@@ -49,7 +49,7 @@
 
 后端和前端用同一份纯函数，放在 `shared/`，两边合并事件、改消息树的结果才不会走样：
 
-- `shared/session.ts`：会话、消息、回复的类型，`getVisibleMessages`、`appendBranch`、`selectVersion`、`normalizeSession`、`convertSessionModelRefs`。`normalizeSession` 可选地接收一个解析函数，把旧会话里回答的 `{ provider, id }` 换成模型名字；`convertSessionModelRefs` 只换 `model`，后端 `GET /api/sessions/:id` 用它返回旧会话，不写回存着的行，见 [23-model-names.md](23-model-names.md)。
+- `shared/session.ts`：会话、消息、回复的类型，`getVisibleMessages`、`appendBranch`、`selectVersion`、`normalizeSession`。
 - `shared/reply.ts`：`applyEvent`、`settleReply`，拼历史的 `toHistory`，引用标记的处理。
 
 `shared/` 里的模块之间只有类型导入。前端写 `.js` 后缀，后端的 Node 只认 `.ts`，运行时的互相引用没法两头都满足。
