@@ -1,21 +1,28 @@
 import clsx from 'clsx'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { MemoryEntry } from '../../../shared/protocol.js'
 import {
   IconDarkOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
+  IconEditOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
   IconLoadingOutline16,
   IconSettingsOutline16,
+  IconTrashOutline16,
   IconUploadOutline14,
+  IconUserOutline16,
 } from '../base/icons.js'
+import { IconButton } from '../base/IconButton.js'
 import {
   BackupError,
   clearHistory,
   exportHistory,
   importHistory,
 } from '../../services/chat/backup.js'
+import { ApiError } from '../../services/api/client.js'
+import { addMemory, deleteMemory, loadMemory, updateMemory } from '../../services/memory.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { logout, useAuth } from '../../services/auth.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
@@ -37,7 +44,7 @@ import { closeSettings, useSettingsDialog, type SettingsSection } from './settin
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置、退出登录）与「数据管理」（导入、导出、删除）。
+ * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置、退出登录）、「记忆」与「数据管理」（导入、导出、删除）。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -52,6 +59,7 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
   },
+  { value: 'memory', label: 'settingDialogAsideMemoryOptionLabel', icon: <IconUserOutline16 /> },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
 ]
 
@@ -104,6 +112,8 @@ const SettingsContent = ({
               <LocationSetting />
               <LogoutSetting />
             </>
+          ) : section === 'memory' ? (
+            <MemorySettings />
           ) : (
             <>
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
@@ -129,6 +139,235 @@ const SettingsContent = ({
       </Modal>
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
+    </>
+  )
+}
+
+/** 记忆：手动维护关于用户的事实，增删改都用后端返回的完整列表。 */
+const MemorySettings = () => {
+  const t = useTranslate()
+  const [entries, setEntries] = useState<MemoryEntry[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editText, setEditText] = useState('')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null)
+  const addingRef = useRef(false)
+  const savingRef = useRef(false)
+  const deletingRef = useRef(false)
+  // Esc 取消编辑后输入框卸载时，别让残留的失焦再保存一次
+  const skipBlur = useRef(false)
+
+  const failureMessage = (error: unknown) =>
+    error instanceof ApiError ? error.message : t('operationFailed')
+
+  // 打开这一栏时读取最新列表
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError(null)
+    loadMemory(controller.signal)
+      .then((response) => setEntries(response.entries))
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setLoadError(error instanceof ApiError ? error.message : t('operationFailed'))
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false)
+        }
+      })
+    return () => controller.abort()
+  }, [t])
+
+  const add = async () => {
+    // 列表还没读回来时先不写，免得 GET 的结果覆盖刚添加的那条
+    if (addingRef.current || loading) {
+      return
+    }
+    addingRef.current = true
+    setAdding(true)
+    setAddError(null)
+    try {
+      const response = await addMemory(draft)
+      setEntries(response.entries)
+      setLoadError(null)
+      setDraft('')
+    } catch (error) {
+      setAddError(failureMessage(error))
+    } finally {
+      addingRef.current = false
+      setAdding(false)
+    }
+  }
+
+  const startEdit = (entry: MemoryEntry) => {
+    skipBlur.current = false
+    setEditingId(entry.id)
+    setEditText(entry.text)
+    setRowError(null)
+  }
+
+  const cancelEdit = () => {
+    skipBlur.current = true
+    setEditingId(null)
+    setEditText('')
+    setRowError(null)
+  }
+
+  const saveEdit = async (entry: MemoryEntry) => {
+    if (skipBlur.current) {
+      skipBlur.current = false
+      return
+    }
+    if (savingRef.current) {
+      return
+    }
+    if (editText.trim() === entry.text) {
+      setEditingId(null)
+      setEditText('')
+      setRowError(null)
+      return
+    }
+    savingRef.current = true
+    setRowError(null)
+    try {
+      const response = await updateMemory(entry.id, editText)
+      setEntries(response.entries)
+      setLoadError(null)
+      setEditingId(null)
+      setEditText('')
+    } catch (error) {
+      setRowError({ id: entry.id, message: failureMessage(error) })
+    } finally {
+      savingRef.current = false
+    }
+  }
+
+  const remove = async (entry: MemoryEntry) => {
+    if (deletingRef.current) {
+      return
+    }
+    deletingRef.current = true
+    setDeletingId(entry.id)
+    setRowError(null)
+    try {
+      await deleteMemory(entry.id)
+      setEntries((current) => current.filter((item) => item.id !== entry.id))
+      setLoadError(null)
+    } catch (error) {
+      setRowError({ id: entry.id, message: failureMessage(error) })
+    } finally {
+      deletingRef.current = false
+      setDeletingId(null)
+    }
+  }
+
+  return (
+    <>
+      <div className={clsx(styles.cell, styles.memoryAdd)}>
+        <div className={styles.description}>{t('settingsMemoryDescription')}</div>
+        <div className={styles.memoryAddRow}>
+          <input
+            className={styles.memoryInput}
+            type="text"
+            aria-label={t('settingsMemoryPlaceholder')}
+            placeholder={t('settingsMemoryPlaceholder')}
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setAddError(null)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void add()
+              }
+            }}
+          />
+          <Button
+            variant="outlined"
+            size="m"
+            className={styles.cellButton}
+            disabled={adding || loading}
+            onClick={() => void add()}
+          >
+            {t('settingsMemoryAdd')}
+          </Button>
+        </div>
+        {addError || loadError ? (
+          <div className={clsx(styles.description, styles.error)} role="alert">
+            {t('settingsMemoryError', { message: addError ?? loadError ?? '' })}
+          </div>
+        ) : null}
+      </div>
+      {entries.map((entry) =>
+        editingId === entry.id ? (
+          <div key={entry.id} className={clsx(styles.cell, styles.memoryEdit)}>
+            <div className={styles.memoryAddRow}>
+              <input
+                className={styles.memoryInput}
+                type="text"
+                autoFocus
+                aria-label={t('settingsMemoryEdit')}
+                value={editText}
+                onFocus={(event) => event.target.select()}
+                onChange={(event) => setEditText(event.target.value)}
+                onBlur={() => void saveEdit(entry)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    void saveEdit(entry)
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    cancelEdit()
+                  }
+                }}
+              />
+            </div>
+            {rowError?.id === entry.id ? (
+              <div className={clsx(styles.description, styles.error)} role="alert">
+                {t('settingsMemoryError', { message: rowError.message })}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <SettingCell
+            key={entry.id}
+            className={styles.memoryEntry}
+            label={entry.text}
+            status={
+              rowError?.id === entry.id
+                ? { key: 'settingsMemoryError', params: { message: rowError.message }, error: true }
+                : null
+            }
+            action={
+              <div className={styles.memoryActions}>
+                <IconButton
+                  icon={<IconEditOutline16 />}
+                  tooltip={t('settingsMemoryEdit')}
+                  onClick={() => startEdit(entry)}
+                />
+                <IconButton
+                  icon={<IconTrashOutline16 />}
+                  tooltip={t('delete')}
+                  disabled={deletingId === entry.id}
+                  onClick={() => void remove(entry)}
+                />
+              </div>
+            }
+          />
+        )
+      )}
+      {!loading && !loadError && entries.length === 0 ? (
+        <div className={clsx(styles.cell, styles.memoryEmpty)}>{t('settingsMemoryEmpty')}</div>
+      ) : null}
     </>
   )
 }

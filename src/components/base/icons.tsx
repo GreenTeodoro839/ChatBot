@@ -607,6 +607,18 @@ export const IconFileOutline16 = () => (
   </svg>
 )
 
+export const IconUserOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="4.9" r="2.65" stroke="currentColor" strokeWidth="1.3" />
+    <path
+      d="M2.95 13.35C3.55 11.15 5.45 9.7 8 9.7C10.55 9.7 12.45 11.15 13.05 13.35"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+    />
+  </svg>
+)
+
 export const IconSandboxOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

@@ -9,6 +9,13 @@ declare const styles: {
   readonly row: string
   readonly text: string
   readonly label: string
+  readonly memoryAdd: string
+  readonly memoryAddRow: string
+  readonly memoryInput: string
+  readonly memoryEdit: string
+  readonly memoryEntry: string
+  readonly memoryActions: string
+  readonly memoryEmpty: string
   readonly uploadButton: string
   readonly importing: string
   readonly importProgress: string
