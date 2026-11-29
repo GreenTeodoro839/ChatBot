@@ -25,7 +25,7 @@
 
 ## 容器
 
-每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。提示模式下第一次用到沙箱工具（含 `create_sandbox`）时才启动；完整模式下每轮调模型之前就先启动并同步附件，所以「运行代码」开关打开时，这一轮没用上代码，容器也会起来。
+每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。提示模式下第一次用到沙箱工具（含 `create_sandbox`）时才启动；完整模式下容器本来就在运行，每轮调模型之前先确认一次并同步附件。
 
 ```
 docker run -d --init --name chatbot-sb-<会话id>
@@ -53,7 +53,7 @@ docker run -d --init --name chatbot-sb-<会话id>
 - 后台进程：命令留下后台进程、占着 stdout 不放时，`docker exec` 在主进程退出后约 2 秒就返回，不会等到后台进程结束。
 - 后端启动时：对所有正在运行的、带标签的容器执行 `docker stop`，清掉上次留下的进程。容器和工作区都保留。
 - 删除会话：先 `docker rm -f`，再删工作区目录。挂载中的目录直接删会删不干净。
-- Docker 不可用或镜像不存在：`/api/models` 里 `sandbox.available` 报 `false`，`reason` 是 `docker` 或 `image`，界面上的开关禁用并提示原因。不在运行时自动构建镜像。可用性在后端启动时查一次并缓存；上次的结果是不可用时，每次请求 `/api/models` 都重新查，所以镜像构建好之后不用重启后端。
+- Docker 不可用或镜像不存在：这一轮是「无」模式，不声明沙箱工具，系统提示词里写明原因，由模型转告用户；请求里有读不进上下文的附件时，这一轮以 `sandbox_unavailable` 结束。不在运行时自动构建镜像。可用性在后端启动时查一次并缓存；上次的结果是不可用时，每次聊天请求都重新查，所以镜像构建好之后不用重启后端。`GET /api/models` 不带沙箱可用性。
 
 ## 宿主机和工作区之间
 
@@ -104,8 +104,8 @@ docker run -d --init --name chatbot-sb-<会话id>
 ## 前端
 
 - 附件改走后端。`attachments.ts` 的上传改为 `PUT /api/files/:id`，附件的本地 id 就是后端的文件 id，`UploadTask` 去掉 `serverId`，同时最多传 3 个。图片在上传前把长边缩到 2000 以内。原来只为 DeepSeek 的 Files API 存在的代码（上传用途、配额提示）删掉。
-- 「运行代码」开关加在「智能搜索」旁边，外观一致，默认关，记在本机设置里。打开时直接是完整模式；关着时模型按需创建沙箱。沙箱不可用时开关禁用，悬停提示按 `sandbox.reason` 说明是 Docker 没有运行，还是先执行 `pnpm sandbox:build`。
-- 回答上多了 `sandbox`（请求时的开关）和 `files`（`done.files`）。`reply.ts` 把 `tool_update` 追加到工具块的 `output` 上，攒到 64 KB 就不再追加，`tool_end` 的 `output` 整体替换。
+- M3 在「智能搜索」旁边加过一个「运行代码」开关，打开时直接是完整模式。2026-11-29 去掉了，输入框下面那一排回到模型、深度思考、智能搜索三项，见实现后记。
+- 回答上多了 `files`（`done.files`）。`reply.ts` 把 `tool_update` 追加到工具块的 `output` 上，攒到 64 KB 就不再追加，`tool_end` 的 `output` 整体替换。
 - `view.ts` 加 `command`（`bash`）、`file`（`list_dir`、`read_file`、`write_file`）和 `sandbox`（`create_sandbox`）三种步骤。折叠区的标题加一种「正在运行命令」。
 - `ReplyArea.tsx` 加 `CommandRow`、`FileRow` 和 `SandboxRow`，复用现有的工具行（`.tool`、`.toolIcon`、`.toolBody`、`.chip`），图标加在 `icons.tsx` 里。命令行只显示命令的首行，完整命令在悬停提示里；运行中有转圈标记，结束后显示用时，退出码不是 0 时用错误色显示，超时显示「已超时」。输出默认折叠，点开后用现有的代码块样式（`.md-code-block`）显示，流式输出时跟着滚到底，用户往上翻就停。
 - 新增 `WorkspaceFiles.tsx`，放在回答下方，用现有的 `FileCard` 显示 `done.files`，点击打开 `/api/workspaces/<会话id>/file?path=`。
@@ -153,3 +153,4 @@ docker run -d --init --name chatbot-sb-<会话id>
 - **取消下载曾让后端崩溃**。下载进行中客户端取消，流关闭之后还有数据往里写，抛出未捕获的异常，整个进程退出，所有进行中的对话一起中断。现在取消之后不再写流。这个问题和回收无关，是调查回收时顺带发现的。
 - **下载的 `Content-Type`** 只认图片和 PDF，其余（包括 CSV 和纯文本）都是 `application/octet-stream` 加附件下载，由浏览器按文件名的扩展名处理。
 - **图片也放进工作区**（2026-11-29，用户的要求）。M3 只把图片内联给模型，模型要用代码处理图片时找不到文件。现在图片照样内联，同时放进 `uploads/image/`，提示词里告诉模型这些就是已经加载进上下文的图片。dsh 不把图片放进工作区，只在每张图片旁放一句说明；这里照搬了这一句，完整模式下每张内联的图片旁边写明它在 `uploads/` 里的路径。照搬的那一句实测不够，改过一次，经过见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「图片的两头」。
+- **去掉了「运行代码」开关**（2026-11-29，用户认为没必要）。开关原本管两件事：手动进入完整模式，不可用时在按钮上提示原因。现在完整模式只能由模型的 `create_sandbox` 进入；不可用时系统提示词里写明原因，由模型转告用户。请求里的 `tools.sandbox`、回答上的 `sandbox`、`/api/models` 的 `sandbox` 和前端的本机设置一并删掉。

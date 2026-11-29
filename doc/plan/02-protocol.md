@@ -25,7 +25,7 @@ type ChatCommand = TurnSettings &
   )
 ```
 
-- 提问的消息 id 和占位回复的 id 由前端生成并带上，本地的乐观更新和后端存下的一致。占位回复的形状两边也一样：`{ id, role: 'assistant', createdAt, model, thinking, search, sandbox, replay: null, status: 'pending', blocks: [] }`，其中 `thinking` 是 `reasoning` 不是 `'off'`，`search` 和 `sandbox` 取自 `tools`。
+- 提问的消息 id 和占位回复的 id 由前端生成并带上，本地的乐观更新和后端存下的一致。占位回复的形状两边也一样：`{ id, role: 'assistant', createdAt, model, thinking, search, replay: null, status: 'pending', blocks: [] }`，其中 `thinking` 是 `reasoning` 不是 `'off'`，`search` 取自 `tools.web`。
 - 历史是当前分支上、本次提问之前的所有轮次，只带正文和 `replay`，不带界面上用的块。重新生成和编辑提问时取截断后的路径，和原来前端的做法一致。
 - 没有走完的轮次（出错、中途停止）`replay` 为 `null`，后端只用 `text` 重建上下文。
 - `client.reminder` 是前端用 `createLatestReminder()` 算出来的一行字：日期、星期、位置、平台、语言。后端原样放进系统提示词，这样地区数据不用搬到后端。
@@ -137,8 +137,8 @@ M4 起会话存在服务器上，由后端掌管。存储的规则和导入的�
 - `Content-Type` 按扩展名从白名单里取，不看内容。图片和 PDF 用 `Content-Disposition: inline` 直接显示，其余作为附件下载。
 - 文件不存在返回 404，沙箱不可用返回 503（`kind` 为 `sandbox_unavailable`）。容器闲置停掉后会先启动再读。
 
-### `/api/models` 里的沙箱
+### 沙箱不可用
 
-`sandbox.available` 为 false 时 `reason` 是 `docker`（Docker 不可用）或 `image`（镜像还没构建），界面据此决定提示哪一句。
+`GET /api/models` 不带沙箱可用性，`TurnSettings.tools` 只有 `web`。Docker 不可用或镜像不存在时，这一轮是「无」模式：不声明沙箱工具，系统提示词里写明原因，见 [18-on-demand-loading.md](18-on-demand-loading.md)。请求里有读不进上下文的附件时，这一轮以 `sandbox_unavailable` 结束。
 
 普通接口出错时响应体是 `{ error: { message, kind? } }`。`POST /api/chat` 的请求体不合法时在开流之前回 400；受理之后的问题（模型不存在、供应商没配密钥、调用出错）都在流里用 `error` 事件报告。
