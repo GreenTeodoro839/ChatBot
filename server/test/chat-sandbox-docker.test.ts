@@ -361,11 +361,7 @@ test(
     await drain(full)
     const fullRequest = requestWith('运行代码开关')
     assert.ok(fullRequest)
-    const names = toolsOf(fullRequest)
-    for (const name of ['bash', 'list_dir', 'read_file', 'write_file']) {
-      assert.ok(names.includes(name), names.join(','))
-    }
-    assert.ok(names.includes('create_sandbox'), names.join(','))
+    assert.deepEqual(toolsOf(fullRequest), ['bash', 'list_dir', 'read_file', 'write_file'])
   }
 )
 

@@ -234,7 +234,10 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
       names.add('create_sandbox')
     } else if (sandboxMode === 'full') {
       for (const name of SANDBOX_TOOL_NAMES) {
-        names.add(name)
+        // 完整模式里沙箱已经可用，create_sandbox 只在提示模式声明
+        if (name !== 'create_sandbox') {
+          names.add(name)
+        }
       }
     }
     return names

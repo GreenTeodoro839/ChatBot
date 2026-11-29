@@ -257,16 +257,10 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
     })
   )
 
-  // 完整模式的工具都声明了，系统提示词带工作区说明
+  // 完整模式声明四个沙箱工具，create_sandbox 只在提示模式出现
   const request = requestWith('跑命令')
   assert.ok(request)
-  assert.deepEqual(toolsOf(request).sort(), [
-    'bash',
-    'create_sandbox',
-    'list_dir',
-    'read_file',
-    'write_file',
-  ])
+  assert.deepEqual(toolsOf(request).sort(), ['bash', 'list_dir', 'read_file', 'write_file'])
   assert.match(JSON.stringify(request.system), /uploads\//)
   assert.match(JSON.stringify(request.system), /output\//)
 

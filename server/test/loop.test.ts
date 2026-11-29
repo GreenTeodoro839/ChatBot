@@ -729,13 +729,7 @@ test('提示模式只声明 create_sandbox；模型直接调 bash 也照常执�
     true
   )
   // 用过沙箱工具之后，后面的步骤声明四个沙箱工具
-  assert.deepEqual(toolNames(script.contexts[1]), [
-    'bash',
-    'list_dir',
-    'read_file',
-    'write_file',
-    'create_sandbox',
-  ])
+  assert.deepEqual(toolNames(script.contexts[1]), ['bash', 'list_dir', 'read_file', 'write_file'])
   assert.equal(outcome.type, 'done')
   if (outcome.type === 'done') {
     assert.equal(outcome.sandboxUsed, true)
