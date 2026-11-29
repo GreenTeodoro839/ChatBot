@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
+import { rspack } from '@rspack/core'
 import { createConfig } from '../../rspack.config.ts'
 
 test('开发服务器只为 /s/<会话 id> 回退到首页', () => {
@@ -21,4 +22,11 @@ test('开发服务器只为 /s/<会话 id> 回退到首页', () => {
   // 其余路径原样，不变成页面
   assert.equal(otherRule.from.test('/foo'), true)
   assert.equal(typeof otherRule.to, 'function')
+})
+
+test('开发时首页补根目录 base，生产构建不加（测试在开发模式下运行）', () => {
+  const html = createConfig().plugins?.find(
+    (plugin) => plugin instanceof rspack.HtmlRspackPlugin
+  ) as unknown as { _args?: [{ base?: string }] } | undefined
+  assert.equal(html?._args?.[0]?.base, '/')
 })

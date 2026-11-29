@@ -76,6 +76,9 @@ export const createConfig = ({ devServer }: ConfigOptions = {}): Configuration =
       template: './src/index.html',
       scriptLoading: 'defer',
       meta: { 'application-version': version },
+      // 开发服务器在 /s/<id> 下也返回这个页面，补 base 让相对资源仍从根加载；
+      // 生产构建保留相对地址，dist/index.html 直接打开（file://）仍然可用。
+      ...(dev ? { base: '/' } : {}),
     }),
     new rspack.CopyRspackPlugin({
       patterns: [{ from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' }],

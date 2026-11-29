@@ -33,7 +33,7 @@
 - 前端 `src/services/chat/address.ts`：读写 `history` 的唯一地方。`src/app/App.tsx` 在会话列表就绪、登录完成时调 `applyAddress`，并监听 `popstate`。
 - 后端：`GET /s/<合法 id>` 返回 `index.html`，`Cache-Control` 和 `/` 一样是 `no-cache`。其他路径照旧找静态文件，所以 `/s/<id>/x`、`/static/` 下缺失的文件还是 404。`isSessionPagePath`、`withRootBase` 在 `server/src/http/static.ts`。
 - 构建产物的资源是相对地址（为了 `file://` 也能打开）。在 `/s/<id>` 返回首页时补一个 `<base href="/">`，资源仍从 `/static/` 加载；`/` 和 `file://` 下原样。
-- 开发服务器：`rspack.config.ts` 的 `historyApiFallback` 只把合法的 `/s/<id>` 重写到 `index.html`，其他路径原样还回去，缺文件还是 404。规则是 `shared/route.ts` 的 `HISTORY_FALLBACK_REWRITES`，测试在 `server/test/dev-server.test.ts`。
+- 开发服务器：`rspack.config.ts` 的 `historyApiFallback` 只把合法的 `/s/<id>` 重写到 `index.html`，其他路径原样还回去，缺文件还是 404。规则是 `shared/route.ts` 的 `HISTORY_FALLBACK_REWRITES`，测试在 `server/test/dev-server.test.ts`。开发时的 `index.html` 还由 HTML 插件补 `<base href="/">`，资源仍从根目录加载；生产构建不加，保持相对地址。
 
 ## 实现时定下的
 
