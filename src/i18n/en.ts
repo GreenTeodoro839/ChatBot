@@ -149,7 +149,7 @@ export const en = {
   settingDialogAsideDataOptionLabel: 'Data',
   settingsMemoryDescription:
     'Save facts about yourself so every chat knows them, such as your background, preferences and current projects.',
-  settingsMemoryPlaceholder: 'e.g. Working on an STM32F429 project',
+  settingsMemoryPlaceholder: 'A fact about yourself',
   settingsMemoryAdd: 'Add',
   settingsMemoryEmpty: 'No memories yet. Add one above.',
   settingsMemoryEdit: 'Edit',

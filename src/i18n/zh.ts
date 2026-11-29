@@ -141,7 +141,7 @@ export const zh = {
   settingDialogAsideDataOptionLabel: '数据管理',
   settingsMemoryDescription:
     '保存关于你的信息，助手会在每个对话里知道，比如身份背景、偏好和正在做的事。',
-  settingsMemoryPlaceholder: '例如：在做 STM32F429 的项目',
+  settingsMemoryPlaceholder: '写一条关于你的信息',
   settingsMemoryAdd: '添加',
   settingsMemoryEmpty: '还没有记忆，在上面添加一条。',
   settingsMemoryEdit: '编辑',
