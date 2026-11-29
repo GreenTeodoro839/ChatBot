@@ -25,7 +25,7 @@
 
 ## 容器
 
-每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。第一次用到沙箱工具时才启动。
+每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。提示模式下第一次用到沙箱工具（含 `create_sandbox`）时才启动；完整模式下每轮调模型之前就先启动并同步附件，所以「运行代码」开关打开时，这一轮没用上代码，容器也会起来。
 
 ```
 docker run -d --init --name chatbot-sb-<会话id>
