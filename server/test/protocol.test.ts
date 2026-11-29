@@ -396,7 +396,8 @@ test('附件：文本直接放进用户消息，前后用带文件名的包装',
   assert.equal(user.role, 'user')
   const text = user.role === 'user' ? String(user.content) : ''
   assert.match(text, /^看看这个\n\n<file name="报告\.csv">\na,b\n+<\/file>/)
-  assert.match(text, /文件 x\.txt 需要先调用 create_sandbox/)
+  assert.match(text, /附件 x\.txt 的内容不可用/)
+  assert.equal(text.includes('create_sandbox'), false)
 })
 
 test('附件：二进制、超限和超出总预算的只留一行说明', async () => {
@@ -541,4 +542,22 @@ test('历史回放：沙箱工具块只在完整模式下回放，提示模式�
     mixedWebOff.messages.some((message) => message.role === 'toolResult'),
     false
   )
+})
+
+test('附件：没存过的文件在任何模式都提示内容不可用、让用户重新上传', async () => {
+  for (const sandbox of ['hint', 'full', 'off'] as const) {
+    const context = await buildContext({
+      history: [],
+      question: questionWith('看看', [{ fileId: 'missing', name: 'x.txt', size: 1 }]),
+      model,
+      reminder: '',
+      sandbox,
+      files: fileReader({}),
+    })
+    const text = String(context.messages[0].content)
+    assert.match(text, /附件 x\.txt 的内容不可用（没有上传到服务器）/)
+    assert.match(text, /请让用户重新上传/)
+    assert.equal(text.includes('create_sandbox'), false)
+    assert.equal(text.includes('需要沙箱读取'), false)
+  }
 })

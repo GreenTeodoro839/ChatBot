@@ -190,7 +190,7 @@ before(async () => {
             {
               id: 'write-1',
               name: 'bash',
-              input: { command: "mkdir -p output && printf 'a,b\\n1,2\\n' > output/t.csv" },
+              input: { command: "printf 'a,b\\n1,2\\n' > output/t.csv" },
             },
           ],
         })

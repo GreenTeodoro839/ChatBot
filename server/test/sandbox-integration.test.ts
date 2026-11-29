@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
@@ -194,6 +194,13 @@ test('闲置后自动停掉，下一次使用时自动启动', { skip }, async (
 })
 
 test('文件：uploads 只读，宿主机上的文件归后端 uid', { skip }, async () => {
+  // 新建的工作区里先有空的 output/，模型直接往里面写就行
+  const outputDir = path.join(userDir, 'workspaces', session, 'files', 'output')
+  const outputInfo = await stat(outputDir)
+  assert.equal(outputInfo.isDirectory(), true)
+  assert.equal(outputInfo.mode & 0o777, 0o755)
+  assert.deepEqual(await readdir(outputDir), [])
+
   const denied = await manager.exec(session, 'echo x > uploads/from-sandbox.txt; echo code=$?', {
     timeoutMs: 5_000,
   })

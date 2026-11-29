@@ -163,12 +163,16 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     const workspace = workspaceDir(options.userDir, sessionId)
     const files = path.join(workspace, 'files')
     const uploads = path.join(workspace, 'uploads')
+    // 提示词让模型把产出写到 output/，先建好，模型不用自己 mkdir。
+    const output = path.join(files, 'output')
     // Docker 会把缺失的 bind 源建成 root 的目录，沙箱 uid 就写不进去了；
     // 所以先由后端建好并给 0755。
     await mkdir(files, { recursive: true })
     await mkdir(uploads, { recursive: true })
+    await mkdir(output, { recursive: true })
     await chmod(files, 0o755)
     await chmod(uploads, 0o755)
+    await chmod(output, 0o755)
   }
 
   const startContainer = async (sessionId: string): Promise<void> => {

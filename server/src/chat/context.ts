@@ -223,8 +223,12 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     for (const file of question.files) {
       const stored = await readStored(file.fileId)
       const name = file.name || stored?.name || file.fileId
-      if (
-        stored !== null &&
+      if (stored === null) {
+        // 没存到服务器上的附件（例如从归档导入的）不在 uploads/ 里，让模型去沙箱也找不到。
+        parts.push(
+          `附件 ${name} 的内容不可用（没有上传到服务器）；需要它的内容时，请让用户重新上传。`
+        )
+      } else if (
         isInlineText(stored.data) &&
         inlineUsed + stored.data.length <= MAX_INLINE_TOTAL_BYTES
       ) {
