@@ -553,6 +553,52 @@ test('图片：支持图片的模型拿到图片块，其余模型拿到占位�
   assert.match(String(missing.messages[0].content), /图片 img/)
 })
 
+test('图片：完整模式下每张内联图片前面写 uploads/image/ 路径，提示模式、关沙箱和没存过都不写', async () => {
+  const image = { fileId: 'img', mimeType: 'image/png' }
+  const imageModel: Model<Api> = { ...model, input: ['text', 'image'] }
+  const files = fileReader({ img: storedFile(Buffer.from([1, 2, 3]), 'p.png', 'image/png') })
+  const build = (sandbox: 'off' | 'hint' | 'full', reader = files) =>
+    buildContext({
+      history: [],
+      question: questionWith('看图', [], [image]),
+      model: imageModel,
+      reminder: '',
+      sandbox,
+      files: reader,
+    })
+
+  const full = await build('full')
+  const content = full.messages[0].content
+  assert.ok(Array.isArray(content))
+  if (Array.isArray(content)) {
+    const index = content.findIndex((item) => item.type === 'image')
+    assert.equal(index >= 1, true)
+    assert.deepEqual(content[index - 1], {
+      type: 'text',
+      text: '图片 p.png：uploads/image/p.png（只读）',
+    })
+    assert.equal(content[index].type, 'image')
+  }
+
+  // 提示模式、关沙箱时不写这句路径说明
+  for (const mode of ['hint', 'off'] as const) {
+    const other = await build(mode)
+    const blocks = other.messages[0].content
+    assert.ok(Array.isArray(blocks))
+    if (Array.isArray(blocks)) {
+      assert.equal(
+        blocks.some((item) => item.type === 'text' && item.text.includes('uploads/image/')),
+        false,
+        mode
+      )
+    }
+  }
+
+  // 服务器上没有这张图片时不写路径
+  const missing = await build('full', fileReader({}))
+  assert.equal(String(missing.messages[0].content).includes('uploads/image/'), false)
+})
+
 test('历史回放：沙箱工具块只在完整模式下回放，提示模式只用正文重建', async () => {
   const sandboxReplay = [
     { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },

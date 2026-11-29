@@ -12,6 +12,8 @@ import { isFileId, safeUploadName, type FileStore } from './files.ts'
 export type WorkspaceAttachment = {
   fileId: string
   name: string
+  /** 图片附件放进 uploads/image/，其余直接放在 uploads/ */
+  isImage: boolean
 }
 
 export type WorkspaceDeps = {
@@ -32,9 +34,9 @@ const isErrorCode = (error: unknown, code: string): boolean =>
   (error as { code?: unknown }).code === code
 
 /**
- * 把附件硬链接到 uploads/<清洗后的名字>。同名的旧链接先删掉；
- * 跨文件系统（EXDEV）或不允许硬链接（EPERM）时退回复制。没存过的 id 跳过。
- * 返回最终放进 uploads/ 的名字，按传入顺序去重。
+ * 把附件硬链接到 uploads/：图片放进 uploads/image/<清洗后的名字>，其余直接放在 uploads/。
+ * 同名的旧链接先删掉；跨文件系统（EXDEV）或不允许硬链接（EPERM）时退回复制。没存过的 id 跳过。
+ * 返回最终放进 uploads/ 的路径（图片写成 image/<名字>），按传入顺序去重。
  */
 export const syncUploads = async (
   deps: WorkspaceDeps,
@@ -43,6 +45,7 @@ export const syncUploads = async (
 ): Promise<string[]> => {
   const dir = path.join(workspaceDir(deps.userDir, sessionId), 'uploads')
   await mkdir(dir, { recursive: true })
+  const imageDir = path.join(dir, 'image')
   const names: string[] = []
   for (const attachment of attachments) {
     if (!isFileId(attachment.fileId)) {
@@ -54,7 +57,12 @@ export const syncUploads = async (
       continue
     }
     const name = safeUploadName(attachment.name || meta.name)
-    const target = path.join(dir, name)
+    const targetDir = attachment.isImage ? imageDir : dir
+    // 有图片才建 uploads/image/，没有图片时不留空目录
+    if (attachment.isImage) {
+      await mkdir(imageDir, { recursive: true })
+    }
+    const target = path.join(targetDir, name)
     await rm(target, { recursive: true, force: true })
     const source = deps.store.dataPath(attachment.fileId)
     try {
@@ -66,8 +74,9 @@ export const syncUploads = async (
         throw error
       }
     }
-    if (!names.includes(name)) {
-      names.push(name)
+    const listed = attachment.isImage ? `image/${name}` : name
+    if (!names.includes(listed)) {
+      names.push(listed)
     }
   }
   return names

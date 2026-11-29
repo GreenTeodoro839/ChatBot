@@ -20,9 +20,9 @@ test('syncUploads：硬链接到 uploads/，文件名清洗过，内容是附件
   const store = createFileStore(user)
   await store.save('file-1', Buffer.from('a,b\n1,2\n'), '报告.csv', 'text/csv')
   const names = await syncUploads({ userDir: user, store }, 'session-1', [
-    { fileId: 'file-1', name: '../../evil/报告.csv' },
-    { fileId: 'missing', name: 'x.txt' },
-    { fileId: '../bad', name: 'y.txt' },
+    { fileId: 'file-1', name: '../../evil/报告.csv', isImage: false },
+    { fileId: 'missing', name: 'x.txt', isImage: false },
+    { fileId: '../bad', name: 'y.txt', isImage: false },
   ])
   assert.deepEqual(names, ['报告.csv'])
   const upload = path.join(workspaceDir(user, 'session-1'), 'uploads', '报告.csv')
@@ -42,8 +42,8 @@ test('syncUploads：同名文件先删掉旧的链接再连新的，名字只返
   writeFileSync(path.join(uploads, 'a.txt'), '旧的')
 
   const names = await syncUploads({ userDir: user, store }, 'session-2', [
-    { fileId: 'file-2', name: 'a.txt' },
-    { fileId: 'file-2', name: 'a.txt' },
+    { fileId: 'file-2', name: 'a.txt', isImage: false },
+    { fileId: 'file-2', name: 'a.txt', isImage: false },
   ])
   assert.deepEqual(names, ['a.txt'])
   assert.equal(await readFile(path.join(uploads, 'a.txt'), 'utf8'), '新的')
@@ -62,10 +62,41 @@ test('syncUploads 只读 meta.json，不读附件内容', async () => {
     },
   }
   const names = await syncUploads({ userDir: user, store: guarded }, 'session-meta', [
-    { fileId: 'file-meta', name: 'a.txt' },
+    { fileId: 'file-meta', name: 'a.txt', isImage: false },
   ])
   assert.deepEqual(names, ['a.txt'])
   assert.equal(contentReads, 0)
+})
+
+test('syncUploads：图片放进 uploads/image/，名单写成 image/<名字>，其余直接放在 uploads/', async () => {
+  const store = createFileStore(user)
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  await store.save('file-img', bytes, '照片.png', 'image/png')
+  await store.save('file-doc', Buffer.from('x'), 'a.txt', 'text/plain')
+  const names = await syncUploads({ userDir: user, store }, 'session-image', [
+    { fileId: 'file-img', name: '', isImage: true },
+    { fileId: 'file-doc', name: 'a.txt', isImage: false },
+  ])
+  assert.deepEqual(names, ['image/照片.png', 'a.txt'])
+  const uploads = path.join(workspaceDir(user, 'session-image'), 'uploads')
+  const image = path.join(uploads, 'image', '照片.png')
+  assert.deepEqual(await readFile(image), bytes)
+  // 图片是硬链接，不是复制；同一张图不会同时出现在 uploads/ 根下
+  assert.equal((await stat(image)).ino, (await stat(store.dataPath('file-img'))).ino)
+  assert.equal(await readFile(path.join(uploads, 'a.txt'), 'utf8'), 'x')
+  assert.equal(existsSync(path.join(uploads, '照片.png')), false)
+})
+
+test('syncUploads：没有图片时不建 uploads/image/', async () => {
+  const store = createFileStore(user)
+  await store.save('file-plain', Buffer.from('x'), 'a.txt', 'text/plain')
+  await syncUploads({ userDir: user, store }, 'session-no-image', [
+    { fileId: 'file-plain', name: 'a.txt', isImage: false },
+  ])
+  assert.equal(
+    existsSync(path.join(workspaceDir(user, 'session-no-image'), 'uploads', 'image')),
+    false
+  )
 })
 
 test('createTurnSync 一轮里只同步一次', async () => {
@@ -80,8 +111,8 @@ test('createTurnSync 一轮里只同步一次', async () => {
     },
   }
   const sync = createTurnSync({ userDir: user, store: counting }, 'session-once')
-  const first = await sync([{ fileId: 'file-once', name: 'a.txt' }])
-  const second = await sync([{ fileId: 'file-once', name: 'a.txt' }])
+  const first = await sync([{ fileId: 'file-once', name: 'a.txt', isImage: false }])
+  const second = await sync([{ fileId: 'file-once', name: 'a.txt', isImage: false }])
   assert.deepEqual(first, ['a.txt'])
   assert.deepEqual(second, first)
   assert.equal(metaReads, 1)

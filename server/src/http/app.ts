@@ -210,12 +210,16 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       ? '沙箱镜像不存在，请先执行 pnpm sandbox:build'
       : 'Docker 不可用，无法启动沙箱'
 
-  /** 本次请求的全部附件（历史轮次和本次提问）。 */
+  /** 本次请求的全部附件（历史轮次和本次提问），图片单独标出来放进 uploads/image/。 */
   const attachmentsOf = (history: ChatTurn[], question: ChatQuestion): WorkspaceAttachment[] => {
     const list: WorkspaceAttachment[] = []
     for (const turn of [...history.map((item) => item.user), question]) {
       for (const file of turn.files) {
-        list.push({ fileId: file.fileId, name: file.name })
+        list.push({ fileId: file.fileId, name: file.name, isImage: false })
+      }
+      for (const image of turn.images) {
+        // 图片在消息里没有单独的名字，syncUploads 用附件存着的文件名
+        list.push({ fileId: image.fileId, name: '', isImage: true })
       }
     }
     return list

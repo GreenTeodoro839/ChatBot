@@ -57,7 +57,7 @@ test('重新保存同一个 id 不会改动已经放进 uploads/ 的硬链接', 
     const store = createFileStore(root)
     await store.save('shared-1', Buffer.from('第一版'), 'a.txt', 'text/plain')
     await syncUploads({ userDir: userDir(root), store }, 'session-h', [
-      { fileId: 'shared-1', name: 'a.txt' },
+      { fileId: 'shared-1', name: 'a.txt', isImage: false },
     ])
     const uploadsFile = path.join(userDir(root), 'workspaces', 'session-h', 'uploads', 'a.txt')
     assert.equal(await readFile(uploadsFile, 'utf8'), '第一版')

@@ -9,7 +9,7 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai'
 import type { ChatQuestion, ChatTurn, ReplayItem } from '../../../shared/protocol.ts'
-import type { StoredFile } from '../storage/files.ts'
+import { safeUploadName, type StoredFile } from '../storage/files.ts'
 import { isSandboxTool } from '../tools/index.ts'
 import { SANDBOX_HINT, SANDBOX_PROMPT } from '../tools/sandbox.ts'
 import { isRecord } from '../values.ts'
@@ -234,7 +234,7 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     if (question.text !== '') {
       parts.push(question.text)
     }
-    const images: ImageContent[] = []
+    const images: (TextContent | ImageContent)[] = []
     let inlined = false
 
     for (const file of question.files) {
@@ -263,12 +263,22 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     for (const image of question.images) {
       const stored = await readStored(image.fileId)
       if (supportsImages && stored !== null) {
+        // 完整模式下每张图片前面写明它在 uploads/image/ 里的文件名：图片已经内联，
+        // 模型要把它交给代码处理时不用再问用户要文件。提示模式没有沙箱，不加这句。
+        if (sandboxMode === 'full') {
+          const fileName = safeUploadName(stored.name)
+          images.push({
+            type: 'text',
+            text: `图片 ${stored.name}：uploads/image/${fileName}（只读）`,
+          })
+        }
         images.push({
           type: 'image',
           data: stored.data.toString('base64'),
           mimeType: stored.type || image.mimeType,
         })
       } else if (supportsImages) {
+        // 服务器上没有这张图片，upload 目录里也没有它，不能写路径
         parts.push(`图片 ${image.fileId}`)
       } else {
         // 照 dsh 的写法，不支持图片的模型得到一句占位说明

@@ -190,7 +190,7 @@ test('bash：沙箱不可用是致命错误', async () => {
 test('bash：先执行时也会把附件放进 uploads/ 并激活沙箱', async () => {
   const { ctx, store, activated } = makeContext({
     sessionId: 'bash-prepare',
-    attachments: [{ fileId: 'file-a', name: 'a.txt' }],
+    attachments: [{ fileId: 'file-a', name: 'a.txt', isImage: false }],
   })
   await store.save('file-a', Buffer.from('附件'), 'a.txt', 'text/plain')
   const outcome = await bashTool.execute(call('bash', { command: 'ls uploads' }), ctx, () => {})
@@ -339,8 +339,8 @@ test('create_sandbox：启动容器、放进附件，返回工作区说明、文
   const { ctx, store, manager, activated } = makeContext({
     sessionId: session,
     attachments: [
-      { fileId: 'file-a', name: '../../报告.csv' },
-      { fileId: 'missing', name: 'x.txt' },
+      { fileId: 'file-a', name: '../../报告.csv', isImage: false },
+      { fileId: 'missing', name: 'x.txt', isImage: false },
     ],
   })
   await store.save('file-a', Buffer.from('a,b\n'), '报告.csv', 'text/csv')
@@ -357,6 +357,26 @@ test('create_sandbox：启动容器、放进附件，返回工作区说明、文
     'a,b\n'
   )
   assert.equal(existsSync(path.join(workspaceDir(user, session), 'uploads', 'x.txt')), false)
+})
+
+test('create_sandbox：图片附件写进 uploads/image/，名单里是 image/<名字>', async () => {
+  const session = 'create-sandbox-image'
+  const { ctx, store } = makeContext({
+    sessionId: session,
+    attachments: [
+      { fileId: 'pic', name: '', isImage: true },
+      { fileId: 'doc', name: 'a.txt', isImage: false },
+    ],
+  })
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+  await store.save('pic', bytes, '图.png', 'image/png')
+  await store.save('doc', Buffer.from('x'), 'a.txt', 'text/plain')
+  const outcome = await createSandboxTool.execute(call('create_sandbox', {}), ctx, () => {})
+  assert.equal(outcome.status, 'done')
+  assert.match(outcome.content, /uploads\/ 里的文件：image\/图\.png、a\.txt\n/)
+  const uploads = path.join(workspaceDir(user, session), 'uploads')
+  assert.deepEqual(await readFile(path.join(uploads, 'image', '图.png')), bytes)
+  assert.equal(await readFile(path.join(uploads, 'a.txt'), 'utf8'), 'x')
 })
 
 test('create_sandbox：没有附件时说明 uploads/ 和 output/ 都是空的', async () => {
