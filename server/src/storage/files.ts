@@ -34,6 +34,8 @@ export type FileStore = {
   get: (id: string) => Promise<StoredFile | null>
   /** 只读 meta.json，不读文件内容；不存在时返回 null */
   getMeta: (id: string) => Promise<FileMeta | null>
+  /** 删掉一个附件；不存在或 id 不合法时什么也不做 */
+  remove: (id: string) => Promise<void>
   /** 原始字节的路径，放附件到工作区时用它做硬链接；id 必须是合法的 */
   dataPath: (id: string) => string
 }
@@ -187,6 +189,12 @@ export const createFileStore = (root: string): FileStore => {
       } catch {
         return null
       }
+    },
+    remove: async (id) => {
+      if (!isFileId(id)) {
+        return
+      }
+      await rm(dirOf(id), { recursive: true, force: true })
     },
   }
 }
