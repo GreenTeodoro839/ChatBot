@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { StoredFile } from './db.js'
-import type { Session } from './types.js'
+import type { Session } from '../../../shared/session.js'
 
 /**
  * 升级到服务器存储前，浏览器 IndexedDB 里的会话一次性上传到这里。

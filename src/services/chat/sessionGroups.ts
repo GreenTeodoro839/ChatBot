@@ -1,6 +1,6 @@
 import { translate } from '../../i18n/index.js'
 import { monthKey } from '../../utils/format.js'
-import type { SessionSummary } from './types.js'
+import type { SessionSummary } from '../../../shared/session.js'
 
 const DAY = 86_400_000
 

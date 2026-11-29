@@ -1,5 +1,5 @@
 import * as db from '../db.js'
-import type { Session } from '../types.js'
+import type { Session } from '../../../../shared/session.js'
 import { EXPORT_FORMAT_VERSION, type Manifest, type SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, imagePath, sessionPath } from './paths.js'
 import { toIndexEntry, toSessionFile } from './toArchive.js'

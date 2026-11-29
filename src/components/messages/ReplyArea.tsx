@@ -17,8 +17,8 @@ import {
   IconTerminalOutline16,
   IconThinkOutline16,
 } from '../base/icons.js'
-import { stripCitationMentions, stripPartialCitation } from '../../services/chat/citations.js'
-import type { AssistantMessage } from '../../services/chat/types.js'
+import { stripCitationMentions, stripPartialCitation } from '../../../shared/reply.js'
+import type { AssistantMessage } from '../../../shared/session.js'
 import {
   getAreaTitle,
   isDeepSearchKind,

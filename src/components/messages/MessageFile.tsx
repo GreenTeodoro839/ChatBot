@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { useState } from 'react'
-import type { FileAttachment } from '../../services/chat/types.js'
+import type { FileAttachment } from '../../../shared/session.js'
 import { IconPhotoErrorFill20 } from '../base/icons.js'
 import { FileCard } from '../files/FileCard.js'
 import { useFileView } from '../files/useFileView.js'

@@ -11,7 +11,12 @@ import {
 } from '../capabilities.js'
 import { useSettings } from '../settings.js'
 import { getAbortReason } from '../../utils/abort.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import {
+  appendBranch,
+  getVisibleMessages,
+  normalizeSession,
+  selectVersion,
+} from '../../../shared/session.js'
 import * as db from './db.js'
 import {
   forEachLocalSession,
@@ -26,7 +31,8 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
-import { applyEvent, settleReply, toRequestMessages } from './reply.js'
+import { applyEvent, settleReply } from '../../../shared/reply.js'
+import { toRequestMessages } from './reply.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -34,7 +40,7 @@ import {
   type Session,
   type SessionSummary,
   type UserMessage,
-} from './types.js'
+} from '../../../shared/session.js'
 
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5

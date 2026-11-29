@@ -8,8 +8,8 @@ import type {
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../api/types.js'
-import { stripCitations, stripPartialCitation } from './citations.js'
-import type { AssistantMessage, ThinkingPart, ToolPart } from './types.js'
+import { stripCitations, stripPartialCitation } from '../../../shared/reply.js'
+import type { AssistantMessage, ThinkingPart, ToolPart } from '../../../shared/session.js'
 
 /**
  * 由回复的内容块推导界面需要的结构：思考与工具步骤的时间线、带引用角标的正文、可引用的来源列表。

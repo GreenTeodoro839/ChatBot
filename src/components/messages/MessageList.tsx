@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
-import {
-  buildMessageVersions,
-  getVisibleMessages,
-  type MessageVersions,
-} from '../../services/chat/branches.js'
+import { buildMessageVersions, type MessageVersions } from '../../services/chat/branches.js'
+import { getVisibleMessages, type Session } from '../../../shared/session.js'
 import { selectMessageVersion } from '../../services/chat/store.js'
-import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
 import { ScrollToBottomContext } from './scrollContext.js'

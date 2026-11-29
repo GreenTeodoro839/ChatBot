@@ -1,9 +1,9 @@
 import { formatDate } from '../../utils/format.js'
-import { normalizeSession } from './branches.js'
+import { normalizeSession } from '../../../shared/session.js'
 import * as db from './db.js'
 import type { ImportProgressCallback } from './history/importArchive.js'
 import { replaceHistory, useChatStore } from './store.js'
-import type { Session } from './types.js'
+import type { Session } from '../../../shared/session.js'
 
 export { BackupError } from './history/errors.js'
 

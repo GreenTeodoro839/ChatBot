@@ -9,7 +9,7 @@ import {
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
-import type { FileAttachment } from './types.js'
+import type { FileAttachment } from '../../../shared/session.js'
 
 export type DraftAttachment = {
   /** 本地标识，也是 IndexedDB 原件与上传任务的 key */

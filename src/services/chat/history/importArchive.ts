@@ -1,5 +1,5 @@
 import * as db from '../db.js'
-import type { Session } from '../types.js'
+import type { Session } from '../../../../shared/session.js'
 import { BackupError, fail } from './errors.js'
 import type { SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'

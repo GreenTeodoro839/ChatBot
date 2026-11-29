@@ -1,8 +1,8 @@
 import type { JsonValue } from '../../../../shared/protocol.js'
 import { isWebUrl } from '../../../utils/url.js'
 import type { ServerToolUseBlock } from '../../api/types.js'
-import { getVisibleMessages, normalizeSession } from '../branches.js'
-import { stripCitations } from '../citations.js'
+import { getVisibleMessages, normalizeSession } from '../../../../shared/session.js'
+import { stripCitations } from '../../../../shared/reply.js'
 import { describeReply } from '../describe.js'
 import type {
   AssistantMessage,
@@ -11,7 +11,7 @@ import type {
   Session,
   ToolPart,
   UserMessage,
-} from '../types.js'
+} from '../../../../shared/session.js'
 import { fail } from './errors.js'
 import type {
   ChatMessage,

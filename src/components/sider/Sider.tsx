@@ -5,7 +5,7 @@ import { IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../b
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
-import type { SessionSummary } from '../../services/chat/types.js'
+import type { SessionSummary } from '../../../shared/session.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'

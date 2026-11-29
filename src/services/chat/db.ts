@@ -8,7 +8,7 @@ import type {
   UpdateImportTypesRequest,
 } from '../../../shared/protocol.js'
 import { ApiError, getJson, request } from '../api/client.js'
-import type { Session } from './types.js'
+import type { Session } from '../../../shared/session.js'
 
 /** 附件原件按 id 存储；同一 id 的所有引用共用一份。 */
 export type StoredFile = {

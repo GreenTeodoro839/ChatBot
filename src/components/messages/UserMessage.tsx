@@ -6,7 +6,7 @@ import { IconEditOutline16 } from '../base/icons.js'
 import { getFileViewType, isImage } from '../../services/attachments.js'
 import { editMessage } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
-import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
+import type { UserMessage as UserMessageType } from '../../../shared/session.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import {

@@ -12,7 +12,7 @@ import type {
   ReplyStatus,
   Session,
   UserMessage,
-} from '../types.js'
+} from '../../../../shared/session.js'
 import { fail } from './errors.js'
 import type { ChatMessage, FileEntry, Fragment, SessionFile } from './format.js'
 import { sessionFilesDir } from './paths.js'
