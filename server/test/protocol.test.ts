@@ -257,7 +257,7 @@ test('历史转换：联网关着时，用过工具的轮次只用正文重建',
   assert.equal(on.messages[2], toolReplay[1])
 })
 
-test('历史转换：assistant 为 null 时只留提问，空提问跳过', async () => {
+test('历史转换：assistant 为 null 时保留提问并标记，空提问跳过', async () => {
   const context = await buildContext({
     history: [
       { user: question('没有回答的问题'), assistant: null },
@@ -271,8 +271,29 @@ test('历史转换：assistant 为 null 时只留提问，空提问跳过', asyn
   })
   assert.deepEqual(
     context.messages.map((message) => (message.role === 'user' ? message.content : '')),
-    ['没有回答的问题', '现在的问题']
+    [
+      '没有回答的问题\n\n[这条请求没有得到回答（已停止或出错），不要主动重做，除非用户要求]',
+      '现在的问题',
+    ]
   )
+})
+
+test('历史里被停止的请求不会被当成待办，当前提问不标记', async () => {
+  const context = await buildContext({
+    history: [{ user: question('运行 sleep 60'), assistant: null }],
+    question: question('现在的问题'),
+    model,
+    reminder: '',
+    now: () => 1,
+  })
+  const users = context.messages
+    .filter((message) => message.role === 'user')
+    .map((message) => String(message.content))
+  assert.equal(
+    users[0],
+    '运行 sleep 60\n\n[这条请求没有得到回答（已停止或出错），不要主动重做，除非用户要求]'
+  )
+  assert.equal(users[1], '现在的问题')
 })
 
 test('usage 事件取本轮累计值，cost 用 total', () => {

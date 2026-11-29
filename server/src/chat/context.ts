@@ -162,6 +162,9 @@ const escapeAttribute = (text: string): string =>
 const inlineWrapper = (name: string, text: string): string =>
   `<file name="${escapeAttribute(name)}">\n${text}\n</file>`
 
+/** 没有回答的历史请求：保留提问，但说明不要再主动做一遍。 */
+const UNANSWERED_NOTE = '[这条请求没有得到回答（已停止或出错），不要主动重做，除非用户要求]'
+
 /** 读不进上下文的文件只写一行，说明要用沙箱读。 */
 const fileNotice = (name: string, mode: SandboxMode): string => {
   if (mode === 'hint') {
@@ -213,7 +216,7 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     return loaded
   }
 
-  const buildUserMessage = async (question: ChatQuestion): Promise<Message> => {
+  const buildUserMessage = async (question: ChatQuestion, unanswered = false): Promise<Message> => {
     const parts: string[] = []
     if (question.text !== '') {
       parts.push(question.text)
@@ -257,7 +260,10 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
       }
     }
 
-    const text = parts.filter((part) => part !== '').join('\n\n')
+    let text = parts.filter((part) => part !== '').join('\n\n')
+    if (unanswered) {
+      text = text === '' ? UNANSWERED_NOTE : `${text}\n\n${UNANSWERED_NOTE}`
+    }
     if (images.length === 0) {
       return { role: 'user', content: text, timestamp: now() }
     }
@@ -275,7 +281,7 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     if (assistant === null && turn.user.text.trim() === '' && !hasAttachments) {
       continue
     }
-    messages.push(await buildUserMessage(turn.user))
+    messages.push(await buildUserMessage(turn.user, assistant === null))
     if (assistant === null) {
       continue
     }
