@@ -1,3 +1,5 @@
+import path from 'node:path'
+
 /**
  * 沙箱模块的接口。manager.ts 实现它；工具、存储和 HTTP 路由只通过这里的类型使用沙箱。
  *
@@ -46,6 +48,13 @@ export type SandboxOptions = {
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
 
 export const isSessionId = (value: string): boolean => SESSION_ID_PATTERN.test(value)
+
+/**
+ * 工作区根目录：<用户数据目录>/workspaces/<会话id>。
+ * files/ 沙箱可写，挂成容器里的 /home/agent/workspace；uploads/ 由宿主机放入附件，在沙箱里只读。
+ */
+export const workspaceDir = (userDir: string, sessionId: string): string =>
+  path.join(userDir, 'workspaces', sessionId)
 
 export type SandboxErrorCode =
   /** Docker 不可用：守护进程连不上、镜像不存在、容器起不来 */
