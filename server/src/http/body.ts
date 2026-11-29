@@ -48,6 +48,56 @@ const readBody = async (request: Request, limit: number): Promise<BodyResult | B
   )
 }
 
+export type RawBodyResult =
+  | { ok: true; data: Buffer }
+  | { ok: false; status: 400 | 413; message: string }
+
+/** 原始字节的请求体，用于上传附件。空请求体是合法的（空文件）。 */
+export const readRawBody = async (
+  request: Request,
+  limit: number = DEFAULT_BODY_LIMIT
+): Promise<RawBodyResult> => {
+  const header = request.headers.get('content-length')
+  if (header !== null) {
+    const length = Number(header)
+    if (Number.isFinite(length) && length > limit) {
+      return { ok: false, status: 413, message: '请求体太大' }
+    }
+  }
+  if (!request.body) {
+    return { ok: true, data: Buffer.alloc(0) }
+  }
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      if (!value) {
+        continue
+      }
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined)
+        return { ok: false, status: 413, message: '请求体太大' }
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return {
+    ok: true,
+    data: Buffer.concat(
+      chunks.map((chunk) => Buffer.from(chunk)),
+      total
+    ),
+  }
+}
+
 export const readJsonBody = async (
   request: Request,
   limit: number = DEFAULT_BODY_LIMIT

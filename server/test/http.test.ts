@@ -10,6 +10,9 @@ import { createTurnRegistry } from '../src/chat/turns.ts'
 import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
+import { workspaceDir } from '../src/sandbox/types.ts'
+import { userDir } from '../src/storage/files.ts'
+import { FakeSandboxManager } from './fake-sandbox.ts'
 
 const fakeApi = {} as unknown as ProviderStreams
 const logger = createLogger(() => undefined)
@@ -51,7 +54,10 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   ...overrides,
 })
 
-const makeApp = async (overrides: Partial<Config> = {}, options: { bodyLimit?: number } = {}) => {
+const makeApp = async (
+  overrides: Partial<Config> = {},
+  options: { bodyLimit?: number; sandbox?: FakeSandboxManager | null } = {}
+) => {
   const config = makeConfig(overrides)
   const registry = await createModelRegistry(config, {
     loadApi: async () => fakeApi,
@@ -64,6 +70,7 @@ const makeApp = async (overrides: Partial<Config> = {}, options: { bodyLimit?: n
     logger,
     staticRoot: null,
     bodyLimit: options.bodyLimit,
+    ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
   })
 }
 
@@ -300,4 +307,203 @@ test('静态文件：index.html 不缓存，带哈希的资源长缓存', async 
   assert.equal(missing.status, 404)
   const traversal = await staticApp.request('/%2e%2e/secret', {}, fakeEnv)
   assert.equal(traversal.status, 404)
+})
+
+test('附件：PUT 保存、GET 读取，同名 id 覆盖', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    const app = await makeApp({ dataDir })
+    const name = encodeURIComponent('报告.csv')
+    const put = await app.request(
+      '/api/files/f1',
+      {
+        method: 'PUT',
+        headers: { 'x-file-name': name, 'content-type': 'text/csv' },
+        body: 'a,b\n1,2\n',
+      },
+      fakeEnv
+    )
+    assert.equal(put.status, 204)
+    assert.equal(put.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(put.headers.get('content-security-policy'), 'sandbox')
+
+    const get = await app.request('/api/files/f1', {}, fakeEnv)
+    assert.equal(get.status, 200)
+    assert.equal(get.headers.get('content-type'), 'text/csv')
+    assert.equal(get.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(get.headers.get('content-security-policy'), 'sandbox')
+    assert.equal(await get.text(), 'a,b\n1,2\n')
+
+    await app.request(
+      '/api/files/f1',
+      {
+        method: 'PUT',
+        headers: { 'x-file-name': encodeURIComponent('新.txt'), 'content-type': 'text/plain' },
+        body: '新的',
+      },
+      fakeEnv
+    )
+    const overwritten = await app.request('/api/files/f1', {}, fakeEnv)
+    assert.equal(await overwritten.text(), '新的')
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('附件：id 不合法、缺文件名、太大和不存在时的状态码', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    const app = await makeApp({ dataDir })
+    const badId = await app.request(
+      '/api/files/_bad',
+      { method: 'PUT', headers: { 'x-file-name': 'a.txt' }, body: 'x' },
+      fakeEnv
+    )
+    assert.equal(badId.status, 400)
+
+    const noName = await app.request('/api/files/f1', { method: 'PUT', body: 'x' }, fakeEnv)
+    assert.equal(noName.status, 400)
+
+    const missing = await app.request('/api/files/nope', {}, fakeEnv)
+    assert.equal(missing.status, 404)
+
+    const small = await makeApp({ dataDir }, { bodyLimit: 4 })
+    const tooLarge = await small.request(
+      '/api/files/f1',
+      { method: 'PUT', headers: { 'x-file-name': 'a.txt' }, body: '12345' },
+      fakeEnv
+    )
+    assert.equal(tooLarge.status, 413)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('工作区下载：图片内联显示，其他类型作为附件，带安全响应头', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+    await manager.ensure('session-1')
+    await manager.writeFile('session-1', 'output/图表.png', Buffer.from([1, 2, 3]))
+    await manager.writeFile('session-1', 'output/报告.txt', '报告内容')
+    const app = await makeApp({ dataDir }, { sandbox: manager })
+
+    const png = await app.request(
+      `/api/workspaces/session-1/file?path=${encodeURIComponent('output/图表.png')}`,
+      {},
+      fakeEnv
+    )
+    assert.equal(png.status, 200)
+    assert.equal(png.headers.get('content-type'), 'image/png')
+    assert.match(png.headers.get('content-disposition') ?? '', /^inline;/)
+    assert.equal(png.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(png.headers.get('content-security-policy'), 'sandbox')
+    assert.equal(png.headers.get('cache-control'), 'no-store')
+    assert.deepEqual([...new Uint8Array(await png.arrayBuffer())], [1, 2, 3])
+
+    const text = await app.request(
+      `/api/workspaces/session-1/file?path=${encodeURIComponent('output/报告.txt')}`,
+      {},
+      fakeEnv
+    )
+    assert.equal(text.status, 200)
+    assert.equal(text.headers.get('content-type'), 'application/octet-stream')
+    assert.match(text.headers.get('content-disposition') ?? '', /^attachment;/)
+    assert.match(text.headers.get('content-disposition') ?? '', /filename\*=UTF-8''/)
+    assert.equal(await text.text(), '报告内容')
+
+    const missing = await app.request(
+      `/api/workspaces/session-1/file?path=output/nope.txt`,
+      {},
+      fakeEnv
+    )
+    assert.equal(missing.status, 404)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('工作区下载：会话 id 不合法 400，工作区不存在 404 且不碰 Docker，沙箱不可用 503', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    const user = userDir(dataDir)
+    let listed = false
+    const manager = new FakeSandboxManager({ userDir: user })
+    manager.list = async () => {
+      listed = true
+      return []
+    }
+    const app = await makeApp({ dataDir }, { sandbox: manager })
+
+    const badSession = await app.request(
+      '/api/workspaces/bad%20session/file?path=a.txt',
+      {},
+      fakeEnv
+    )
+    assert.equal(badSession.status, 400)
+
+    const noWorkspace = await app.request(
+      '/api/workspaces/no-workspace/file?path=a.txt',
+      {},
+      fakeEnv
+    )
+    assert.equal(noWorkspace.status, 404)
+    assert.equal(listed, false)
+
+    mkdirSync(workspaceDir(user, 'session-2'), { recursive: true })
+    const unavailable = new FakeSandboxManager({
+      userDir: user,
+      availability: { available: false, reason: 'image' },
+    })
+    const unavailableApp = await makeApp({ dataDir }, { sandbox: unavailable })
+    const response = await unavailableApp.request(
+      '/api/workspaces/session-2/file?path=a.txt',
+      {},
+      fakeEnv
+    )
+    assert.equal(response.status, 503)
+    assert.deepEqual(await response.json(), {
+      error: {
+        message: '沙箱镜像不存在，请先执行 pnpm sandbox:build',
+        kind: 'sandbox_unavailable',
+      },
+    })
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('/api/models 报告沙箱可用性，不可用后再次请求会重查', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    let checks = 0
+    const manager = new FakeSandboxManager({
+      userDir: userDir(dataDir),
+      availability: { available: false, reason: 'docker' },
+    })
+    manager.availability = async () => {
+      checks += 1
+      return checks === 1
+        ? { available: false as const, reason: 'image' as const }
+        : { available: true as const }
+    }
+    const app = await makeApp({ dataDir }, { sandbox: manager })
+
+    const first = (await (await app.request('/api/models', {}, fakeEnv)).json()) as {
+      sandbox: { available: boolean; reason: string | null }
+    }
+    assert.deepEqual(first.sandbox, { available: false, reason: 'image' })
+
+    const second = (await (await app.request('/api/models', {}, fakeEnv)).json()) as {
+      sandbox: { available: boolean; reason: string | null }
+    }
+    assert.deepEqual(second.sandbox, { available: true, reason: null })
+    assert.equal(checks, 2)
+
+    // 可用之后不再重复检查
+    await app.request('/api/models', {}, fakeEnv)
+    assert.equal(checks, 2)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 })

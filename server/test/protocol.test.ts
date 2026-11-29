@@ -1,8 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { ChatRequest } from '../../shared/protocol.ts'
-import { buildContext, buildSystemPrompt } from '../src/chat/context.ts'
+import type { ChatQuestion, ChatRequest } from '../../shared/protocol.ts'
+import { buildContext, buildSystemPrompt, sandboxModeFor } from '../src/chat/context.ts'
 import { doneStopReason, toReplay, usageEvent } from '../src/chat/stream.ts'
 import { generateTitle } from '../src/chat/title.ts'
 import { validateChatRequest } from '../src/chat/validate.ts'
@@ -160,7 +160,7 @@ test('联网关着时系统提示词写明不能联网', () => {
   assert.match(prompt, /\n今天是 2026-11-28$/)
 })
 
-test('历史转换：replay 原样带上，不做改动', () => {
+test('历史转换：replay 原样带上，不做改动', async () => {
   const replay = [
     {
       role: 'assistant',
@@ -183,7 +183,7 @@ test('历史转换：replay 原样带上，不做改动', () => {
       timestamp: 1,
     },
   ]
-  const context = buildContext({
+  const context = await buildContext({
     history: [{ user: question('旧问题'), assistant: { replay, text: '答' } }],
     question: question('新问题'),
     model,
@@ -196,8 +196,8 @@ test('历史转换：replay 原样带上，不做改动', () => {
   assert.deepEqual(context.messages[2], { role: 'user', content: '新问题', timestamp: 42 })
 })
 
-test('历史转换：replay 为 null 时用正文重建 assistant 消息', () => {
-  const context = buildContext({
+test('历史转换：replay 为 null 时用正文重建 assistant 消息', async () => {
+  const context = await buildContext({
     history: [{ user: question('旧问题'), assistant: { replay: null, text: '旧回答' } }],
     question: question('新问题'),
     model,
@@ -217,7 +217,7 @@ test('历史转换：replay 为 null 时用正文重建 assistant 消息', () =>
   }
 })
 
-test('历史转换：联网关着时，用过工具的轮次只用正文重建', () => {
+test('历史转换：联网关着时，用过工具的轮次只用正文重建', async () => {
   const toolReplay = [
     {
       role: 'assistant',
@@ -240,7 +240,7 @@ test('历史转换：联网关着时，用过工具的轮次只用正文重建',
   ]
   const input = { history, question: question('新问题'), model, reminder: '' }
 
-  const off = buildContext({ ...input, web: false })
+  const off = await buildContext({ ...input, web: false })
   // 用过工具的那一轮变成一条纯文本，没用过工具的轮次照旧回放
   assert.equal(off.messages.length, 5)
   assert.deepEqual(off.messages[1].content, [{ type: 'text', text: '答案' }])
@@ -252,13 +252,13 @@ test('历史转换：联网关着时，用过工具的轮次只用正文重建',
   assert.match(off.systemPrompt ?? '', /之前的回答来自当时开启的联网搜索/)
 
   // 联网开着时工具块原样回放
-  const on = buildContext({ ...input, web: true })
+  const on = await buildContext({ ...input, web: true })
   assert.equal(on.messages.length, 7)
   assert.equal(on.messages[2], toolReplay[1])
 })
 
-test('历史转换：assistant 为 null 时只留提问，空提问跳过', () => {
-  const context = buildContext({
+test('历史转换：assistant 为 null 时只留提问，空提问跳过', async () => {
+  const context = await buildContext({
     history: [
       { user: question('没有回答的问题'), assistant: null },
       { user: question('   '), assistant: null },
@@ -324,4 +324,221 @@ test('结束原因换算', () => {
   assert.equal(doneStopReason('length'), 'max_tokens')
   assert.equal(doneStopReason('toolUse'), 'end_turn')
   assert.equal(doneStopReason('pending'), 'end_turn')
+})
+
+const storedFile = (
+  text: string | Buffer,
+  name = 'a.txt',
+  type = 'text/plain'
+): { data: Buffer; name: string; type: string } => ({
+  data: Buffer.isBuffer(text) ? text : Buffer.from(text),
+  name,
+  type,
+})
+
+const fileReader = (entries: Record<string, { data: Buffer; name: string; type: string }>) => ({
+  get: async (id: string) => entries[id] ?? null,
+})
+
+const questionWith = (
+  text: string,
+  files: ChatQuestion['files'] = [],
+  images: ChatQuestion['images'] = []
+): ChatQuestion => ({ text, files, images })
+
+test('沙箱模式：不可用时 off，开关或历史用过沙箱时 full，其余 hint', () => {
+  const sandboxReplay = [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },
+    {
+      role: 'toolResult',
+      toolCallId: 'c',
+      toolName: 'bash',
+      content: [{ type: 'text', text: '' }],
+    },
+  ]
+  const sandboxHistory = [
+    { user: question('旧问题'), assistant: { replay: sandboxReplay, text: '答' } },
+  ]
+  assert.equal(sandboxModeFor({ available: false, requested: true, history: [] }), 'off')
+  assert.equal(sandboxModeFor({ available: true, requested: true, history: [] }), 'full')
+  assert.equal(
+    sandboxModeFor({ available: true, requested: false, history: sandboxHistory }),
+    'full'
+  )
+  assert.equal(sandboxModeFor({ available: true, requested: false, history: [] }), 'hint')
+})
+
+test('系统提示词：完整模式带工作区说明，提示模式只有一句', () => {
+  const off = buildSystemPrompt('M', 'P', '', true, false, 'off')
+  assert.equal(off.includes('create_sandbox'), false)
+  const hint = buildSystemPrompt('M', 'P', '', true, false, 'hint')
+  assert.match(hint, /先调用 create_sandbox/)
+  assert.equal(hint.includes('list_dir'), false)
+  const full = buildSystemPrompt('M', 'P', '', true, false, 'full')
+  assert.match(full, /uploads\//)
+  assert.match(full, /output\//)
+  assert.match(full, /list_dir、read_file、write_file/)
+})
+
+test('附件：文本直接放进用户消息，前后用带文件名的包装', async () => {
+  const context = await buildContext({
+    history: [],
+    question: questionWith('看看这个', [
+      { fileId: 'f1', name: '报告.csv', size: 5 },
+      { fileId: 'missing', name: 'x.txt', size: 1 },
+    ]),
+    model,
+    reminder: '',
+    sandbox: 'hint',
+    files: fileReader({ f1: storedFile('a,b\n', '报告.csv', 'text/csv') }),
+  })
+  const user = context.messages[0]
+  assert.equal(user.role, 'user')
+  const text = user.role === 'user' ? String(user.content) : ''
+  assert.match(text, /^看看这个\n\n<file name="报告\.csv">\na,b\n+<\/file>/)
+  assert.match(text, /文件 x\.txt 需要先调用 create_sandbox/)
+})
+
+test('附件：二进制、超限和超出总预算的只留一行说明', async () => {
+  const big = 'x'.repeat(64 * 1024 + 1)
+  const context = await buildContext({
+    history: [],
+    question: questionWith('', [
+      { fileId: 'bin', name: 'a.bin', size: 1 },
+      { fileId: 'big', name: 'big.txt', size: 1 },
+      { fileId: 't1', name: 't1.txt', size: 1 },
+      { fileId: 't2', name: 't2.txt', size: 1 },
+      { fileId: 't3', name: 't3.txt', size: 1 },
+      { fileId: 't4', name: 't4.txt', size: 1 },
+    ]),
+    model,
+    reminder: '',
+    sandbox: 'full',
+    files: fileReader({
+      bin: storedFile(Buffer.from([0, 1, 2]), 'a.bin', 'application/octet-stream'),
+      big: storedFile(big, 'big.txt'),
+      t1: storedFile('a'.repeat(64 * 1024), 't1.txt'),
+      t2: storedFile('b'.repeat(64 * 1024), 't2.txt'),
+      t3: storedFile('c'.repeat(64 * 1024), 't3.txt'),
+      t4: storedFile('d', 't4.txt'),
+    }),
+  })
+  const user = context.messages[0]
+  const text = user.role === 'user' ? String(user.content) : ''
+  assert.match(text, /文件 a\.bin 需要沙箱读取/)
+  assert.match(text, /文件 big\.txt 需要沙箱读取/)
+  assert.equal((text.match(/<file name=/g) ?? []).length, 3)
+  assert.match(text, /文件 t4\.txt 需要沙箱读取/)
+})
+
+test('历史轮次里的附件也内联，按历史到本次提问的顺序用预算', async () => {
+  const context = await buildContext({
+    history: [
+      {
+        user: questionWith('旧问题', [{ fileId: 'f1', name: 'old.txt', size: 1 }]),
+        assistant: { replay: null, text: '旧回答' },
+      },
+    ],
+    question: questionWith('新问题', [{ fileId: 'f2', name: 'new.txt', size: 1 }]),
+    model,
+    reminder: '',
+    files: fileReader({
+      f1: storedFile('旧内容', 'old.txt'),
+      f2: storedFile('新内容', 'new.txt'),
+    }),
+  })
+  assert.equal(context.messages.length, 3)
+  assert.match(String(context.messages[0].content), /旧内容/)
+  assert.match(String(context.messages[2].content), /新内容/)
+})
+
+test('图片：支持图片的模型拿到图片块，其余模型拿到占位说明', async () => {
+  const image = { fileId: 'img', mimeType: 'image/png' }
+  const files = fileReader({ img: storedFile(Buffer.from([1, 2, 3]), 'p.png', 'image/png') })
+  const withImage = await buildContext({
+    history: [],
+    question: questionWith('看图', [], [image]),
+    model: { ...model, input: ['text', 'image'] },
+    reminder: '',
+    files,
+  })
+  const content = withImage.messages[0].content
+  assert.ok(Array.isArray(content))
+  if (Array.isArray(content)) {
+    const block = content.find((item) => item.type === 'image')
+    assert.deepEqual(block, {
+      type: 'image',
+      data: Buffer.from([1, 2, 3]).toString('base64'),
+      mimeType: 'image/png',
+    })
+  }
+
+  const textOnly = await buildContext({
+    history: [],
+    question: questionWith('看图', [], [image]),
+    model,
+    reminder: '',
+    files,
+  })
+  assert.match(
+    String(textOnly.messages[0].content),
+    /\[image omitted because this model accepts text only; attachment img\]/
+  )
+
+  const missing = await buildContext({
+    history: [],
+    question: questionWith('看图', [], [image]),
+    model: { ...model, input: ['text', 'image'] },
+    reminder: '',
+    files: fileReader({}),
+  })
+  assert.match(String(missing.messages[0].content), /图片 img/)
+})
+
+test('历史回放：沙箱工具块只在完整模式下回放，提示模式只用正文重建', async () => {
+  const sandboxReplay = [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },
+    {
+      role: 'toolResult',
+      toolCallId: 'c',
+      toolName: 'bash',
+      content: [{ type: 'text', text: '输出' }],
+    },
+    { role: 'assistant', content: [{ type: 'text', text: '答案' }] },
+  ]
+  const input = {
+    history: [{ user: question('跑过命令'), assistant: { replay: sandboxReplay, text: '答案' } }],
+    question: question('新问题'),
+    model,
+    reminder: '',
+  }
+  const hint = await buildContext({ ...input, sandbox: 'hint' })
+  assert.equal(hint.messages.length, 3)
+  assert.equal(
+    hint.messages.some((message) => message.role === 'toolResult'),
+    false
+  )
+
+  const full = await buildContext({ ...input, sandbox: 'full' })
+  assert.equal(full.messages.length, 5)
+  assert.equal(full.messages[2], sandboxReplay[1])
+
+  // 两家的工具都用过时，两边都必须启用
+  const mixed = [
+    ...sandboxReplay,
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'w', name: 'web_search', arguments: {} }],
+    },
+  ]
+  const mixedWebOff = await buildContext({
+    ...input,
+    history: [{ user: question('混合'), assistant: { replay: mixed, text: '答' } }],
+    sandbox: 'full',
+    web: false,
+  })
+  assert.equal(
+    mixedWebOff.messages.some((message) => message.role === 'toolResult'),
+    false
+  )
 })

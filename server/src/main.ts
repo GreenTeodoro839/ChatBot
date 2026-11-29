@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { serve } from '@hono/node-server'
 import { createTurnRegistry } from './chat/turns.ts'
@@ -12,6 +13,9 @@ import {
 import { createApp } from './http/app.ts'
 import { createLogger } from './log.ts'
 import { createModelRegistry } from './providers/registry.ts'
+import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from './sandbox/manager.ts'
+import type { SandboxAvailability, SandboxManager } from './sandbox/types.ts'
+import { userDir } from './storage/files.ts'
 
 /** 读配置、注册模型、启动 HTTP 服务。 */
 
@@ -29,6 +33,27 @@ const isDirectory = (dir: string): boolean => {
 
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
+
+/** 建沙箱管理器。运行时还没合并或初始化失败时只记一行，服务照常启动。 */
+const createSandbox = (config: Config): SandboxManager | null => {
+  try {
+    return createSandboxManager({
+      ...DEFAULT_SANDBOX_OPTIONS,
+      userDir: userDir(config.dataDir),
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      image: config.sandbox.image,
+      pidsLimit: config.sandbox.pidsLimit,
+      idleMs: config.sandbox.idleMs,
+      ...(config.sandbox.memoryMb === undefined ? {} : { memoryMb: config.sandbox.memoryMb }),
+      ...(config.sandbox.cpus === undefined ? {} : { cpus: config.sandbox.cpus }),
+      log: (message) => logger.info(message),
+    })
+  } catch (error) {
+    logger.info(`沙箱不可用：${describe(error)}`)
+    return null
+  }
+}
 
 const start = async (): Promise<void> => {
   let config: Config
@@ -56,9 +81,39 @@ const start = async (): Promise<void> => {
     logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
   }
 
+  // 目前只有一个默认用户，先把它的目录建出来
+  try {
+    await mkdir(userDir(config.dataDir), { recursive: true })
+  } catch (error) {
+    logger.info(`无法创建用户数据目录：${describe(error)}`)
+  }
+
   const registry = await createModelRegistry(config)
   const turns = createTurnRegistry()
-  const app = createApp({ config, registry, turns, logger, staticRoot: staticDir })
+  const sandbox = createSandbox(config)
+  try {
+    await sandbox?.startup()
+  } catch (error) {
+    logger.info(`沙箱启动失败：${describe(error)}`)
+  }
+  let sandboxAvailability: SandboxAvailability | undefined
+  if (sandbox !== null) {
+    try {
+      sandboxAvailability = await sandbox.availability()
+    } catch (error) {
+      logger.info(`沙箱不可用：${describe(error)}`)
+      sandboxAvailability = { available: false, reason: 'docker' }
+    }
+  }
+  const app = createApp({
+    config,
+    registry,
+    turns,
+    sandbox,
+    ...(sandboxAvailability === undefined ? {} : { sandboxAvailability }),
+    logger,
+    staticRoot: staticDir,
+  })
 
   const server = serve(
     { fetch: app.fetch, hostname: config.listen.host, port: config.listen.port },
@@ -75,6 +130,7 @@ const start = async (): Promise<void> => {
     stopping = true
     logger.info(`收到 ${signal}，中止进行中的轮次并退出`)
     turns.abortAll()
+    sandbox?.dispose()
     server.close(() => process.exit(0))
     const timer = setTimeout(() => process.exit(0), 2000)
     timer.unref()

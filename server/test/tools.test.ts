@@ -37,6 +37,7 @@ const context = (search: SearchAdapter | null): ToolContext & { numbers: Map<str
   return {
     signal: new AbortController().signal,
     search,
+    sandbox: null,
     numbers,
     cite: (url) => {
       const existing = numbers.get(url)
@@ -285,15 +286,17 @@ test('工具中止时把中止原因抛给循环，不转成错误结果', async
   )
 })
 
-test('注册了 web_search 和 web_fetch，参数是 JSON Schema', () => {
+test('注册了联网和沙箱工具，参数是 JSON Schema', () => {
   const tools = createTools()
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['web_search', 'web_fetch']
+    ['web_search', 'web_fetch', 'bash', 'list_dir', 'read_file', 'write_file', 'create_sandbox']
   )
   for (const tool of tools) {
     const parameters = tool.parameters as { type?: string; required?: string[] }
     assert.equal(parameters.type, 'object')
-    assert.ok((parameters.required ?? []).length > 0)
+    if (tool.name !== 'create_sandbox' && tool.name !== 'list_dir') {
+      assert.ok((parameters.required ?? []).length > 0)
+    }
   }
 })

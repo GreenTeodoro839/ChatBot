@@ -67,6 +67,7 @@ const failure = (
     output: text,
     sources: tool === 'web_search' ? [] : null,
     pages: tool === 'web_fetch' ? [] : null,
+    exitCode: null,
   }
 }
 
@@ -119,6 +120,7 @@ export const webSearchTool: ChatTool = {
           output: '',
           sources: [],
           pages: null,
+          exitCode: null,
         }
       }
       const text = results
@@ -136,7 +138,7 @@ export const webSearchTool: ChatTool = {
           return lines.join('\n')
         })
         .join('\n\n')
-      return { status: 'done', content: text, output: '', sources, pages: null }
+      return { status: 'done', content: text, output: '', sources, pages: null, exitCode: null }
     } catch (error) {
       if (ctx.signal.aborted) {
         throw error
@@ -189,6 +191,7 @@ export const webFetchTool: ChatTool = {
         output: '',
         sources: null,
         pages: [{ url, title: page.title }],
+        exitCode: null,
       }
     } catch (error) {
       if (ctx.signal.aborted) {

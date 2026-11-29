@@ -1,5 +1,17 @@
-import type { Api, AssistantMessage, Context, Message, Model, Usage } from '@earendil-works/pi-ai'
+import type {
+  Api,
+  AssistantMessage,
+  Context,
+  ImageContent,
+  Message,
+  Model,
+  TextContent,
+  Usage,
+} from '@earendil-works/pi-ai'
 import type { ChatQuestion, ChatTurn, ReplayItem } from '../../../shared/protocol.ts'
+import type { StoredFile } from '../storage/files.ts'
+import { isSandboxTool } from '../tools/index.ts'
+import { SANDBOX_HINT, SANDBOX_PROMPT } from '../tools/sandbox.ts'
 import { isRecord } from '../values.ts'
 
 /** 把前端的 history 和本次提问转换成 pi-ai 的 Context。 */
@@ -35,13 +47,72 @@ export const WEB_TOOLS_OFF_PROMPT =
 export const WEB_TOOLS_OFF_AFTER_SEARCH_PROMPT =
   '用户没有开启联网搜索，你不能搜索或读取网页。需要最新信息时，直接说明自己无法联网，请用户打开联网搜索；不要假装搜索或声称刚搜索过，也不要编造搜索结果。之前的回答来自当时开启的联网搜索，可以引用其中的内容，但要说明这次没有新的搜索。'
 
-/** 从简：一句身份（模型名和提供方），加一句联网开或关的说明，再加上前端算好的 reminder。 */
+/** 沙箱的三种模式，见 doc/plan/13-m3-sandbox-files.md 的「按需加载」。 */
+export type SandboxMode = 'off' | 'hint' | 'full'
+
+/** 按 need、开关和沙箱能不能用选这一轮的模式。 */
+export const sandboxModeFor = (options: {
+  available: boolean
+  requested: boolean
+  history: ChatTurn[]
+}): SandboxMode => {
+  if (!options.available) {
+    return 'off'
+  }
+  return options.requested || historyUsesSandbox(options.history) ? 'full' : 'hint'
+}
+
+type ToolFamilies = { web: boolean; sandbox: boolean }
+
+/** replay 里用过的工具家族：联网的和沙箱的。 */
+export const replayToolFamilies = (replay: ReplayItem[]): ToolFamilies => {
+  const families: ToolFamilies = { web: false, sandbox: false }
+  const add = (name: string): void => {
+    if (isSandboxTool(name)) {
+      families.sandbox = true
+    } else {
+      families.web = true
+    }
+  }
+  for (const item of replay) {
+    if (item.role === 'toolResult') {
+      if (typeof item.toolName === 'string') {
+        add(item.toolName)
+      }
+      continue
+    }
+    if (item.role !== 'assistant' || !Array.isArray(item.content)) {
+      continue
+    }
+    for (const block of item.content as unknown[]) {
+      if (isRecord(block) && block.type === 'toolCall' && typeof block.name === 'string') {
+        add(block.name)
+      }
+    }
+  }
+  return families
+}
+
+/** replay 里有没有工具调用或工具结果。 */
+export const replayHasTools = (replay: ReplayItem[]): boolean => {
+  const families = replayToolFamilies(replay)
+  return families.web || families.sandbox
+}
+
+/** 历史里有没有用过沙箱工具（含 create_sandbox）。 */
+export const historyUsesSandbox = (history: ChatTurn[]): boolean =>
+  history.some(
+    (turn) => turn.assistant?.replay != null && replayToolFamilies(turn.assistant.replay).sandbox
+  )
+
+/** 从简：一句身份（模型名和提供方），联网开或关的说明，沙箱模式的说明，再加上前端算好的 reminder。 */
 export const buildSystemPrompt = (
   model: string,
   provider: string,
   reminder: string,
   webTools?: boolean,
-  searchedBefore = false
+  searchedBefore = false,
+  sandbox: SandboxMode = 'off'
 ): string => {
   const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const lines = [identity]
@@ -50,6 +121,11 @@ export const buildSystemPrompt = (
   } else if (webTools === false) {
     lines.push(searchedBefore ? WEB_TOOLS_OFF_AFTER_SEARCH_PROMPT : WEB_TOOLS_OFF_PROMPT)
   }
+  if (sandbox === 'full') {
+    lines.push(SANDBOX_PROMPT)
+  } else if (sandbox === 'hint') {
+    lines.push(SANDBOX_HINT)
+  }
   const extra = reminder.trim()
   if (extra) {
     lines.push(extra)
@@ -57,17 +133,45 @@ export const buildSystemPrompt = (
   return lines.join('\n')
 }
 
-/** replay 里有没有工具调用或工具结果。 */
-export const replayHasTools = (replay: ReplayItem[]): boolean =>
-  replay.some((item) => {
-    if (item.role === 'toolResult') {
-      return true
-    }
-    if (item.role !== 'assistant' || !Array.isArray(item.content)) {
-      return false
-    }
-    return (item.content as unknown[]).some((block) => isRecord(block) && block.type === 'toolCall')
-  })
+/** 能直接放进用户消息的文本上限：单个文件 64 KB，每个请求合计 192 KB。 */
+export const MAX_INLINE_FILE_BYTES = 64 * 1024
+export const MAX_INLINE_TOTAL_BYTES = 192 * 1024
+
+const utf8 = new TextDecoder('utf-8', { fatal: true })
+
+/** 存过、不超过 64 KB、没有 NUL、是合法 UTF-8 的文本才内联。 */
+export const isInlineText = (data: Buffer): boolean => {
+  if (data.length > MAX_INLINE_FILE_BYTES || data.includes(0)) {
+    return false
+  }
+  try {
+    utf8.decode(data)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const escapeAttribute = (text: string): string =>
+  text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+
+const inlineWrapper = (name: string, text: string): string =>
+  `<file name="${escapeAttribute(name)}">\n${text}\n</file>`
+
+/** 读不进上下文的文件只写一行，说明要用沙箱读。 */
+const fileNotice = (name: string, mode: SandboxMode): string => {
+  if (mode === 'hint') {
+    return `文件 ${name} 需要先调用 create_sandbox 创建沙箱，再用 read_file 或 bash 读取。`
+  }
+  if (mode === 'full') {
+    return `文件 ${name} 需要沙箱读取，可以用 read_file 或 bash 处理。`
+  }
+  return `文件 ${name} 无法直接读取。`
+}
 
 export type ContextInput = {
   history: ChatTurn[]
@@ -78,33 +182,108 @@ export type ContextInput = {
   reminder: string
   /**
    * 这一轮的联网开关。打开时系统提示词里加工具说明；
-   * 关着时写明不能联网，用过工具的历史轮次只用正文重建。
+   * 关着时写明不能联网，用过联网工具的历史轮次只用正文重建。
    */
   web?: boolean
+  /** 这一轮的沙箱模式。决定系统提示词和沙箱历史能不能回放。 */
+  sandbox?: SandboxMode
+  /** 读附件用的存储。不传时附件只按文件名提到。 */
+  files?: { get: (id: string) => Promise<StoredFile | null> }
   now?: () => number
 }
 
-export const buildContext = (input: ContextInput): Context => {
+export const buildContext = async (input: ContextInput): Promise<Context> => {
   const now = input.now ?? Date.now
+  const sandboxMode = input.sandbox ?? 'off'
+  const webEnabled = input.web !== false
+  const supportsImages = input.model.input.includes('image')
   const messages: Message[] = []
-  /** 这个对话之前有没有用过工具 */
-  let usedToolsBefore = false
+  /** 这个对话之前有没有用过联网工具 */
+  let usedWebToolsBefore = false
+  /** 已经内联的文本字节数，整个请求共用 192 KB 的预算 */
+  let inlineUsed = 0
+  const fileCache = new Map<string, Promise<StoredFile | null>>()
+  const readStored = (id: string): Promise<StoredFile | null> => {
+    const cached = fileCache.get(id)
+    if (cached !== undefined) {
+      return cached
+    }
+    const loaded = input.files ? input.files.get(id) : Promise.resolve(null)
+    fileCache.set(id, loaded)
+    return loaded
+  }
+
+  const buildUserMessage = async (question: ChatQuestion): Promise<Message> => {
+    const parts: string[] = []
+    if (question.text !== '') {
+      parts.push(question.text)
+    }
+    const images: ImageContent[] = []
+
+    for (const file of question.files) {
+      const stored = await readStored(file.fileId)
+      const name = file.name || stored?.name || file.fileId
+      if (
+        stored !== null &&
+        isInlineText(stored.data) &&
+        inlineUsed + stored.data.length <= MAX_INLINE_TOTAL_BYTES
+      ) {
+        parts.push(inlineWrapper(name, stored.data.toString('utf8')))
+        inlineUsed += stored.data.length
+      } else {
+        parts.push(fileNotice(name, sandboxMode))
+      }
+    }
+
+    for (const image of question.images) {
+      const stored = await readStored(image.fileId)
+      if (supportsImages && stored !== null) {
+        images.push({
+          type: 'image',
+          data: stored.data.toString('base64'),
+          mimeType: stored.type || image.mimeType,
+        })
+      } else if (supportsImages) {
+        parts.push(`图片 ${image.fileId}`)
+      } else {
+        // 照 dsh 的写法，不支持图片的模型得到一句占位说明
+        parts.push(
+          `[image omitted because this model accepts text only; attachment ${image.fileId}]`
+        )
+      }
+    }
+
+    const text = parts.filter((part) => part !== '').join('\n\n')
+    if (images.length === 0) {
+      return { role: 'user', content: text, timestamp: now() }
+    }
+    const content: (TextContent | ImageContent)[] = []
+    if (text !== '') {
+      content.push({ type: 'text', text })
+    }
+    content.push(...images)
+    return { role: 'user', content, timestamp: now() }
+  }
+
   for (const turn of input.history) {
     const assistant = turn.assistant
-    const text = turn.user.text
-    if (assistant === null && text.trim() === '') {
+    const hasAttachments = turn.user.files.length > 0 || turn.user.images.length > 0
+    if (assistant === null && turn.user.text.trim() === '' && !hasAttachments) {
       continue
     }
-    messages.push({ role: 'user', content: text, timestamp: now() })
+    messages.push(await buildUserMessage(turn.user))
     if (assistant === null) {
       continue
     }
-    // 联网关着时不回放工具块。模型看到工具调用的样例、请求里却没有声明工具，
-    // 就会照着格式把调用写成正文。原版 chat-demo 也不回传历史里的搜索工具块。
+    // 工具块只在对应的工具家族这一轮启用时回放：联网开着才能回放联网工具，
+    // 沙箱是完整模式才能回放沙箱工具。否则只留正文。模型看到工具调用的样例、
+    // 请求里却没有声明工具，就会照着格式把调用写成正文。
     const replay = assistant.replay
-    const usedTools = replay !== null && replayHasTools(replay)
-    usedToolsBefore ||= usedTools
-    if (replay !== null && (input.web !== false || !usedTools)) {
+    const families = replay === null ? { web: false, sandbox: false } : replayToolFamilies(replay)
+    usedWebToolsBefore ||= families.web
+    const webOk = !families.web || webEnabled
+    const sandboxOk = !families.sandbox || sandboxMode === 'full'
+    if (replay !== null && webOk && sandboxOk) {
       for (const item of replay) {
         messages.push(item as unknown as Message)
       }
@@ -122,14 +301,15 @@ export const buildContext = (input: ContextInput): Context => {
       messages.push(rebuilt)
     }
   }
-  messages.push({ role: 'user', content: input.question.text, timestamp: now() })
+  messages.push(await buildUserMessage(input.question))
   return {
     systemPrompt: buildSystemPrompt(
       input.model.name,
       input.providerName ?? input.model.provider,
       input.reminder,
       input.web,
-      usedToolsBefore
+      usedWebToolsBefore,
+      sandboxMode
     ),
     messages,
   }

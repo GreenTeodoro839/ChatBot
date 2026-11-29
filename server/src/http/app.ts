@@ -4,7 +4,14 @@ import { readFile } from 'node:fs/promises'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { SimpleStreamOptions } from '@earendil-works/pi-ai'
-import type { ApiErrorBody, ChatEvent, StatusResponse } from '../../../shared/protocol.ts'
+import type {
+  ApiErrorBody,
+  ChatEvent,
+  ChatRequest,
+  ModelsResponse,
+  OutputFile,
+  StatusResponse,
+} from '../../../shared/protocol.ts'
 import {
   clearSessionCookie,
   createLoginLimiter,
@@ -16,20 +23,29 @@ import {
   verifySessionToken,
 } from '../auth.ts'
 import type { Config } from '../config.ts'
-import { buildContext } from '../chat/context.ts'
+import { buildContext, isInlineText, sandboxModeFor } from '../chat/context.ts'
 import { classifyChatError, redactSecrets, sanitizeMessage } from '../chat/errors.ts'
-import { DEFAULT_MAX_STEPS, runChatLoop } from '../chat/loop.ts'
+import { DEFAULT_MAX_STEPS, runChatLoop, type LoopSandbox } from '../chat/loop.ts'
 import { usageEvent } from '../chat/stream.ts'
 import { generateTitle } from '../chat/title.ts'
 import type { TurnRegistry } from '../chat/turns.ts'
 import { validateChatRequest } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
+import {
+  isSessionId,
+  SandboxError,
+  workspaceDir,
+  type SandboxAvailability,
+  type SandboxManager,
+} from '../sandbox/types.ts'
 import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
+import { createFileStore, isFileId, safeUploadName, userDir } from '../storage/files.ts'
+import { syncUploads, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
-import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
+import { DEFAULT_BODY_LIMIT, readJsonBody, readRawBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
 import { clientAddress, isSameOrigin, isSecureRequest } from './origin.ts'
 import { jsonError } from './responses.ts'
@@ -44,6 +60,10 @@ export type AppDeps = {
   turns: TurnRegistry
   /** 联网搜索适配器；不传时按配置里的搜索密钥新建，null 表示联网不可用 */
   search?: SearchAdapter | null
+  /** 沙箱管理器；不传或 null 表示沙箱不可用（测试里注入假的） */
+  sandbox?: SandboxManager | null
+  /** 启动时查好的沙箱可用性，之后由这里缓存 */
+  sandboxAvailability?: SandboxAvailability
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -59,6 +79,55 @@ const SSE_HEADERS = {
   'Cache-Control': 'no-cache, no-transform',
   'X-Accel-Buffering': 'no',
 }
+
+/** done.files 里跳过的常见目录，避免把依赖、缓存和版本库列出来。 */
+const OUTPUT_SKIP_DIRS = new Set([
+  '.git',
+  '.venv',
+  'venv',
+  'node_modules',
+  '__pycache__',
+  '.mypy_cache',
+  '.pytest_cache',
+  '.ruff_cache',
+  '.tox',
+  '.cache',
+  '.ipynb_checkpoints',
+])
+
+/** 下载工作区文件时按扩展名取 Content-Type，不看文件内容。 */
+const DOWNLOAD_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+  pdf: 'application/pdf',
+}
+
+const contentTypeForFile = (fileName: string): string => {
+  const name = fileName.split('/').pop() ?? ''
+  const dot = name.lastIndexOf('.')
+  const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+  return DOWNLOAD_TYPES[extension] ?? 'application/octet-stream'
+}
+
+/** Content-Disposition 里的 ASCII 兜底名，非 ASCII 字符换成下划线。 */
+const asciiFileName = (name: string): string => {
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+  return ascii === '' ? 'file' : ascii
+}
+
+/** RFC 5987 的 filename*：单引号和括号也要转义，它们不参与 encodeURIComponent。 */
+const rfc5987 = (name: string): string =>
+  encodeURIComponent(name).replace(
+    /['()*!]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`
+  )
 
 export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const { config, registry, turns } = deps
@@ -76,6 +145,60 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         ? null
         : createSearchAdapter(config)
       : deps.search
+  const manager = deps.sandbox ?? null
+  const user = userDir(config.dataDir)
+  const store = createFileStore(user)
+
+  // Docker 和镜像的状态查一次就缓存；只有上次不可用时，/api/models 会再查一次，
+  // 这样构建镜像之后不用重启服务。
+  let availability: SandboxAvailability | null = deps.sandboxAvailability ?? null
+  const sandboxStatus = async (refresh: boolean): Promise<SandboxAvailability> => {
+    if (manager === null) {
+      return { available: false, reason: 'docker' }
+    }
+    if (availability === null || (refresh && !availability.available)) {
+      try {
+        availability = await manager.availability()
+      } catch {
+        availability = { available: false, reason: 'docker' }
+      }
+    }
+    return availability
+  }
+
+  const availabilityEvent = (status: SandboxAvailability): ModelsResponse['sandbox'] =>
+    status.available
+      ? { available: true, reason: null }
+      : { available: false, reason: status.reason }
+
+  const unavailableMessage = (status: SandboxAvailability): string =>
+    !status.available && status.reason === 'image'
+      ? '沙箱镜像不存在，请先执行 pnpm sandbox:build'
+      : 'Docker 不可用，无法启动沙箱'
+
+  /** 本次请求的全部附件（历史轮次和本次提问）。 */
+  const attachmentsOf = (request: ChatRequest): WorkspaceAttachment[] => {
+    const list: WorkspaceAttachment[] = []
+    for (const turn of [...request.history.map((item) => item.user), request.question]) {
+      for (const file of turn.files) {
+        list.push({ fileId: file.fileId, name: file.name })
+      }
+    }
+    return list
+  }
+
+  /** 有读不进上下文的文件时，这一轮需要沙箱。图片不算：它们直接内联。 */
+  const hasNonInlinableFiles = async (request: ChatRequest): Promise<boolean> => {
+    for (const question of [...request.history.map((turn) => turn.user), request.question]) {
+      for (const file of question.files) {
+        const stored = await store.get(file.fileId)
+        if (stored !== null && !isInlineText(stored.data)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
 
   const app = new Hono<AppEnv>()
 
@@ -161,7 +284,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     return c.body(null, 204)
   })
 
-  app.get('/api/models', async (c) => c.json(await registry.modelsResponse()))
+  app.get('/api/models', async (c) => {
+    const status = await sandboxStatus(true)
+    return c.json(await registry.modelsResponse(availabilityEvent(status)))
+  })
 
   app.post('/api/chat', async (c) => {
     const body = await readJsonBody(c.req.raw, bodyLimit)
@@ -235,15 +361,66 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           })
           return
         }
-        const context = buildContext({
+        const status = await sandboxStatus(false)
+        const sandboxMode = sandboxModeFor({
+          available: status.available,
+          requested: request.tools.sandbox,
+          history: request.history,
+        })
+        const attachments = attachmentsOf(request)
+        if (!status.available && (request.tools.sandbox || (await hasNonInlinableFiles(request)))) {
+          await emit({
+            type: 'error',
+            kind: 'sandbox_unavailable',
+            message: unavailableMessage(status),
+          })
+          return
+        }
+        // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
+        let turnStartedAt = now()
+        if (sandboxMode === 'full' && manager !== null) {
+          try {
+            await manager.ensure(request.sessionId)
+            await syncUploads({ userDir: user, store }, request.sessionId, attachments)
+          } catch (error) {
+            const safe = sanitizeMessage(
+              error instanceof Error ? error.message : String(error),
+              registry.apiKeys
+            )
+            if (error instanceof SandboxError && error.code === 'unavailable') {
+              await emit({ type: 'error', kind: 'sandbox_unavailable', message: safe })
+            } else {
+              logger.error(`sandbox setup failed: ${safe}`)
+              await emit({ type: 'error', kind: 'internal', message: safe })
+            }
+            return
+          }
+          turnStartedAt = now()
+        }
+        const context = await buildContext({
           history: request.history,
           question: request.question,
           model,
           providerName: provider.name,
           reminder: request.client.reminder,
           web: request.tools.web,
+          sandbox: sandboxMode,
+          files: { get: (id) => store.get(id) },
           now,
         })
+        const sandbox: LoopSandbox | undefined =
+          manager !== null && sandboxMode !== 'off'
+            ? {
+                mode: sandboxMode,
+                context: {
+                  sessionId: request.sessionId,
+                  manager,
+                  attachments,
+                  syncUploads: (list) =>
+                    syncUploads({ userDir: user, store }, request.sessionId, list),
+                },
+              }
+            : undefined
         const options: SimpleStreamOptions = {
           signal: controller.signal,
           sessionId: request.sessionId,
@@ -260,6 +437,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           options,
           tools: createTools(),
           toolsEnabled: request.tools.web,
+          sandbox,
           search,
           emit,
           idle: { idleMs, abort: () => controller.abort() },
@@ -289,18 +467,42 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           })
           return
         }
+        if (outcome.type === 'sandbox_unavailable') {
+          await emit({
+            type: 'error',
+            kind: 'sandbox_unavailable',
+            message: outcome.message,
+          })
+          return
+        }
         if (outcome.type === 'error') {
           const classified = classifyChatError(outcome.message, model, registry.apiKeys)
           logger.error(`chat failed: ${classified.kind}: ${classified.message}`)
           await emit({ type: 'error', kind: classified.kind, message: classified.message })
           return
         }
+        // 这一轮跑过沙箱工具时，列出时间点之后新增或修改的文件；出错时只是空列表
+        let files: OutputFile[] = []
+        if (outcome.sandboxUsed && manager !== null) {
+          try {
+            const entries = await manager.list(request.sessionId, { since: turnStartedAt })
+            files = entries
+              .filter(
+                (entry) => !entry.path.split('/').some((segment) => OUTPUT_SKIP_DIRS.has(segment))
+              )
+              .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+              .slice(0, 200)
+              .map((entry) => ({ path: entry.path, size: entry.size, mtime: entry.mtime }))
+          } catch {
+            files = []
+          }
+        }
         await emit(usageEvent(outcome.usage))
         await emit({
           type: 'done',
           stopReason: outcome.stopReason,
           replay: outcome.replay,
-          files: [],
+          files,
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
@@ -327,6 +529,129 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 404, '没有这一轮生成')
     }
     return c.body(null, 204)
+  })
+
+  app.put('/api/files/:id', async (c) => {
+    const id = c.req.param('id')
+    if (!isFileId(id)) {
+      return jsonError(c, 400, '文件 id 不合法', 'bad_request')
+    }
+    const rawName = c.req.header('x-file-name')
+    if (rawName === undefined || rawName === '') {
+      return jsonError(c, 400, '缺少 X-File-Name', 'bad_request')
+    }
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(rawName)
+    } catch {
+      return jsonError(c, 400, 'X-File-Name 不是合法的编码', 'bad_request')
+    }
+    const body = await readRawBody(c.req.raw, bodyLimit)
+    if (!body.ok) {
+      return jsonError(
+        c,
+        body.status,
+        body.message,
+        body.status === 400 ? 'bad_request' : undefined
+      )
+    }
+    const type = c.req.header('content-type') ?? 'application/octet-stream'
+    try {
+      await store.save(id, body.data, safeUploadName(decoded), type)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      logger.error(`save file failed: ${sanitizeMessage(reason, registry.apiKeys)}`)
+      return jsonError(c, 500, '保存附件失败')
+    }
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Content-Security-Policy', 'sandbox')
+    return c.body(null, 204)
+  })
+
+  app.get('/api/files/:id', async (c) => {
+    const id = c.req.param('id')
+    const file = isFileId(id) ? await store.get(id) : null
+    if (file === null) {
+      return jsonError(c, 404, '文件不存在')
+    }
+    c.header('Content-Type', file.type || 'application/octet-stream')
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Content-Security-Policy', 'sandbox')
+    // 复制成独立的 ArrayBuffer，避免把 Buffer 池里的其他字节带上
+    return c.body(new Uint8Array(file.data).buffer as ArrayBuffer)
+  })
+
+  app.get('/api/workspaces/:sessionId/file', async (c) => {
+    const sessionId = c.req.param('sessionId')
+    if (!isSessionId(sessionId)) {
+      return jsonError(c, 400, '会话 id 不合法', 'bad_request')
+    }
+    const filePath = c.req.query('path')
+    if (filePath === undefined || filePath === '') {
+      return jsonError(c, 400, '缺少 path', 'bad_request')
+    }
+    if (filePath.includes('\u0000')) {
+      return jsonError(c, 400, 'path 不合法', 'bad_request')
+    }
+    // 工作区目录不在就直接 404，不碰 Docker
+    if (!isDirectory(workspaceDir(user, sessionId))) {
+      return jsonError(c, 404, '工作区不存在')
+    }
+    const status = await sandboxStatus(false)
+    if (!status.available || manager === null) {
+      return jsonError(c, 503, unavailableMessage(status), 'sandbox_unavailable')
+    }
+    const fail = (error: unknown): Response => {
+      const safe = sanitizeMessage(
+        error instanceof Error ? error.message : String(error),
+        registry.apiKeys
+      )
+      if (error instanceof SandboxError) {
+        if (error.code === 'unavailable') {
+          return jsonError(c, 503, safe, 'sandbox_unavailable')
+        }
+        if (error.code === 'invalid_path') {
+          return jsonError(c, 400, safe, 'bad_request')
+        }
+        if (error.code === 'not_found' || error.code === 'denied') {
+          return jsonError(c, 404, '文件不存在')
+        }
+      }
+      logger.error(`workspace file failed: ${safe}`)
+      return jsonError(c, 500, '读取文件失败')
+    }
+
+    try {
+      const entries = await manager.list(sessionId, { path: filePath })
+      if (entries.length === 0) {
+        return jsonError(c, 404, '文件不存在')
+      }
+    } catch (error) {
+      return fail(error)
+    }
+
+    let stream: ReadableStream<Uint8Array>
+    try {
+      stream = await manager.openFile(sessionId, filePath)
+    } catch (error) {
+      return fail(error)
+    }
+    const type = contentTypeForFile(filePath)
+    const inline = type.startsWith('image/') || type === 'application/pdf'
+    const name = filePath.split('/').pop() ?? 'file'
+    const disposition = `${inline ? 'inline' : 'attachment'}; filename="${asciiFileName(
+      name
+    )}"; filename*=UTF-8''${rfc5987(name)}`
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': 'sandbox',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        'Content-Disposition': disposition,
+      },
+    })
   })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))

@@ -8,7 +8,14 @@ import type {
   ToolCall,
 } from '@earendil-works/pi-ai'
 import type { ChatEvent, ReplayItem } from '../../shared/protocol.ts'
-import { MAX_STEPS_NOTE, runChatLoop, type LoopOptions } from '../src/chat/loop.ts'
+import type { ExecOptions, ExecResult, SandboxManager } from '../src/sandbox/types.ts'
+import { SandboxError } from '../src/sandbox/types.ts'
+import {
+  MAX_STEPS_NOTE,
+  runChatLoop,
+  type LoopOptions,
+  type LoopSandbox,
+} from '../src/chat/loop.ts'
 import type { ModelStream, StreamCall } from '../src/chat/stream.ts'
 import type { SearchAdapter, SearchItem } from '../src/search/types.ts'
 import { SearchRequestError, SearchTimeoutError } from '../src/search/types.ts'
@@ -146,6 +153,36 @@ const collect = () => {
   const events: ChatEvent[] = []
   return { events, emit: (event_: ChatEvent) => void events.push(event_) }
 }
+
+const execResult = (overrides: Partial<ExecResult> = {}): ExecResult => ({
+  status: 'done',
+  exitCode: 0,
+  output: '',
+  outputBytes: 0,
+  durationMs: 1,
+  ...overrides,
+})
+
+/** 沙箱循环用的最小管理器：只实现 bash/create_sandbox 会碰到的几个方法。 */
+const sandboxLoop = (
+  exec: (command: string, options: ExecOptions) => Promise<ExecResult> = async () => execResult(),
+  mode: 'hint' | 'full' = 'hint'
+): LoopSandbox => ({
+  mode,
+  context: {
+    sessionId: 'session',
+    manager: {
+      ensure: async () => undefined,
+      exec: async (_session: string, command: string, options: ExecOptions) =>
+        exec(command, options),
+      list: async () => [],
+    } as unknown as SandboxManager,
+    attachments: [],
+    syncUploads: async () => [],
+  },
+})
+
+const toolNames = (context: Context): string[] => (context.tools ?? []).map((tool) => tool.name)
 
 test('完整多步：事件顺序正确，index 在一轮之内连续', async () => {
   const call = toolCall('web_search', { query: '最新消息' })
@@ -663,5 +700,236 @@ test('replay 的每一项都能原样 JSON 往返', async () => {
   if (outcome.type === 'done') {
     const roundTrip = JSON.parse(JSON.stringify(outcome.replay)) as ReplayItem[]
     assert.deepEqual(roundTrip, outcome.replay)
+  }
+})
+
+test('提示模式只声明 create_sandbox；模型直接调 bash 也照常执行，之后切到完整模式', async () => {
+  const call = toolCall('bash', { command: 'echo hi' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '好了' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '好了') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      toolsEnabled: false,
+      sandbox: sandboxLoop(),
+    })
+  )
+
+  assert.deepEqual(toolNames(script.contexts[0]), ['create_sandbox'])
+  // 没先创建也能执行
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start'),
+    true
+  )
+  // 用过沙箱工具之后，后面的步骤声明四个沙箱工具
+  assert.deepEqual(toolNames(script.contexts[1]), [
+    'bash',
+    'list_dir',
+    'read_file',
+    'write_file',
+    'create_sandbox',
+  ])
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.sandboxUsed, true)
+  }
+})
+
+test('create_sandbox 调过之后，这一轮后面的步骤都按完整模式声明工具', async () => {
+  const call = toolCall('create_sandbox', {})
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '建好了' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '建好了') },
+  ])
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      toolsEnabled: false,
+      sandbox: sandboxLoop(),
+    })
+  )
+  assert.deepEqual(toolNames(script.contexts[0]), ['create_sandbox'])
+  assert.deepEqual(toolNames(script.contexts[1]), [
+    'bash',
+    'list_dir',
+    'read_file',
+    'write_file',
+    'create_sandbox',
+  ])
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.sandboxUsed, true)
+    const result = outcome.replay[1] as Record<string, unknown>
+    const text = (result.content as { text: string }[])[0].text
+    assert.match(text, /bash 在沙箱里/)
+  }
+})
+
+test('沙箱不可用时调用沙箱工具：不发事件，只回一条错误结果', async () => {
+  const call = toolCall('bash', { command: 'true' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '好吧' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '好吧') },
+  ])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(baseOptions({ call: script.call, emit, toolsEnabled: false }))
+  assert.deepEqual(toolNames(script.contexts[0]), [])
+  assert.equal(
+    events.some((event_) => event_.type === 'tool_start' || event_.type === 'tool_end'),
+    false
+  )
+  assert.equal(outcome.type, 'done')
+  if (outcome.type === 'done') {
+    assert.equal(outcome.sandboxUsed, false)
+    const result = outcome.replay[1] as Record<string, unknown>
+    assert.equal(result.toolName, 'bash')
+    assert.equal(result.isError, true)
+    const text = (result.content as { text: string }[])[0].text
+    assert.match(text, /沙箱不可用/)
+    // 消息里出现过工具调用之后，后面的步骤仍然声明它
+    assert.deepEqual(toolNames(script.contexts[1]), ['bash'])
+  }
+})
+
+test('消息里引用过的工具即使没启用也保持声明', async () => {
+  const history: Context['messages'] = [
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'old', name: 'web_search', arguments: { query: 'q' } }],
+      api: 'anthropic-messages',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      usage: usage(1, 1),
+      stopReason: 'toolUse',
+      timestamp: 1,
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'old',
+      toolName: 'web_search',
+      content: [{ type: 'text', text: '结果' }],
+      isError: false,
+      timestamp: 1,
+    },
+  ]
+  const script = scripted([
+    { message: message({ content: [{ type: 'text', text: '好' }] }), events: [] },
+  ])
+  await runChatLoop(
+    baseOptions({
+      call: script.call,
+      toolsEnabled: false,
+      context: { messages: history },
+    })
+  )
+  assert.deepEqual(toolNames(script.contexts[0]), ['web_search'])
+})
+
+test('tool_update 按 100 毫秒或 4 KB 节流', async () => {
+  let time = 0
+  const call = toolCall('bash', { command: 'yes' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const second = message({ content: [{ type: 'text', text: '完' }] })
+  const script = scripted([
+    { message: first, events: toolEvents(0, call) },
+    { message: second, events: textEvents(0, '完') },
+  ])
+  const { events, emit } = collect()
+  await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      toolsEnabled: false,
+      now: () => time,
+      sandbox: sandboxLoop(async (_command, options) => {
+        options.onOutput?.('a')
+        time = 50
+        options.onOutput?.('b')
+        time = 100
+        options.onOutput?.('c')
+        options.onOutput?.('x'.repeat(4096))
+        return execResult({ output: `abc${'x'.repeat(4096)}` })
+      }),
+    })
+  )
+  const updates = events.flatMap((event_) => (event_.type === 'tool_update' ? [event_.output] : []))
+  assert.equal(updates.length, 3)
+  assert.equal(updates[0], 'a')
+  assert.equal(updates[1], 'bc')
+  assert.equal(updates[2], 'x'.repeat(4096))
+})
+
+test('bash 的退出码和超时映射到 tool_end', async () => {
+  const runBash = async (result: ExecResult) => {
+    const call = toolCall('bash', { command: 'x' })
+    const first = message({ content: [call], stopReason: 'toolUse' })
+    const second = message({ content: [{ type: 'text', text: '好' }] })
+    const script = scripted([
+      { message: first, events: toolEvents(0, call) },
+      { message: second, events: textEvents(0, '好') },
+    ])
+    const { events, emit } = collect()
+    await runChatLoop(
+      baseOptions({
+        call: script.call,
+        emit,
+        toolsEnabled: false,
+        sandbox: sandboxLoop(async () => result),
+      })
+    )
+    return events.find((event_) => event_.type === 'tool_end')
+  }
+
+  const failed = await runBash(execResult({ status: 'error', exitCode: 2, output: '错' }))
+  assert.ok(failed)
+  if (failed.type === 'tool_end') {
+    assert.equal(failed.status, 'error')
+    assert.equal(failed.exitCode, 2)
+    assert.equal(failed.output, '错')
+  }
+
+  const timedOut = await runBash(execResult({ status: 'timeout', exitCode: null, output: '慢' }))
+  assert.ok(timedOut)
+  if (timedOut.type === 'tool_end') {
+    assert.equal(timedOut.status, 'timeout')
+    assert.equal(timedOut.exitCode, null)
+  }
+})
+
+test('沙箱不可用是致命错误：tool_end 收尾后以 sandbox_unavailable 结束', async () => {
+  const call = toolCall('bash', { command: 'x' })
+  const first = message({ content: [call], stopReason: 'toolUse' })
+  const script = scripted([{ message: first, events: toolEvents(0, call) }])
+  const { events, emit } = collect()
+  const outcome = await runChatLoop(
+    baseOptions({
+      call: script.call,
+      emit,
+      toolsEnabled: false,
+      sandbox: sandboxLoop(async () => {
+        throw new SandboxError('unavailable', 'session', '镜像不存在')
+      }),
+    })
+  )
+  assert.equal(outcome.type, 'sandbox_unavailable')
+  if (outcome.type === 'sandbox_unavailable') {
+    assert.match(outcome.message, /镜像不存在/)
+  }
+  assert.equal(script.calls(), 1)
+  const end = events.at(-1)
+  assert.equal(end?.type, 'tool_end')
+  if (end?.type === 'tool_end') {
+    assert.equal(end.status, 'error')
+    assert.equal(end.exitCode, null)
   }
 })

@@ -116,10 +116,29 @@ export class FakeSandboxManager implements SandboxManager {
     } catch {
       throw new SandboxError('not_found', input, `文件不存在：${input}`)
     }
-    const lines = data.toString('utf8').split('\n')
-    const start = Math.max(0, (options?.offset ?? 1) - 1)
+    // 按字节切行，保留非法 UTF-8，和容器里的 tools.py 返回原始字节一致
+    const lines: Buffer[] = []
+    let start = 0
+    for (let index = 0; index < data.length; index += 1) {
+      if (data[index] === 0x0a) {
+        lines.push(data.subarray(start, index))
+        start = index + 1
+      }
+    }
+    if (start < data.length) {
+      lines.push(data.subarray(start))
+    }
+    const from = Math.max(0, (options?.offset ?? 1) - 1)
     const limit = options?.limit ?? 2000
-    return Buffer.from(lines.slice(start, start + limit).join('\n'))
+    const selected = lines.slice(from, from + limit)
+    const output: Buffer[] = []
+    selected.forEach((line, index) => {
+      if (index > 0) {
+        output.push(Buffer.from('\n'))
+      }
+      output.push(line)
+    })
+    return Buffer.concat(output)
   }
 
   async writeFile(sessionId: string, input: string, content: string | Uint8Array): Promise<void> {
