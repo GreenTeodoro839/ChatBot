@@ -1,10 +1,11 @@
 import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { unlink } from 'node:fs/promises'
+import { readFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFileStore, isFileId, safeUploadName, userDir } from '../src/storage/files.ts'
+import { syncUploads } from '../src/storage/workspace.ts'
 
 const dir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-'))
 
@@ -48,6 +49,26 @@ test('保存、读取和覆盖附件', async () => {
   assert.equal(second.data.toString('utf8'), '第二版')
   assert.equal(second.name, 'another.txt')
   assert.equal(second.type, 'text/plain')
+})
+
+test('重新保存同一个 id 不会改动已经放进 uploads/ 的硬链接', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'chatbot-files-hardlink-'))
+  try {
+    const store = createFileStore(root)
+    await store.save('shared-1', Buffer.from('第一版'), 'a.txt', 'text/plain')
+    await syncUploads({ userDir: userDir(root), store }, 'session-h', [
+      { fileId: 'shared-1', name: 'a.txt' },
+    ])
+    const uploadsFile = path.join(userDir(root), 'workspaces', 'session-h', 'uploads', 'a.txt')
+    assert.equal(await readFile(uploadsFile, 'utf8'), '第一版')
+
+    await store.save('shared-1', Buffer.from('第二版'), 'a.txt', 'text/plain')
+    assert.equal((await store.get('shared-1'))?.data.toString('utf8'), '第二版')
+    // 覆盖产生新的 inode；uploads/ 里的硬链接还是旧内容，沙箱看到的文件不会半路变化
+    assert.equal(await readFile(uploadsFile, 'utf8'), '第一版')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('getMeta 只读 meta.json，不需要文件内容', async () => {

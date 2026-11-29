@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isRecord } from '../values.ts'
 
@@ -150,7 +151,16 @@ export const createFileStore = (root: string): FileStore => {
         throw new Error(`不合法的文件 id：${id}`)
       }
       await mkdir(dir, { recursive: true })
-      await writeFile(path.join(dir, DATA_FILE), data)
+      // 先写唯一名字的临时文件再 rename：同一个 id 重新上传时产生新的 inode，
+      // uploads/ 里的硬链接还指向旧内容，沙箱不会看到文件在脚下被改。
+      const temporary = path.join(dir, `${DATA_FILE}.tmp-${randomUUID()}`)
+      try {
+        await writeFile(temporary, data)
+        await rename(temporary, path.join(dir, DATA_FILE))
+      } catch (error) {
+        await rm(temporary, { force: true })
+        throw error
+      }
       await writeFile(path.join(dir, META_FILE), JSON.stringify({ name, type }))
     },
     get: async (id) => {
