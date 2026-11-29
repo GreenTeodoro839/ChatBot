@@ -43,11 +43,12 @@ before(async () => {
     const model = typeof body.model === 'string' ? body.model : 'deepseek-flash'
     const text = lastUserText(body)
     const tool = lastToolName(body)
-    if (tool === 'bash') {
+    // 最后一条消息带着工具结果才是工具循环的下一步；历史里回放的旧工具调用不算
+    if (awaitingToolResult(body) && tool === 'bash') {
       await replyWithText(res, { model, text: '命令跑完了。' })
       return
     }
-    if (tool === 'create_sandbox') {
+    if (awaitingToolResult(body) && tool === 'create_sandbox') {
       await replyWithText(res, { model, text: '沙箱建好了。' })
       return
     }
@@ -126,7 +127,7 @@ const userMessage = (text: string, files: FileAttachment[] = []): UserMessage =>
 type CommandOverrides = {
   sessionId?: string
   replyId?: string
-  tools?: { web: boolean; sandbox: boolean }
+  tools?: { web: boolean }
   question?: UserMessage
 }
 
@@ -136,7 +137,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: overrides.tools ?? { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
   question: overrides.question ?? userMessage(text),
 })
@@ -167,6 +168,15 @@ const sendChat = async (app: ReturnType<typeof createApp>, request: ChatCommand)
   return events
 }
 
+const awaitingToolResult = (body: Record<string, unknown>): boolean => {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  const content = (messages.at(-1) as Record<string, unknown> | undefined)?.content
+  return (
+    Array.isArray(content) &&
+    content.some((block) => (block as Record<string, unknown>).type === 'tool_result')
+  )
+}
+
 const toolsOf = (body: Record<string, unknown>): string[] => {
   const tools = Array.isArray(body.tools) ? body.tools : []
   return tools.map((tool) => {
@@ -178,23 +188,54 @@ const toolsOf = (body: Record<string, unknown>): string[] => {
 const requestWith = (text: string): Record<string, unknown> | undefined =>
   upstream.requests.find((request) => lastUserText(request.body).startsWith(text))?.body
 
-test('沙箱不可用而开关打开：开流后报 sandbox_unavailable，不请求上游', async () => {
+test('沙箱不可用：文字提问照常回答，系统提示词写明原因，不声明沙箱工具', async () => {
   const app = await makeApp(null)
   const before = upstream.requests.length
-  const events = await sendChat(
-    app,
-    chatCommand('跑命令', { tools: { web: false, sandbox: true } })
+  const events = await sendChat(app, chatCommand('不可用文字'))
+  assert.equal(events.at(-1)?.type, 'done')
+  assert.equal(upstream.requests.length, before + 1)
+  const request = requestWith('不可用文字')
+  assert.ok(request)
+  assert.match(
+    JSON.stringify(request.system),
+    /代码沙箱现在用不了，因为这台机器上 Docker 没有运行。/
   )
-  assert.deepEqual(
-    events.map((event) => event.type),
-    ['start', 'title', 'error']
+  assert.deepEqual(toolsOf(request), [])
+})
+
+test('沙箱不可用（镜像）：系统提示词里的原因是镜像，不是 Docker', async () => {
+  const manager = new FakeSandboxManager({
+    userDir: userDir(dataDir),
+    availability: { available: false, reason: 'image' },
+  })
+  const app = await makeApp(manager)
+  const events = await sendChat(app, chatCommand('不可用镜像'))
+  assert.equal(events.at(-1)?.type, 'done')
+  const request = requestWith('不可用镜像')
+  assert.ok(request)
+  assert.match(
+    JSON.stringify(request.system),
+    /因为沙箱镜像还没构建，需要执行 pnpm sandbox:build。/
   )
-  const error = events.at(-1)
-  if (error?.type === 'error') {
-    assert.equal(error.kind, 'sandbox_unavailable')
-    assert.match(error.message, /Docker/)
+})
+
+test('不可用的结果在聊天请求时重查，可用之后不再查', async () => {
+  let checks = 0
+  const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+  manager.availability = async () => {
+    checks += 1
+    return checks === 1
+      ? { available: false as const, reason: 'image' as const }
+      : { available: true as const }
   }
-  assert.equal(upstream.requests.length, before)
+  const app = await makeApp(manager)
+  await sendChat(app, chatCommand('重查一'))
+  assert.equal(checks, 1)
+  await sendChat(app, chatCommand('重查二'))
+  assert.equal(checks, 2)
+  // 可用之后不再重复检查
+  await sendChat(app, chatCommand('重查三'))
+  assert.equal(checks, 2)
 })
 
 test('沙箱不可用而有读不进上下文的附件：报 sandbox_unavailable；读得进的照常聊天', async () => {
@@ -264,21 +305,29 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
     },
   })
   const app = await makeApp(manager)
+  // 完整模式只能由模型自己的 create_sandbox 进入：先在同一个会话里建一次沙箱
+  const setup = await sendChat(app, chatCommand('建沙箱', { sessionId: session }))
+  assert.equal(setup.at(-1)?.type, 'done')
   const events = await sendChat(
     app,
     chatCommand('跑命令', {
       sessionId: session,
-      tools: { web: false, sandbox: true },
       question: userMessage('跑命令', [
         { id: 'notes-1', name: 'notes.txt', size: 6, isImage: false, mimeType: 'text/plain' },
       ]),
     })
   )
 
-  // 完整模式声明四个沙箱工具，create_sandbox 只在提示模式出现
+  // 完整模式声明四个沙箱工具；历史里调用过的 create_sandbox 照旧声明
   const request = requestWith('跑命令')
   assert.ok(request)
-  assert.deepEqual(toolsOf(request).sort(), ['bash', 'list_dir', 'read_file', 'write_file'])
+  assert.deepEqual(toolsOf(request).sort(), [
+    'bash',
+    'create_sandbox',
+    'list_dir',
+    'read_file',
+    'write_file',
+  ])
   assert.match(JSON.stringify(request.system), /uploads\//)
   assert.match(JSON.stringify(request.system), /output\//)
 
@@ -305,8 +354,8 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
     )
     assert.equal(done.files[0].size, Buffer.byteLength('结果'))
   }
-  // 调模型之前就启动容器并放进 uploads/；bash 执行时 prepareSandbox 会再 ensure 一次
-  assert.equal(manager.ensured[0], session)
+  // 容器在建沙箱那一轮就启动了；这一轮调模型之前把附件放进 uploads/
+  assert.ok(manager.ensured.includes(session))
   assert.equal(
     await readFile(path.join(workspaceDir(user, session), 'uploads', 'notes.txt'), 'utf8'),
     '笔记'
@@ -326,14 +375,12 @@ test('bash 的长输出原样交给模型，不被错误消息的 500 字上限�
     }),
   })
   const app = await makeApp(manager)
+  const session = 'session-long-output'
+  // 先在同一个会话里建沙箱，让这一轮按完整模式走
+  const setup = await sendChat(app, chatCommand('建沙箱', { sessionId: session }))
+  assert.equal(setup.at(-1)?.type, 'done')
   const before = upstream.requests.length
-  const events = await sendChat(
-    app,
-    chatCommand('跑命令', {
-      sessionId: 'session-long-output',
-      tools: { web: false, sandbox: true },
-    })
-  )
+  const events = await sendChat(app, chatCommand('跑命令', { sessionId: session }))
   assert.equal(events.at(-1)?.type, 'done')
   const forwarded = upstream.requests
     .slice(before)
@@ -345,10 +392,7 @@ test('提示模式只声明 create_sandbox，调过之后后面的步骤切到�
   const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
   const app = await makeApp(manager)
   const before = upstream.requests.length
-  const events = await sendChat(
-    app,
-    chatCommand('建沙箱', { tools: { web: false, sandbox: false } })
-  )
+  const events = await sendChat(app, chatCommand('建沙箱', { tools: { web: false } }))
 
   assert.deepEqual(toolsOf(upstream.requests[before].body), ['create_sandbox'])
   assert.deepEqual(toolsOf(upstream.requests[before + 1].body).sort(), [
@@ -380,10 +424,7 @@ test('沙箱中途不可用：收尾当前工具后以 sandbox_unavailable 结�
     throw new SandboxError('unavailable', 'session', '镜像不见了')
   }
   const app = await makeApp(manager)
-  const events = await sendChat(
-    app,
-    chatCommand('建沙箱', { tools: { web: false, sandbox: false } })
-  )
+  const events = await sendChat(app, chatCommand('建沙箱', { tools: { web: false } }))
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)
   if (end.type === 'tool_end') {

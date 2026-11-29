@@ -78,7 +78,7 @@ const userMessage = (text: string, files: FileAttachment[] = []): UserMessage =>
 type CommandOverrides = {
   sessionId?: string
   replyId?: string
-  tools?: { web: boolean; sandbox: boolean }
+  tools?: { web: boolean }
   question?: UserMessage
 }
 
@@ -88,7 +88,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: overrides.tools ?? { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
   question: overrides.question ?? userMessage(text),
 })
@@ -199,6 +199,24 @@ before(async () => {
     // 工具结果那一步 lastUserText 是空的，用整段对话判断是哪个提问
     const conversation = JSON.stringify(body.messages ?? [])
     const hasToolResult = conversation.includes('tool_result')
+
+    if (conversation.includes('模式切换') || conversation.includes('完整模式')) {
+      // 第二轮（完整模式）直接回答；第一轮先建沙箱
+      if (lastUserText(body).startsWith('完整模式')) {
+        await replyWithText(res, { model, text: '好的。' })
+        return
+      }
+      if (tool === 'create_sandbox') {
+        await replyWithText(res, { model, text: '建好了。' })
+        return
+      }
+      await replyWithToolUse(res, {
+        model,
+        text: '建沙箱。',
+        toolCalls: [{ id: 'mode-1', name: 'create_sandbox', input: {} }],
+      })
+      return
+    }
 
     if (conversation.includes('创建并命令')) {
       if (tool === 'bash') {
@@ -358,7 +376,7 @@ const uploadFile = async (id: string, name: string, body: string | Uint8Array, t
 }
 
 test(
-  '按需加载：附件直接内联，提示模式只声明 create_sandbox，打开「运行代码」后声明四个工具',
+  '按需加载：附件直接内联，提示模式只声明 create_sandbox，建过沙箱的下一轮声明四个工具',
   { skip },
   async () => {
     await uploadFile('small-1', 'notes.txt', '这是附件内容\n', 'text/plain')
@@ -378,20 +396,29 @@ test(
     assert.match(hintMessages, /<file name=\\"notes\.txt\\">/)
     assert.match(hintMessages, /这是附件内容/)
 
-    const full = await openChat(
-      chatCommand('运行代码开关', { tools: { web: false, sandbox: true } })
-    )
+    // 完整模式只能由模型的 create_sandbox 进入：先在同一会话里建一次沙箱
+    const session = newSession()
+    const created = await openChat(chatCommand('模式切换', { sessionId: session }))
+    await drain(created)
+    const full = await openChat(chatCommand('完整模式', { sessionId: session }))
     await drain(full)
-    const fullRequest = requestWith('运行代码开关')
+    const fullRequest = requestWith('完整模式')
     assert.ok(fullRequest)
-    assert.deepEqual(toolsOf(fullRequest), ['bash', 'list_dir', 'read_file', 'write_file'])
+    // 历史里调用过的 create_sandbox 照旧声明，其余是完整模式的四个工具
+    assert.deepEqual(toolsOf(fullRequest).sort(), [
+      'bash',
+      'create_sandbox',
+      'list_dir',
+      'read_file',
+      'write_file',
+    ])
   }
 )
 
 test('创建沙箱和执行命令：事件顺序、退出码、宿主文件、done.files 和下载', { skip }, async () => {
   const session = newSession()
   const chat = await openChat(
-    chatCommand('创建并命令', { sessionId: session, tools: { web: false, sandbox: true } })
+    chatCommand('创建并命令', { sessionId: session, tools: { web: false } })
   )
   const events = await drain(chat)
 
@@ -444,7 +471,7 @@ test('从容器里读 uploads：硬链接可见，内容能回到模型，往 up
 
   const chat = await openChat(
     chatCommand('读取上传', {
-      tools: { web: false, sandbox: true },
+      tools: { web: false },
       question: userMessage('读取上传', [
         {
           id: 'big-1',
@@ -481,9 +508,7 @@ test('从容器里读 uploads：硬链接可见，内容能回到模型，往 up
 
 test('停止：sleep 正在跑时停掉这一轮，流里没有 done，沙箱里的进程被杀掉', { skip }, async () => {
   const session = newSession()
-  const chat = await openChat(
-    chatCommand('停止', { sessionId: session, tools: { web: false, sandbox: true } })
-  )
+  const chat = await openChat(chatCommand('停止', { sessionId: session, tools: { web: false } }))
   let turnId = ''
   for (;;) {
     const event = await chat.next()

@@ -428,7 +428,7 @@ type CommandOverrides = {
   replyId?: string
   model?: ModelRef
   reasoning?: ReasoningLevel
-  tools?: { web: boolean; sandbox: boolean }
+  tools?: { web: boolean }
   question?: UserMessage
 }
 
@@ -438,7 +438,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   replyId: overrides.replyId ?? newId('reply'),
   model: overrides.model ?? { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: overrides.reasoning ?? 'off',
-  tools: overrides.tools ?? { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28，星期六' },
   question: overrides.question ?? userMessage(text),
 })
@@ -839,7 +839,7 @@ test('导入替换全部时中止进行中的一轮，旧会话不会再被写�
 
 test('每个模型请求结束后写盘：第二个模型请求到来时能读到第一步的正文', async () => {
   const command = chatCommand('写盘检查', {
-    tools: { web: true, sandbox: false },
+    tools: { web: true },
     reasoning: 'high',
   })
   watch.sessionId = command.sessionId
@@ -1042,7 +1042,7 @@ test('开着联网：搜索工具的事件、来源、replay 和累计用量', a
 
   const searchesBefore = searchUpstream.requests.length
   const session = await openChat(
-    chatCommand('联网问题', { reasoning: 'high', tools: { web: true, sandbox: false } })
+    chatCommand('联网问题', { reasoning: 'high', tools: { web: true } })
   )
   const events = await drain(session)
 
@@ -1128,7 +1128,7 @@ test('上一轮的 replay 原样带回上游：思考签名、工具调用和工
     chatCommand('联网问题', {
       sessionId,
       reasoning: 'high',
-      tools: { web: true, sandbox: false },
+      tools: { web: true },
     })
   )
   const firstEvents = await drain(first)
@@ -1142,7 +1142,7 @@ test('上一轮的 replay 原样带回上游：思考签名、工具调用和工
     chatCommand('追问', {
       sessionId,
       reasoning: 'off',
-      tools: { web: true, sandbox: false },
+      tools: { web: true },
     })
   )
   await drain(second)
@@ -1180,9 +1180,7 @@ test('关着联网时上游请求里没有 tools', async () => {
 test('关着联网追问：历史里的工具块不回放，上游请求里也没有 tools', async () => {
   // 先开着联网搜一轮，拿到带工具调用的 reply
   const sessionId = nextSessionId()
-  const first = await openChat(
-    chatCommand('联网问题', { sessionId, tools: { web: true, sandbox: false } })
-  )
+  const first = await openChat(chatCommand('联网问题', { sessionId, tools: { web: true } }))
   const events = await drain(first)
   const done = events.find((event) => event.type === 'done')
   if (done?.type !== 'done') {
@@ -1222,7 +1220,7 @@ test('没配搜索密钥：web.available 为 false，开着联网的请求报 se
 
   const before = upstream.requests.length
   const session = await openChat(
-    chatCommand('需要联网', { tools: { web: true, sandbox: false } }),
+    chatCommand('需要联网', { tools: { web: true } }),
     noSearchBaseUrl,
     ''
   )
@@ -1239,7 +1237,7 @@ test('没配搜索密钥：web.available 为 false，开着联网的请求报 se
 })
 
 test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续', async () => {
-  const session = await openChat(chatCommand('搜索失败', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('搜索失败', { tools: { web: true } }))
   const events = await drain(session)
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)
@@ -1265,7 +1263,7 @@ test('搜索失败：tool_end 是 error，模型拿到 isError 结果后继续',
 })
 
 test('搜索超时：tool_end 是 timeout，模型继续', async () => {
-  const session = await openChat(chatCommand('搜索超时', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('搜索超时', { tools: { web: true } }))
   const events = await drain(session)
   const end = events.find((event) => event.type === 'tool_end')
   assert.ok(end)
@@ -1280,7 +1278,7 @@ test('搜索超时：tool_end 是 timeout，模型继续', async () => {
 
 test('读网页：pages 用去掉片段的网址，sources 为 null', async () => {
   const fetchesBefore = searchUpstream.requests.length
-  const session = await openChat(chatCommand('读网页', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('读网页', { tools: { web: true } }))
   const events = await drain(session)
   const start = events.find((event) => event.type === 'tool_start')
   assert.ok(start)
@@ -1305,9 +1303,7 @@ test('读网页：pages 用去掉片段的网址，sources 为 null', async () =
 
 test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调模型', async () => {
   const before = upstream.requests.length
-  const session = await openChat(
-    chatCommand('搜索密钥失效', { tools: { web: true, sandbox: false } })
-  )
+  const session = await openChat(chatCommand('搜索密钥失效', { tools: { web: true } }))
   const events = await drain(session)
   assert.equal(events[0].type, 'start')
   assert.equal(events[1].type, 'title')
@@ -1334,7 +1330,7 @@ test('搜索密钥无效：tool_end 收尾后发 search_unavailable，不再调�
 })
 
 test('一次返回两个工具调用：正文在调用前，按顺序执行并各自带来源', async () => {
-  const session = await openChat(chatCommand('两个搜索', { tools: { web: true, sandbox: false } }))
+  const session = await openChat(chatCommand('两个搜索', { tools: { web: true } }))
   const events = await drain(session)
   const types = events.map((event) => event.type)
   const textStart = types.indexOf('text_start')
@@ -1384,7 +1380,7 @@ test('v4-pro 开思考多步：搜索后读网页，回放带思考块和签名�
     chatCommand('两步搜索', {
       model: { provider: 'deepseek', id: 'deepseek-v4-pro' },
       reasoning: 'high',
-      tools: { web: true, sandbox: false },
+      tools: { web: true },
     })
   )
   const events = await drain(session)

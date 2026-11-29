@@ -38,7 +38,7 @@ const validCommand = (): ChatCommand => ({
   replyId: 'reply-1',
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'high',
-  tools: { web: false, sandbox: false },
+  tools: { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
   question: userMessage('你好'),
 })
@@ -73,7 +73,8 @@ test('请求体校验：缺字段和类型不对都报具体项', () => {
     [{ ...validCommand(), sessionId: 'a:b' }, /sessionId/],
     [{ ...validCommand(), op: 'delete' }, /op/],
     [{ ...validCommand(), reasoning: 'offf' }, /reasoning/],
-    [{ ...validCommand(), tools: { web: 'no', sandbox: false } }, /tools\.web/],
+    [{ ...validCommand(), tools: { web: 'no' } }, /tools\.web/],
+    [{ ...validCommand(), tools: {} }, /tools\.web/],
     [{ ...validCommand(), client: { timeZone: 1, locale: '', reminder: '' } }, /client\.timeZone/],
     [{ ...validCommand(), replyId: '' }, /replyId/],
     [{ ...validCommand(), question: undefined }, /question/],
@@ -366,7 +367,7 @@ const questionWith = (
   images: ChatQuestion['images'] = []
 ): ChatQuestion => ({ text, files, images })
 
-test('沙箱模式：不可用时 off，开关打开时 full；历史用过沙箱时看容器在不在运行', () => {
+test('沙箱模式：不可用时 off，否则历史用过沙箱且容器在运行是 full，其余是 hint', () => {
   const sandboxReplay = [
     { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: {} }] },
     {
@@ -380,42 +381,28 @@ test('沙箱模式：不可用时 off，开关打开时 full；历史用过沙�
     { user: question('旧问题'), assistant: { replay: sandboxReplay, text: '答' } },
   ]
   assert.equal(
-    sandboxModeFor({ available: false, requested: true, history: [], sandboxRunning: false }),
+    sandboxModeFor({ available: false, history: sandboxHistory, sandboxRunning: true }),
     'off'
   )
+  // 历史里调用过沙箱工具、容器也还在运行才是完整模式
   assert.equal(
-    sandboxModeFor({ available: true, requested: true, history: [], sandboxRunning: false }),
-    'full'
-  )
-  // 开关关着：历史用过沙箱，容器还在运行才是完整模式
-  assert.equal(
-    sandboxModeFor({
-      available: true,
-      requested: false,
-      history: sandboxHistory,
-      sandboxRunning: true,
-    }),
+    sandboxModeFor({ available: true, history: sandboxHistory, sandboxRunning: true }),
     'full'
   )
   // 闲置回收之后容器停着：只用正文重建历史，回到提示模式
   assert.equal(
-    sandboxModeFor({
-      available: true,
-      requested: false,
-      history: sandboxHistory,
-      sandboxRunning: false,
-    }),
+    sandboxModeFor({ available: true, history: sandboxHistory, sandboxRunning: false }),
     'hint'
   )
-  assert.equal(
-    sandboxModeFor({ available: true, requested: false, history: [], sandboxRunning: false }),
-    'hint'
-  )
+  assert.equal(sandboxModeFor({ available: true, history: [], sandboxRunning: false }), 'hint')
+  // 容器在运行但历史没用过沙箱也不是完整模式
+  assert.equal(sandboxModeFor({ available: true, history: [], sandboxRunning: true }), 'hint')
 })
 
-test('系统提示词：完整模式带工作区说明，提示模式只有一句', () => {
+test('系统提示词：完整模式带工作区说明，提示模式只有一句，无模式不声明沙箱', () => {
   const off = buildSystemPrompt('M', 'P', '', true, false, 'off')
   assert.equal(off.includes('create_sandbox'), false)
+  assert.equal(off.includes('代码沙箱现在用不了'), false)
   const hint = buildSystemPrompt('M', 'P', '', true, false, 'hint')
   assert.match(hint, /先调用 create_sandbox/)
   assert.equal(hint.includes('list_dir'), false)
@@ -423,6 +410,56 @@ test('系统提示词：完整模式带工作区说明，提示模式只有一�
   assert.match(full, /uploads\//)
   assert.match(full, /output\//)
   assert.match(full, /list_dir、read_file、write_file/)
+})
+
+test('沙箱不可用时系统提示词写明原因，提示模式和完整模式不出现这句', () => {
+  const docker = buildSystemPrompt('M', 'P', '', false, false, 'off', 'docker')
+  assert.match(docker, /代码沙箱现在用不了，因为这台机器上 Docker 没有运行。/)
+  assert.match(docker, /直接告诉用户这个原因，不要假装运行过/)
+  const image = buildSystemPrompt('M', 'P', '', false, false, 'off', 'image')
+  assert.match(image, /因为沙箱镜像还没构建，需要执行 pnpm sandbox:build。/)
+  for (const mode of ['hint', 'full'] as const) {
+    assert.equal(
+      buildSystemPrompt('M', 'P', '', false, false, mode, 'docker').includes('代码沙箱现在用不了'),
+      false,
+      mode
+    )
+  }
+})
+
+test('沙箱不可用：buildContext 带原因时加那一段，没带就不提', async () => {
+  const build = (sandbox: 'off' | 'hint' | 'full', sandboxUnavailable?: 'docker' | 'image') =>
+    buildContext({
+      history: [],
+      question: question('你好'),
+      model,
+      reminder: '',
+      sandbox,
+      ...(sandboxUnavailable === undefined ? {} : { sandboxUnavailable }),
+    })
+  // 调用方没有沙箱在用时，模式是 off 也不提这件事
+  assert.equal(String((await build('off')).systemPrompt).includes('代码沙箱现在用不了'), false)
+  assert.match(String((await build('off', 'docker')).systemPrompt), /Docker 没有运行/)
+  assert.match(String((await build('off', 'image')).systemPrompt), /pnpm sandbox:build/)
+  assert.equal(
+    String((await build('hint', 'docker')).systemPrompt).includes('代码沙箱现在用不了'),
+    false
+  )
+  assert.equal(
+    String((await build('full', 'docker')).systemPrompt).includes('代码沙箱现在用不了'),
+    false
+  )
+})
+
+test('工具设置只有联网开关；还带着 tools.sandbox 的命令照常通过，多的字段被忽略', () => {
+  const result = validateChatCommand({
+    ...validCommand(),
+    tools: { web: true, sandbox: true },
+  })
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.deepEqual(result.command.tools, { web: true })
+  }
 })
 
 test('附件：文本直接放进用户消息，前后用带文件名的包装', async () => {

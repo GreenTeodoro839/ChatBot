@@ -106,7 +106,6 @@ export const validateChatCommand = (value: unknown): ChatCommandValidation => {
       reasoning: body.reasoning as ReasoningLevel,
       tools: {
         web: expectBoolean(tools.web, 'tools.web'),
-        sandbox: expectBoolean(tools.sandbox, 'tools.sandbox'),
       },
       client: {
         timeZone: expectString(client.timeZone, 'client.timeZone'),

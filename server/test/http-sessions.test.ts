@@ -125,7 +125,6 @@ const assistantMessage = (id: string, status: AssistantMessage['status']): Assis
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   thinking: false,
   search: false,
-  sandbox: false,
   replay: null,
   status,
   blocks: [],
@@ -174,7 +173,7 @@ const chatCommand = (sessionId: string): ChatCommand => ({
   replyId: 'reply-1',
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: { web: false, sandbox: false },
+  tools: { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },
   question: userMessage('question-1', '你好'),
 })
@@ -636,7 +635,7 @@ test('POST /api/chat：会话不存在 404，消息不在当前路径上 400，�
     const base = {
       model: { provider: 'deepseek', id: 'deepseek-flash' },
       reasoning: 'off',
-      tools: { web: false, sandbox: false },
+      tools: { web: false },
       client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },
       replyId: 'reply-x',
     }

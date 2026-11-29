@@ -227,8 +227,6 @@ export type AssistantMessage = MessageBranch & {
   thinking?: boolean
   /** 请求时的智能搜索开关 */
   search?: boolean
-  /** 请求时的运行代码开关；旧回复没有此字段 */
-  sandbox?: boolean
   status: ReplyStatus
   /** 可识别的内容块按接收顺序排列 */
   blocks: ReplyBlock[]

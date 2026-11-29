@@ -25,8 +25,7 @@ export type ModelRegistry = {
   apiKeys: string[]
   getModel: (provider: string, model: string) => Model<Api> | undefined
   getProvider: (provider: string) => ResolvedProvider | undefined
-  /** 沙箱状态由调用方查好传进来，注册表不碰 Docker */
-  modelsResponse: (sandbox?: ModelsResponse['sandbox']) => Promise<ModelsResponse>
+  modelsResponse: () => Promise<ModelsResponse>
 }
 
 export type RegistryDeps = {
@@ -162,11 +161,10 @@ export const createModelRegistry = async (
     apiKeys,
     getModel: (provider, model) => index.get(`${provider}\u0000${model}`),
     getProvider: (provider) => providers.find((item) => item.id === provider),
-    modelsResponse: async (sandbox = { available: false, reason: null }) => {
+    modelsResponse: async () => {
       const result: ModelsResponse = {
         providers: [],
         web: { available: config.search?.apiKey !== undefined },
-        sandbox,
         speech: { available: false },
       }
       for (const provider of providers) {

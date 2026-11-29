@@ -9,7 +9,6 @@ import type {
   ChatEvent,
   ChatQuestion,
   ChatTurn,
-  ModelsResponse,
   OutputFile,
   StatusResponse,
 } from '../../../shared/protocol.ts'
@@ -183,7 +182,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const store = createFileStore(user)
   const sessions = deps.sessions ?? createSessionStore(user)
 
-  // Docker 和镜像的状态查一次就缓存；只有上次不可用时，/api/models 会再查一次，
+  // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
   // 这样构建镜像之后不用重启服务。
   let availability: SandboxAvailability | null = deps.sandboxAvailability ?? null
   const sandboxStatus = async (refresh: boolean): Promise<SandboxAvailability> => {
@@ -199,11 +198,6 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     }
     return availability
   }
-
-  const availabilityEvent = (status: SandboxAvailability): ModelsResponse['sandbox'] =>
-    status.available
-      ? { available: true, reason: null }
-      : { available: false, reason: status.reason }
 
   const unavailableMessage = (status: SandboxAvailability): string =>
     !status.available && status.reason === 'image'
@@ -326,8 +320,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.get('/api/models', async (c) => {
-    const status = await sandboxStatus(true)
-    return c.json(await registry.modelsResponse(availabilityEvent(status)))
+    return c.json(await registry.modelsResponse())
   })
 
   app.post('/api/chat', async (c) => {
@@ -451,16 +444,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             })
             return
           }
-          const status = await sandboxStatus(false)
-          // 历史里用过沙箱且开关关着时，问一下容器还在不在运行。闲置回收之后是停着的，
+          const status = await sandboxStatus(true)
+          // 历史里用过沙箱时，问一下容器还在不在运行。闲置回收之后是停着的，
           // 这一轮按提示模式走：模型重新 create_sandbox 才会启动它。
           let sandboxRunning = false
-          if (
-            manager !== null &&
-            status.available &&
-            !command.tools.sandbox &&
-            historyUsesSandbox(history)
-          ) {
+          if (manager !== null && status.available && historyUsesSandbox(history)) {
             try {
               sandboxRunning = (await manager.state(command.sessionId)) === 'running'
             } catch {
@@ -469,7 +457,6 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           }
           const sandboxMode = sandboxModeFor({
             available: status.available,
-            requested: command.tools.sandbox,
             history,
             sandboxRunning,
           })
@@ -479,10 +466,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             sandboxTurn = true
           }
           const attachments = attachmentsOf(history, question)
-          if (
-            !status.available &&
-            (command.tools.sandbox || (await hasNonInlinableFiles(history, question)))
-          ) {
+          if (!status.available && (await hasNonInlinableFiles(history, question))) {
             await emit({
               type: 'error',
               kind: 'sandbox_unavailable',
@@ -521,6 +505,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             reminder: command.client.reminder,
             web: command.tools.web,
             sandbox: sandboxMode,
+            // 沙箱不可用时系统提示词里写明原因，由模型转告用户；有沙箱在用时不提
+            ...(status.available ? {} : { sandboxUnavailable: status.reason }),
             files: { get: (id) => store.get(id) },
             now,
           })

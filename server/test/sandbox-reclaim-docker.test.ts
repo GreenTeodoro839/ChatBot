@@ -46,7 +46,7 @@ const gid = process.getgid?.() ?? 1000
 const createdLine = '沙箱是刚创建的，工作区是空的。'
 const reusedHead = '沙箱是之前创建的，现在已启动，里面的文件都还在。'
 
-const SESSIONS = ['lease', 'reclaim', 'toggle', 'download'] as const
+const SESSIONS = ['lease', 'reclaim', 'download'] as const
 const sessionOf = (name: (typeof SESSIONS)[number]): string => `${name}-e2e`
 
 const dockerReady =
@@ -80,7 +80,7 @@ const userMessage = (text: string, files: FileAttachment[] = []): UserMessage =>
 type CommandOverrides = {
   sessionId?: string
   replyId?: string
-  tools?: { web: boolean; sandbox: boolean }
+  tools?: { web: boolean }
   question?: UserMessage
 }
 
@@ -90,7 +90,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
   model: { provider: 'deepseek', id: 'deepseek-flash' },
   reasoning: 'off',
-  tools: overrides.tools ?? { web: false, sandbox: false },
+  tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
   question: overrides.question ?? userMessage(text),
 })
@@ -102,9 +102,6 @@ const toolsOf = (body: Record<string, unknown>): string[] => {
     return typeof record.name === 'string' ? record.name : ''
   })
 }
-
-const requestWith = (text: string): Record<string, unknown> | undefined =>
-  upstream.requests.find((request) => lastUserText(request.body).startsWith(text))?.body
 
 type SseSession = { events: ChatEvent[]; next: () => Promise<ChatEvent | null> }
 
@@ -242,11 +239,6 @@ before(async () => {
       return
     }
 
-    if (text.startsWith('切换')) {
-      await replyWithText(res, { model, text: '好了。' })
-      return
-    }
-
     if (text.startsWith('保持')) {
       // 把这一轮拖得比 idleMs 长：租约期间容器不该被回收
       await sleep(2500)
@@ -344,10 +336,10 @@ after(async () => {
 
 test('一轮生成进行中超过 idleMs 也不回收，done 之后才停掉', { skip }, async () => {
   const session = sessionOf('lease')
-  const chat = await openChat(
-    chatCommand('保持运行', { sessionId: session, tools: { web: false, sandbox: true } })
-  )
-  await waitFor(async () => (await manager.state(session)) === 'running')
+  // 容器先跑起来（提示模式的一轮也持有租约），这一轮进行中暂停闲置计时
+  await manager.ensure(session)
+  const chat = await openChat(chatCommand('保持运行', { sessionId: session }))
+  assert.equal(await manager.state(session), 'running')
   // 假上游把这一轮拖 2.5 秒；检查时还远没结束
   await sleep(idleMs + 500)
   assert.equal(await manager.state(session), 'running', '轮次进行中容器被闲置回收了')
@@ -408,25 +400,6 @@ test(
     ])
   }
 )
-
-test('开关打开而容器停着：直接完整模式并在这一轮启动容器', { skip }, async () => {
-  const session = sessionOf('toggle')
-  await manager.ensure(session)
-  await manager.stop(session)
-  assert.equal(await manager.state(session), 'stopped')
-
-  const chat = await openChat(
-    chatCommand('切换开关', { sessionId: session, tools: { web: false, sandbox: true } })
-  )
-  const events = await drain(chat)
-  assert.equal(events.at(-1)?.type, 'done')
-
-  const request = requestWith('切换开关')
-  assert.ok(request)
-  assert.deepEqual(toolsOf(request).sort(), ['bash', 'list_dir', 'read_file', 'write_file'])
-  assert.match(JSON.stringify(request.system), /uploads\//)
-  assert.equal(await manager.state(session), 'running')
-})
 
 test('下载中途用 AbortController 取消，后端不会崩溃，之后还能响应', { skip }, async () => {
   const session = sessionOf('download')

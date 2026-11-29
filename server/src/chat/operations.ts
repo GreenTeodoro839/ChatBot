@@ -36,7 +36,6 @@ export const placeholderReply = (command: ChatCommand, at: number): AssistantMes
   model: command.model,
   thinking: command.reasoning !== 'off',
   search: command.tools.web,
-  sandbox: command.tools.sandbox,
   replay: null,
   status: 'pending',
   blocks: [],

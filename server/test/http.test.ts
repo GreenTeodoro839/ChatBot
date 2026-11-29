@@ -498,36 +498,24 @@ test('工作区下载：会话 id 不合法 400，工作区不存在 404 且不�
   }
 })
 
-test('/api/models 报告沙箱可用性，不可用后再次请求会重查', async () => {
+test('/api/models 不带沙箱可用性，也不去查 Docker', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {
     let checks = 0
-    const manager = new FakeSandboxManager({
-      userDir: userDir(dataDir),
-      availability: { available: false, reason: 'docker' },
-    })
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
     manager.availability = async () => {
       checks += 1
-      return checks === 1
-        ? { available: false as const, reason: 'image' as const }
-        : { available: true as const }
+      return { available: true as const }
     }
     const app = await makeApp({ dataDir }, { sandbox: manager })
 
-    const first = (await (await app.request('/api/models', {}, fakeEnv)).json()) as {
-      sandbox: { available: boolean; reason: string | null }
-    }
-    assert.deepEqual(first.sandbox, { available: false, reason: 'image' })
-
-    const second = (await (await app.request('/api/models', {}, fakeEnv)).json()) as {
-      sandbox: { available: boolean; reason: string | null }
-    }
-    assert.deepEqual(second.sandbox, { available: true, reason: null })
-    assert.equal(checks, 2)
-
-    // 可用之后不再重复检查
-    await app.request('/api/models', {}, fakeEnv)
-    assert.equal(checks, 2)
+    const body = (await (await app.request('/api/models', {}, fakeEnv)).json()) as Record<
+      string,
+      unknown
+    >
+    assert.equal('sandbox' in body, false)
+    assert.deepEqual(body.web, { available: false })
+    assert.equal(checks, 0)
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
   }

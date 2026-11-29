@@ -9,10 +9,11 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai'
 import type { ChatQuestion, ChatTurn, ReplayItem } from '../../../shared/protocol.ts'
+import type { SandboxUnavailableReason } from '../sandbox/types.ts'
 import type { StoredFile } from '../storage/files.ts'
 import { uploadPaths, type NamedUpload } from '../storage/workspace.ts'
 import { isSandboxTool } from '../tools/index.ts'
-import { SANDBOX_HINT, SANDBOX_PROMPT } from '../tools/sandbox.ts'
+import { SANDBOX_HINT, SANDBOX_PROMPT, sandboxUnavailablePrompt } from '../tools/sandbox.ts'
 import { isRecord } from '../values.ts'
 
 /** 把前端的 history 和本次提问转换成 pi-ai 的 Context。 */
@@ -52,22 +53,19 @@ export const WEB_TOOLS_OFF_AFTER_SEARCH_PROMPT =
 export type SandboxMode = 'off' | 'hint' | 'full'
 
 /**
- * 按开关、沙箱能不能用、历史里有没有用过沙箱和容器在不在运行选这一轮的模式。
- * 闲置回收之后容器是停着的：这时历史里的沙箱轮次只用正文重建，等模型重新
- * create_sandbox，不会因为看过历史就把容器悄悄启动。
+ * 按沙箱能不能用、历史里有没有用过沙箱和容器在不在运行选这一轮的模式。
+ * 完整模式只能由模型的 create_sandbox 进入。闲置回收之后容器是停着的：
+ * 这时历史里的沙箱轮次只用正文重建，等模型重新 create_sandbox，不会因为
+ * 看过历史就把容器悄悄启动。
  */
 export const sandboxModeFor = (options: {
   available: boolean
-  requested: boolean
   history: ChatTurn[]
   /** 这个会话的容器现在在不在运行；调用方只在历史里用过沙箱时去问 */
   sandboxRunning: boolean
 }): SandboxMode => {
   if (!options.available) {
     return 'off'
-  }
-  if (options.requested) {
-    return 'full'
   }
   return historyUsesSandbox(options.history) && options.sandboxRunning ? 'full' : 'hint'
 }
@@ -115,14 +113,18 @@ export const historyUsesSandbox = (history: ChatTurn[]): boolean =>
     (turn) => turn.assistant?.replay != null && replayToolFamilies(turn.assistant.replay).sandbox
   )
 
-/** 从简：一句身份（模型名和提供方），联网开或关的说明，沙箱模式的说明，再加上前端算好的 reminder。 */
+/**
+ * 从简：一句身份（模型名和提供方），联网开或关的说明，沙箱模式的说明，再加上前端算好的 reminder。
+ * `unavailable` 只在沙箱确实不可用（Docker 或镜像）时给；没有沙箱在用时保持 undefined，提示词里不提这件事。
+ */
 export const buildSystemPrompt = (
   model: string,
   provider: string,
   reminder: string,
   webTools?: boolean,
   searchedBefore = false,
-  sandbox: SandboxMode = 'off'
+  sandbox: SandboxMode = 'off',
+  unavailable?: SandboxUnavailableReason
 ): string => {
   const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const lines = [identity]
@@ -135,6 +137,8 @@ export const buildSystemPrompt = (
     lines.push(SANDBOX_PROMPT)
   } else if (sandbox === 'hint') {
     lines.push(SANDBOX_HINT)
+  } else if (unavailable !== undefined) {
+    lines.push(sandboxUnavailablePrompt(unavailable))
   }
   const extra = reminder.trim()
   if (extra) {
@@ -204,6 +208,8 @@ export type ContextInput = {
   web?: boolean
   /** 这一轮的沙箱模式。决定系统提示词和沙箱历史能不能回放。 */
   sandbox?: SandboxMode
+  /** 沙箱不可用的原因；只有沙箱确实不可用（Docker 或镜像）时给，提示词里写明原因 */
+  sandboxUnavailable?: SandboxUnavailableReason
   /** 读附件用的存储。不传时附件只按文件名提到。 */
   files?: { get: (id: string) => Promise<StoredFile | null> }
   now?: () => number
@@ -368,7 +374,8 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
       input.reminder,
       input.web,
       usedWebToolsBefore,
-      sandboxMode
+      sandboxMode,
+      input.sandboxUnavailable
     ),
     messages,
   }

@@ -63,7 +63,6 @@ const assistantMessage = (
   model: MODEL,
   thinking: false,
   search: false,
-  sandbox: false,
   replay: [{ role: 'assistant', content: [{ type: 'text', text }] }],
   status: 'done',
   stopReason: 'end_turn',
@@ -75,7 +74,7 @@ const assistantMessage = (
 const settings = {
   model: MODEL,
   reasoning: 'off' as const,
-  tools: { web: false, sandbox: false },
+  tools: { web: false },
   client: CLIENT,
 }
 
@@ -130,7 +129,6 @@ test('发送：新会话的提问和占位回复逐字段正确', () => {
           model: MODEL,
           thinking: false,
           search: false,
-          sandbox: false,
           replay: null,
           status: 'pending',
           blocks: [],
@@ -204,7 +202,6 @@ test('重新生成：在两轮会话的最后一条回答下新增占位，旧�
           model: MODEL,
           thinking: false,
           search: false,
-          sandbox: false,
           replay: null,
           status: 'pending',
           blocks: [],
@@ -278,7 +275,6 @@ test('编辑提问：同一父消息下新增提问版本和占位，沿用原�
           model: MODEL,
           thinking: false,
           search: false,
-          sandbox: false,
           replay: null,
           status: 'pending',
           blocks: [],

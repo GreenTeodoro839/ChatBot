@@ -1,4 +1,4 @@
-import { SandboxError } from '../sandbox/types.ts'
+import { SandboxError, type SandboxUnavailableReason } from '../sandbox/types.ts'
 import type { ToolContext, ToolOutcome } from './index.ts'
 
 /** 沙箱工具共用：系统提示词、输出截断、错误结果。 */
@@ -14,6 +14,14 @@ export const SANDBOX_PROMPT = [
 /** 提示模式的一句话。只说要先创建沙箱，不描述其余工具。 */
 export const SANDBOX_HINT =
   '只有必须实际运行代码才能完成时（精确统计或计算、画图、转换或拼接图片、处理 PDF、Office、压缩包这类不能用文字读取的文件），先调用 create_sandbox 创建沙箱，它会返回工作区说明，上传的附件也已经放进工作区。阅读、总结、解释、翻译、改写，以及凭消息里已有的文件内容回答问题，都直接回答，不要创建沙箱。'
+
+/** 「无」模式的系统提示词：写明沙箱不可用及原因，由模型转告用户，不要假装运行过。 */
+export const sandboxUnavailablePrompt = (reason: SandboxUnavailableReason): string =>
+  `代码沙箱现在用不了，因为${
+    reason === 'docker'
+      ? '这台机器上 Docker 没有运行'
+      : '沙箱镜像还没构建，需要执行 pnpm sandbox:build'
+  }。需要运行代码才能完成的请求，直接告诉用户这个原因，不要假装运行过；别的问题照常回答。`
 
 const takeHead = (text: string, maxBytes: number): string => {
   let used = 0

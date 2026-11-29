@@ -43,9 +43,6 @@ export type ModelInfo = {
   available: boolean
 }
 
-/** 沙箱不可用的原因：docker 命令跑不起来，或者镜像不存在（先执行 pnpm sandbox:build）。 */
-export type SandboxUnavailableReason = 'docker' | 'image'
-
 export type ModelsResponse = {
   providers: {
     id: string
@@ -53,8 +50,6 @@ export type ModelsResponse = {
     models: ModelInfo[]
   }[]
   web: { available: boolean }
-  /** reason 只在 available 为 false 时有值 */
-  sandbox: { available: boolean; reason: SandboxUnavailableReason | null }
   speech: { available: boolean }
 }
 
@@ -92,7 +87,7 @@ export type UpdateImportTypesRequest = {
 export type TurnSettings = {
   model: ModelRef
   reasoning: ReasoningLevel
-  tools: { web: boolean; sandbox: boolean }
+  tools: { web: boolean }
   client: { timeZone: string; locale: string; reminder: string }
 }
 

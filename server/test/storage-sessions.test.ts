@@ -364,7 +364,6 @@ test('saveReply：只替换这一条消息，标题不覆盖，行或消息没�
       model: { provider: 'deepseek', id: 'deepseek-flash' },
       thinking: false,
       search: false,
-      sandbox: false,
       replay: null,
       status: 'pending',
       blocks: [],
