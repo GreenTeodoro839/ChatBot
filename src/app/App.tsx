@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
-import { initChat, selectSession, useChatStore } from '../services/chat/store.js'
+import { applyAddress, initChat, selectSession, useChatStore } from '../services/chat/store.js'
 import { initializeAuth, refreshAuth, useAuth } from '../services/auth.js'
 import { loadCapabilities, useCapabilities } from '../services/capabilities.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
@@ -66,13 +66,32 @@ export const App = () => {
     void initializeAuth()
   }, [])
 
+  const chatAvailable = authStatus === 'ready' && (!authRequired || loggedIn)
+
   // 已登录（或不需要登录）后准备本地会话和模型列表；登录页成功后会再调用一次 initChat。
   useEffect(() => {
-    if (authStatus === 'ready' && (!authRequired || loggedIn)) {
+    if (chatAvailable) {
       void initChat()
       void loadCapabilities()
     }
-  }, [authStatus, authRequired, loggedIn])
+  }, [chatAvailable])
+
+  // 地址和会话一一对应：返回、前进时只按地址切换，不写历史。
+  useEffect(() => {
+    if (!chatAvailable) {
+      return
+    }
+    const onPopState = () => applyAddress()
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [chatAvailable])
+
+  // 会话列表就绪（包括登录之后、启动失败重试成功之后）再按地址打开会话。
+  useEffect(() => {
+    if (chatAvailable && ready) {
+      applyAddress()
+    }
+  }, [chatAvailable, ready])
 
   const startupError = !ready ? initError : modelsError
   const startupMessage = startupError

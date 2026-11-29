@@ -12,6 +12,7 @@ export const en = {
   sessionLoadFailed: 'Unable to load this chat. Please try again.',
   operationFailed: 'The operation failed. Please try again.',
   sessionDeleteFailed: 'Unable to delete this chat. Please try again.',
+  sessionNotFound: 'Chat not found.',
   settings: 'Settings',
   appName: 'ChatBot',
   deleteSessionModalContentTitle: 'Delete chat?',

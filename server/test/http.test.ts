@@ -24,7 +24,10 @@ const fakeEnv = {
 } as unknown as HttpBindings
 
 const staticDir = mkdtempSync(path.join(tmpdir(), 'chatbot-http-static-'))
-writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><title>test</title>')
+writeFileSync(
+  path.join(staticDir, 'index.html'),
+  '<!doctype html><html><head><title>test</title></head></html>'
+)
 writeFileSync(path.join(staticDir, 'static-hash.js'), 'export {}')
 writeFileSync(path.join(staticDir, 'plain.js'), 'export {}')
 
@@ -316,6 +319,25 @@ test('静态文件：index.html 不缓存，带哈希的资源长缓存', async 
   assert.equal(index.status, 200)
   assert.equal(index.headers.get('cache-control'), 'no-cache')
   assert.match(index.headers.get('content-type') ?? '', /text\/html/)
+
+  // 会话地址和 / 一样返回首页，Cache-Control 也相同
+  const sessionPage = await staticApp.request('/s/mx1quw03-byt48o5vsjo', {}, fakeEnv)
+  assert.equal(sessionPage.status, 200)
+  assert.equal(sessionPage.headers.get('cache-control'), 'no-cache')
+  assert.match(sessionPage.headers.get('content-type') ?? '', /text\/html/)
+  // 相对资源靠补上的 <base href="/"> 仍从根目录加载
+  assert.equal(
+    await sessionPage.text(),
+    '<!doctype html><html><head><base href="/"><title>test</title></head></html>'
+  )
+
+  // 会话地址下的子路径、不合法的 id、缺失的静态文件都还是 404
+  const sessionSubpath = await staticApp.request('/s/mx1quw03-byt48o5vsjo/x', {}, fakeEnv)
+  assert.equal(sessionSubpath.status, 404)
+  const invalidSession = await staticApp.request('/s/-bad', {}, fakeEnv)
+  assert.equal(invalidSession.status, 404)
+  const missingAsset = await staticApp.request('/static/js/missing.js', {}, fakeEnv)
+  assert.equal(missingAsset.status, 404)
 
   const plain = await staticApp.request('/plain.js', {}, fakeEnv)
   assert.equal(plain.status, 200)

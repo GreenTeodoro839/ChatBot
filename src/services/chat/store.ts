@@ -28,6 +28,7 @@ import {
   type UserMessage,
 } from '../../../shared/session.js'
 import { applyEvent, settleReply } from '../../../shared/reply.js'
+import { pushSessionAddress, readRoute, replaceSessionAddress } from './address.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -179,6 +180,7 @@ const dropSession = (sessionId: string) => {
   sessionAccess.delete(sessionId)
   activeStreams.delete(sessionId)
   clearDraft(sessionId)
+  const wasActive = get().activeId === sessionId
   set((state) => ({
     sessions: state.sessions.filter((session) => session.id !== sessionId),
     sessionCache: Object.fromEntries(
@@ -188,6 +190,9 @@ const dropSession = (sessionId: string) => {
     streaming: omitKey(state.streaming, sessionId),
     activeId: state.activeId === sessionId ? null : state.activeId,
   }))
+  if (wasActive) {
+    replaceSessionAddress(null)
+  }
 }
 
 /** 服务器上的摘要为准，但保留正在生成的本地会话（新会话可能刚建好还没到服务器）。 */
@@ -576,12 +581,16 @@ const rejectOperation = (
   if (created) {
     sessionAccess.delete(sessionId)
     sessionLoads.delete(sessionId)
+    const wasActive = get().activeId === sessionId
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== sessionId),
       sessionCache: omitKey(state.sessionCache, sessionId),
       sessionLoadErrors: omitKey(state.sessionLoadErrors, sessionId),
       activeId: state.activeId === sessionId ? null : state.activeId,
     }))
+    if (wasActive) {
+      replaceSessionAddress(null)
+    }
   } else if (previous) {
     set((state) => ({
       sessionCache: { ...state.sessionCache, [sessionId]: previous },
@@ -702,6 +711,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     }
     sessionAccess.clear()
     clearAllDrafts()
+    const hadActive = get().activeId !== null
     set({
       ready: true,
       initError: false,
@@ -711,6 +721,9 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
       activeId: null,
       streaming: {},
     })
+    if (hadActive) {
+      replaceSessionAddress(null)
+    }
     return summaries.length
   } finally {
     set({ importingHistory: false })
@@ -724,20 +737,64 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
   }
 }
 
+/** 只改界面上的当前会话，不写地址；地址由下面的入口统一写。 */
+const showNewChat = () => {
+  set({ activeId: null })
+  trimSessionCache()
+}
+
+const showSession = (id: string) => {
+  touchSession(id)
+  set({ activeId: id })
+  void ensureSessionLoaded(id).then(() => maybeAttachStream(id))
+  trimSessionCache()
+}
+
+/** 新对话：地址先回到 `/`，再显示欢迎页；已经在 `/` 时不多压一条历史。 */
 export const newChat = () => {
   if (!get().importingHistory) {
-    set({ activeId: null })
-    trimSessionCache()
+    pushSessionAddress(null)
+    showNewChat()
   }
 }
 
+/** 侧边栏选中会话：地址先变成 `/s/<id>`，再打开它。 */
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
-    touchSession(id)
-    set({ activeId: id })
-    void ensureSessionLoaded(id).then(() => maybeAttachStream(id))
-    trimSessionCache()
+    pushSessionAddress(id)
+    showSession(id)
   }
+}
+
+/**
+ * 按当前地址显示页面：页面加载、登录完成和返回/前进都走这里，只读地址、不写历史。
+ * 地址里的会话不在了或者不合法时回到欢迎页，把地址换成 `/` 并提示。
+ */
+export const applyAddress = () => {
+  if (!get().ready || get().importingHistory) {
+    return
+  }
+  const route = readRoute()
+  if (route.kind === 'session') {
+    if (get().sessions.some((session) => session.id === route.id)) {
+      showSession(route.id)
+    } else {
+      showNewChat()
+      replaceSessionAddress(null)
+      showToast({ key: 'sessionNotFound', type: 'error' })
+    }
+    return
+  }
+  if (route.kind === 'invalid') {
+    showNewChat()
+    replaceSessionAddress(null)
+    showToast({ key: 'sessionNotFound', type: 'error' })
+    return
+  }
+  if (route.kind === 'other') {
+    replaceSessionAddress(null)
+  }
+  showNewChat()
 }
 
 export const renameSession = (id: string, title: string) => {
@@ -798,6 +855,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     sessionLoads.delete(id)
     sessionAccess.delete(id)
     clearDraft(id)
+    const wasActive = get().activeId === id
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
@@ -807,6 +865,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       streaming: omitKey(state.streaming, id),
       activeId: state.activeId === id ? null : state.activeId,
     }))
+    if (wasActive) {
+      replaceSessionAddress(null)
+    }
     return true
   } catch (error) {
     db.reportStorageError('delete session')(error)
@@ -890,6 +951,8 @@ export const sendMessage = (targetSessionId: string | null) => {
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
+    // 第一条提问就把地址换成这份会话，返回时不落在空的新对话上。
+    replaceSessionAddress(session.id)
   }
   const session = getSession(sessionId)
   if (!session) {

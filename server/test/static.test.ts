@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { resolveStaticPath, staticCacheControl } from '../src/http/static.ts'
+import {
+  isSessionPagePath,
+  resolveStaticPath,
+  staticCacheControl,
+  withRootBase,
+} from '../src/http/static.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-static-'))
 mkdirSync(path.join(root, 'static/js'), { recursive: true })
@@ -38,6 +43,24 @@ test('越出 root 的路径返回 null', () => {
 
 test('编码非法的路径返回 null', () => {
   assert.equal(resolveStaticPath(root, '/%'), null)
+})
+
+test('/s/<合法会话 id> 是前端路由', () => {
+  assert.equal(isSessionPagePath('/s/mx1quw03-byt48o5vsjo'), true)
+  assert.equal(isSessionPagePath('/s/a'), true)
+  assert.equal(isSessionPagePath('/s/-abc'), false)
+  assert.equal(isSessionPagePath('/s/'), false)
+  assert.equal(isSessionPagePath('/s/a/b'), false)
+  assert.equal(isSessionPagePath('/static/js/missing.js'), false)
+  assert.equal(isSessionPagePath('/'), false)
+})
+
+test('/s/<id> 的首页补上根目录 base，/ 的原样', () => {
+  assert.equal(
+    withRootBase('<html><head><meta></head></html>'),
+    '<html><head><base href="/"><meta></head></html>'
+  )
+  assert.equal(withRootBase('<html><body></body></html>'), '<html><body></body></html>')
 })
 
 test('index.html 不缓存', () => {

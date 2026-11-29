@@ -3,6 +3,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@rspack/cli'
 import { rspack, type Configuration } from '@rspack/core'
+// Node 直接加载这个配置时只认 `.ts`；前端代码里同一份模块仍然用 `.js`。
+import { HISTORY_FALLBACK_REWRITES } from './shared/route.ts'
 
 const dev = process.env.NODE_ENV !== 'production'
 const targets = ['chrome >= 105', 'edge >= 105', 'safari >= 16', 'firefox >= 110']
@@ -86,6 +88,8 @@ export const createConfig = ({ devServer }: ConfigOptions = {}): Configuration =
     compress: false,
     // 前端一律请求同源 /api，开发时转发给后端
     proxy: [{ context: ['/api'], target: 'http://127.0.0.1:8790' }],
+    // 只有 /s/<会话 id> 回退到 index.html；其他路径原样，缺文件还是 404
+    historyApiFallback: { rewrites: HISTORY_FALLBACK_REWRITES },
     ...devServer,
   },
 })

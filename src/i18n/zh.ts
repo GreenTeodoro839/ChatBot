@@ -10,6 +10,7 @@ export const zh = {
   sessionLoadFailed: '对话加载失败，请重试',
   operationFailed: '操作未成功，请重试',
   sessionDeleteFailed: '删除对话失败，请重试',
+  sessionNotFound: '对话不存在',
   settings: '设置',
   appName: 'ChatBot',
   deleteSessionModalContentTitle: '永久删除对话',

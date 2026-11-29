@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import path from 'node:path'
+import { parseSessionPath } from '../../../shared/route.ts'
 
 /** 静态文件常见 Content-Type，未列出的按二进制发送 */
 const CONTENT_TYPES: Record<string, string> = {
@@ -30,6 +31,17 @@ export const staticCacheControl = (urlPath: string): string => {
   }
   return 'no-cache'
 }
+
+/** `/s/<合法会话 id>` 由前端处理，返回 index.html；其他路径照旧去找文件。 */
+export const isSessionPagePath = (urlPath: string): boolean =>
+  parseSessionPath(urlPath).kind === 'session'
+
+/**
+ * 在 /s/<id> 下打开首页时，相对资源（`static/js/...`）会以 /s/ 为基准，
+ * 补一个 `<base href="/">` 让它们仍从根目录加载；`/` 和 file:// 下的首页保持原样。
+ */
+export const withRootBase = (html: string): string =>
+  html.replace('<head>', '<head><base href="/">')
 
 /**
  * 把请求路径映射到 rootDir 里的文件。

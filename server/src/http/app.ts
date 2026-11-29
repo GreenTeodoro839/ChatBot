@@ -55,7 +55,13 @@ import { clientAddress, isSameOrigin, isSecureRequest } from './origin.ts'
 import { jsonError } from './responses.ts'
 import { handleFileUpload, registerSessionRoutes } from './sessions.ts'
 import { createSseWriter } from './sse.ts'
-import { contentTypeFor, resolveStaticPath, staticCacheControl } from './static.ts'
+import {
+  contentTypeFor,
+  isSessionPagePath,
+  resolveStaticPath,
+  staticCacheControl,
+  withRootBase,
+} from './static.ts'
 
 /** Hono 应用和全部路由。纯逻辑在 config/providers/chat 里，这里只做 HTTP。 */
 
@@ -799,7 +805,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       })
     }
-    const file = resolveStaticPath(staticRoot, c.req.path)
+    // `/s/<合法会话 id>` 是前端路由，返回首页；其他路径还是按文件找，
+    // 所以 `/s/<id>/x`、`/static/` 下缺失的文件仍然是 404。
+    const sessionPage = isSessionPagePath(c.req.path)
+    const file = resolveStaticPath(staticRoot, sessionPage ? '/' : c.req.path)
     if (file === null) {
       return new Response('Not Found', {
         status: 404,
@@ -808,11 +817,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     }
     try {
       const body = await readFile(file)
-      return new Response(body, {
+      const html = sessionPage ? withRootBase(body.toString('utf8')) : body
+      return new Response(html, {
         status: 200,
         headers: {
           'Content-Type': contentTypeFor(file),
-          'Cache-Control': staticCacheControl(c.req.path),
+          'Cache-Control': staticCacheControl(sessionPage ? '/' : c.req.path),
         },
       })
     } catch {

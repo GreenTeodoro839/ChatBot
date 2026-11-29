@@ -44,10 +44,8 @@ export type SandboxOptions = {
   log?: (message: string) => void
 }
 
-/** 能进容器名和目录名的会话 id：字母或数字开头，之后是字母、数字、`_` `.` `-`，最长 128。 */
-export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
-
-export const isSessionId = (value: string): boolean => SESSION_ID_PATTERN.test(value)
+/** 会话 id 的规则放在 shared/route.ts，地址栏、容器名和目录名用同一份。 */
+export { SESSION_ID_PATTERN, isSessionId } from '../../../shared/route.ts'
 
 /**
  * 工作区根目录：<用户数据目录>/workspaces/<会话id>。
