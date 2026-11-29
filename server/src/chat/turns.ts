@@ -213,7 +213,11 @@ export const createTurnRegistry = (): TurnRegistry => {
       for (const viewer of turn.viewers) {
         pending.push(viewer.close())
       }
-      await Promise.all(pending)
+      // 一个停住不读的浏览器不能永远拖住收尾，等一小会儿就放行；会话已经写好盘了。
+      const timeout = new Promise<void>((resolve) => {
+        setTimeout(resolve, 5000).unref()
+      })
+      await Promise.race([Promise.all(pending), timeout])
     },
     abortAll: () => {
       for (const turn of turns.values()) {

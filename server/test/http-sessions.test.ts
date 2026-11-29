@@ -578,6 +578,54 @@ test(
   }
 )
 
+test('POST /api/chat：会话不存在 404，消息不在当前路径上 400，都不开流', async () => {
+  await withContext({}, async ({ app, sessions, turns }) => {
+    const base = {
+      model: { provider: 'deepseek', id: 'deepseek-flash' },
+      reasoning: 'off',
+      tools: { web: false, sandbox: false },
+      client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },
+      replyId: 'reply-x',
+    }
+    const missing = await app.request(
+      '/api/chat',
+      jsonRequest('POST', { ...base, op: 'regenerate', sessionId: 'missing' }),
+      fakeEnv
+    )
+    assert.equal(missing.status, 404)
+    assert.deepEqual(await missing.json(), { error: { message: '会话不存在' } })
+
+    sessions.save({
+      id: 's1',
+      title: '',
+      createdAt: 1,
+      updatedAt: 2,
+      rootMessageId: 'q1',
+      messages: [
+        { ...userMessage('q1'), parentId: null, selectedChildId: 'a1' },
+        { ...assistantMessage('a1', 'done'), parentId: 'q1' },
+      ],
+    })
+    const bad = await app.request(
+      '/api/chat',
+      jsonRequest('POST', {
+        ...base,
+        op: 'edit',
+        sessionId: 's1',
+        messageId: 'nope',
+        question: userMessage('q2', '改'),
+      }),
+      fakeEnv
+    )
+    assert.equal(bad.status, 400)
+    assert.deepEqual(await bad.json(), {
+      error: { message: '消息不在当前路径上', kind: 'bad_request' },
+    })
+    // 失败的请求释放了会话
+    assert.equal(turns.size(), 0)
+  })
+})
+
 test('POST /api/chat：停止之后能马上开始下一轮', async () => {
   const upstream = await startFakeUpstream(async ({ res }) => {
     await replyWithText(res, { model: 'deepseek-flash', text: '你好。' })
