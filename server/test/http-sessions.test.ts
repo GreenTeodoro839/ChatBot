@@ -297,9 +297,23 @@ test('POST /api/sessions/:id/select：切换版本返回改完的会话，不在
       fakeEnv
     )
     assert.equal(select.status, 200)
-    const body = (await select.json()) as Session
-    assert.equal(body.messages[0].selectedChildId, 'a2')
-    assert.equal(sessions.get('s1')?.messages[0].selectedChildId, 'a2')
+    // 逐字段和原来前端 selectVersion 的结果一致：只改父消息的 selectedChildId
+    assert.deepEqual(await select.json(), {
+      ...session,
+      messages: [
+        { ...userMessage('u1', '问题'), parentId: null, selectedChildId: 'a2' },
+        { ...assistantMessage('a1', 'done'), parentId: 'u1' },
+        { ...assistantMessage('a2', 'done'), parentId: 'u1' },
+      ],
+    })
+    assert.deepEqual(sessions.get('s1'), {
+      ...session,
+      messages: [
+        { ...userMessage('u1', '问题'), parentId: null, selectedChildId: 'a2' },
+        { ...assistantMessage('a1', 'done'), parentId: 'u1' },
+        { ...assistantMessage('a2', 'done'), parentId: 'u1' },
+      ],
+    })
 
     const missing = await app.request(
       '/api/sessions/s1/select',
