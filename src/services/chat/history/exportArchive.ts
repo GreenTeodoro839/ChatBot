@@ -9,7 +9,7 @@ const json = (value: unknown) => new Blob([JSON.stringify(value)], { type: 'appl
 
 /**
  * 按导出格式生成 ZIP：manifest → 全部会话 JSON → index → 全部图片。没有账号信息，不写 user.json。
- * 只写出本地有原件的图片，每个会话目录各写一份；其他附件只有元数据。
+ * 只写出服务器上还有原件的图片，每个会话目录各写一份；其他附件只有元数据。
  */
 export const exportArchive = async (
   sessions: Iterable<Session> | AsyncIterable<Session>

@@ -53,7 +53,7 @@ export const importHistory = (file: File, onProgress?: ImportProgressCallback): 
     return replaceHistory(() => importArchive(file, onProgress))
   })
 
-/** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留登录状态和其他设置。 */
+/** 确认删除后调用：用空历史替换服务器上的全部会话与附件，保留登录状态和其他设置。 */
 export const clearHistory = (): Promise<void> =>
   enqueueBackup(async () => {
     await replaceHistory(async () => {})
