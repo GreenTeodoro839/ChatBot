@@ -136,11 +136,15 @@ const ensureUniqueNames = (
   if (modelDuplicates.length > 0) {
     problems.push(`模型名重复：${modelDuplicates.join('，')}`)
   }
-  if (problems.length > 0) {
-    throw new ConfigError(
-      `${problems.join('；')}。模型名要在全部供应商里唯一；同一个模型从两家供应商接入时，给其中一个写 name`
-    )
+  if (problems.length === 0) {
+    return
   }
+  // 只有模型名重名时，才提示模型名要唯一、怎么给两家供应商接同一个模型改名
+  const hint =
+    modelDuplicates.length > 0
+      ? '。模型名要在全部供应商里唯一；同一个模型从两家供应商接入时，给其中一个写 name'
+      : ''
+  throw new ConfigError(`${problems.join('；')}${hint}`)
 }
 
 export const createModelRegistry = async (

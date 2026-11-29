@@ -223,7 +223,8 @@ test('不认识的 api 报配置错误', async () => {
 const expectDuplicate = async (
   providers: ProviderConfig[],
   pattern: RegExp,
-  lookupBuiltin: (providerId: string, modelId: string) => Model<Api> | undefined = () => undefined
+  lookupBuiltin: (providerId: string, modelId: string) => Model<Api> | undefined = () => undefined,
+  absent?: RegExp
 ): Promise<void> => {
   let loaded = 0
   await assert.rejects(
@@ -237,6 +238,9 @@ const expectDuplicate = async (
     (error: unknown) => {
       assert.ok(error instanceof ConfigError)
       assert.match(error.message, pattern)
+      if (absent !== undefined) {
+        assert.doesNotMatch(error.message, absent)
+      }
       return true
     }
   )
@@ -249,7 +253,9 @@ test('两个供应商显式写了同一个 name：报配置错误', async () => 
       provider({ id: 'a', name: 'Same', models: [{ id: 'm1' }] }),
       provider({ id: 'b', name: 'Same', models: [{ id: 'm2' }] }),
     ],
-    /供应商名重复：Same（providers\[0\]、providers\[1\]）/
+    /供应商名重复：Same（providers\[0\]、providers\[1\]）/,
+    undefined,
+    /模型名/
   )
 })
 
@@ -259,7 +265,9 @@ test('一个供应商写 name，另一个不写、用 id 补出来撞上：报�
       provider({ id: 'a', name: 'shared', models: [{ id: 'm1' }] }),
       provider({ id: 'shared', name: '', models: [{ id: 'm2' }] }),
     ],
-    /供应商名重复：shared（providers\[0\]、providers\[1\]）/
+    /供应商名重复：shared（providers\[0\]、providers\[1\]）/,
+    undefined,
+    /模型名/
   )
 })
 
