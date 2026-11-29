@@ -19,13 +19,13 @@ export const ModelPicker = () => {
       key: provider.name,
       label: provider.name,
       options: provider.models.map((model) => ({
-        key: model.name,
+        key: `${provider.name}\u0000${model.name}`,
         label: model.name,
         icon: <IconModelOutline14 />,
         disabled: !model.available,
         description: model.available ? undefined : t('modelUnavailableReason'),
-        checked: selected?.name === model.name,
-        onSelect: () => setDefaultModel({ name: model.name }),
+        checked: selected?.provider === provider.name && selected?.name === model.name,
+        onSelect: () => setDefaultModel({ provider: provider.name, name: model.name }),
       })),
     })) ?? []
 

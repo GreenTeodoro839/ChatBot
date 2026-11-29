@@ -5,7 +5,6 @@ import {
   getVisibleMessages,
   normalizeSession,
   type AssistantMessage,
-  type LegacyModelResolver,
   type Message,
   type Session,
   type UserMessage,
@@ -60,8 +59,7 @@ const invalid = (message: string): ApplyCommandResult => ({
 export const applyChatCommand = (
   store: SessionStore,
   command: ChatCommand,
-  at: number,
-  resolveModel?: LegacyModelResolver
+  at: number
 ): ApplyCommandResult => {
   const stored = store.get(command.sessionId)
   if (stored === null && command.op !== 'send') {
@@ -77,7 +75,7 @@ export const applyChatCommand = (
           messages: [],
           rootMessageId: null,
         }
-      : normalizeSession(stored, resolveModel)
+      : normalizeSession(stored)
   const path = getVisibleMessages(session)
   let next: Session
   let history: Message[]

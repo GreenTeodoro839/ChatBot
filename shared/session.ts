@@ -301,45 +301,17 @@ const normalizeErrorKind = (kind: unknown): ReplyErrorKind =>
     ? (kind as ReplyErrorKind)
     : (LEGACY_ERROR_KINDS[String(kind)] ?? 'http')
 
-/**
- * 旧会话里回答的 model 是 `{ provider, id }`，更早的是字符串。后端读会话时传一个解析函数，
- * 把旧引用换成模型现在的名字，模型不在配置里时返回 null；前端不传，旧形状直接当 null。
- * 见 doc/plan/23-model-names.md。
- */
-export type LegacyModelResolver = (provider: string, id: string) => string | null
-
-const isModelRef = (value: unknown): value is ModelRef =>
-  typeof value === 'object' && value !== null && typeof (value as ModelRef).name === 'string'
-
-/** 把旧版本的字符串或 `{ provider, id }` 还原成引用；不是旧形状时返回 null。 */
-const legacyModelRef = (value: unknown): { provider: string; id: string } | null => {
-  if (typeof value === 'string') {
-    const slash = value.indexOf('/')
-    return slash > 0
-      ? { provider: value.slice(0, slash), id: value.slice(slash + 1) }
-      : { provider: 'deepseek', id: value }
-  }
+/** 回答里的模型引用只认 `{ provider, name }` 这一种形状，别的形状读成 null。 */
+const normalizeModel = (value: unknown): ModelRef | null => {
   if (
     typeof value === 'object' &&
     value !== null &&
     typeof (value as { provider?: unknown }).provider === 'string' &&
-    typeof (value as { id?: unknown }).id === 'string'
+    typeof (value as { name?: unknown }).name === 'string'
   ) {
-    return value as { provider: string; id: string }
+    return value as ModelRef
   }
   return null
-}
-
-const normalizeModel = (value: unknown, resolve?: LegacyModelResolver): ModelRef | null => {
-  if (isModelRef(value)) {
-    return value
-  }
-  const legacy = legacyModelRef(value)
-  if (legacy === null || resolve === undefined) {
-    return null
-  }
-  const name = resolve(legacy.provider, legacy.id)
-  return name === null ? null : { name }
 }
 
 /** 旧版本的用量字段名不同，保留数值并换成新结构。 */
@@ -368,13 +340,10 @@ const normalizeUsage = (value: unknown): ReplyUsage | undefined => {
 }
 
 /**
- * 旧会话里的回复可能是字符串 model、没有 replay、带 prefix / latestReminder / stopDetails，
+ * 存着的回复可能没有 replay、带 prefix / latestReminder / stopDetails，
  * 错误类型和用量结构也不一样。读取时归一化，保存时按新结构写回；已经是新结构时原样返回。
  */
-const normalizeAssistant = (
-  message: AssistantMessage,
-  resolve?: LegacyModelResolver
-): AssistantMessage => {
+const normalizeAssistant = (message: AssistantMessage): AssistantMessage => {
   const raw = message as AssistantMessage & {
     model?: unknown
     replay?: unknown
@@ -384,7 +353,7 @@ const normalizeAssistant = (
     latestReminder?: unknown
     stopDetails?: unknown
   }
-  const model = normalizeModel(raw.model, resolve)
+  const model = normalizeModel(raw.model)
   const replay: ReplayItem[] | null = Array.isArray(raw.replay) ? raw.replay : null
   const usage = normalizeUsage(raw.usage)
   const errorKind = raw.error ? normalizeErrorKind(raw.error.kind) : undefined
@@ -429,14 +398,11 @@ const normalizeUser = (message: UserMessage): UserMessage => {
     : { ...message, files }
 }
 
-/**
- * 将线性消息列表规范化为单分支，保留消息 ID、内容及时间；同时升级旧版本的回复结构。
- * 后端读会话时传入 resolve 把旧模型的 `{ provider, id }` 换成现在的名字，前端不传，旧形状变成 null。
- */
-export const normalizeSession = (session: Session, resolve?: LegacyModelResolver): Session => {
+/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间；同时归一化回复结构。 */
+export const normalizeSession = (session: Session): Session => {
   const messages = session.messages.map((message) =>
     message.role === 'assistant'
-      ? normalizeAssistant(message, resolve)
+      ? normalizeAssistant(message)
       : message.role === 'user'
         ? normalizeUser(message)
         : message
@@ -456,29 +422,6 @@ export const normalizeSession = (session: Session, resolve?: LegacyModelResolver
         }))
       : messages,
   }
-}
-
-/**
- * 只把各个分支上回答的 model 换成新形状，其余字段原样保留。
- * 后端的 GET /api/sessions/:id 用它在返回值里转换旧会话，不改写存着的那一行，也不做别的归一化。
- */
-export const convertSessionModelRefs = (
-  session: Session,
-  resolve?: LegacyModelResolver
-): Session => {
-  let changed = false
-  const messages = session.messages.map((message) => {
-    if (message.role !== 'assistant') {
-      return message
-    }
-    const model = normalizeModel((message as { model?: unknown }).model, resolve)
-    if (model === message.model) {
-      return message
-    }
-    changed = true
-    return { ...message, model }
-  })
-  return changed ? { ...session, messages } : session
 }
 
 /** 展示内容与请求上下文共用当前选中的分支路径。 */

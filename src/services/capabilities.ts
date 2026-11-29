@@ -14,31 +14,34 @@ export const useCapabilities = create<CapabilitiesState>(() => ({
   models: null,
 }))
 
-const availableModels = (models: ModelsResponse): ModelInfo[] =>
-  models.providers.flatMap((provider) => provider.models.filter((model) => model.available))
+/** 选中的模型：模型信息加上它所属供应商的名字，两者一起标识一个模型。 */
+export type ResolvedModel = ModelInfo & { provider: string }
+
+const availableModels = (models: ModelsResponse): ResolvedModel[] =>
+  models.providers.flatMap((provider) =>
+    provider.models
+      .filter((model) => model.available)
+      .map((model) => ({ ...model, provider: provider.name }))
+  )
 
 export const findModelInfo = (
   models: ModelsResponse | null,
   ref: ModelRef | null
-): ModelInfo | null => {
+): ResolvedModel | null => {
   if (!models || !ref) {
     return null
   }
-  // 模型名在全部供应商里唯一，按名字找到就是它
-  for (const provider of models.providers) {
-    const model = provider.models.find((item) => item.name === ref.name)
-    if (model) {
-      return model
-    }
-  }
-  return null
+  // 模型名只在同一个供应商里唯一，要同时对上供应商名和模型名
+  const provider = models.providers.find((item) => item.name === ref.provider)
+  const model = provider?.models.find((item) => item.name === ref.name)
+  return provider && model ? { ...model, provider: provider.name } : null
 }
 
 /** 保存的默认模型不在列表里或不可用时，回退到第一个可用模型。 */
 export const resolveSelectedModel = (
   models: ModelsResponse | null,
   ref: ModelRef | null
-): ModelInfo | null => {
+): ResolvedModel | null => {
   if (!models) {
     return null
   }
@@ -56,7 +59,7 @@ export const useSelectedModel = () =>
     useSettings((state) => state.defaultModel)
   )
 
-export const getSelectedModelInfo = (): ModelInfo | null =>
+export const getSelectedModelInfo = (): ResolvedModel | null =>
   resolveSelectedModel(useCapabilities.getState().models, useSettings.getState().defaultModel)
 
 export const useSpeechAvailable = () =>
@@ -75,10 +78,10 @@ const reconcileDefaultModel = (models: ModelsResponse) => {
     }
     return
   }
-  if (current?.name === selected.name) {
+  if (current?.provider === selected.provider && current?.name === selected.name) {
     return
   }
-  setDefaultModel({ name: selected.name })
+  setDefaultModel({ provider: selected.provider, name: selected.name })
 }
 
 let loadTask: Promise<void> | undefined

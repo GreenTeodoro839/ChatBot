@@ -48,7 +48,10 @@ const asStopReason = (value: unknown): 'end_turn' | 'max_tokens' | 'max_steps' =
 
 const readModel = (value: unknown) => {
   const model = asRecord(value, 'model')
-  return { name: asString(model.name, 'model') }
+  return {
+    provider: asString(model.provider, 'model'),
+    name: asString(model.name, 'model'),
+  }
 }
 
 const readUsage = (value: Record<string, unknown>) => ({

@@ -3,13 +3,7 @@ import path from 'node:path'
 import type { Context, Hono } from 'hono'
 import type { CreateImportResponse, SessionsResponse } from '../../../shared/protocol.ts'
 import { settleReply } from '../../../shared/reply.ts'
-import {
-  convertSessionModelRefs,
-  normalizeSession,
-  selectVersion,
-  type LegacyModelResolver,
-  type Session,
-} from '../../../shared/session.ts'
+import { normalizeSession, selectVersion, type Session } from '../../../shared/session.ts'
 import type { TurnRegistry } from '../chat/turns.ts'
 import type { Logger } from '../log.ts'
 import { isSessionId, workspaceDir, type SandboxManager } from '../sandbox/types.ts'
@@ -32,8 +26,6 @@ export type SessionRoutesDeps = {
   turns: TurnRegistry
   manager: SandboxManager | null
   logger: Logger
-  /** 旧会话里的 `{ provider, id }` 换成模型现在的名字；不传时旧引用读成 null */
-  resolveModel?: LegacyModelResolver
   bodyLimit?: number
   now?: () => number
 }
@@ -128,7 +120,7 @@ export const handleFileUpload = async (
 }
 
 export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps): void => {
-  const { sessions, files, userDir, turns, manager, logger, resolveModel } = deps
+  const { sessions, files, userDir, turns, manager, logger } = deps
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const now = deps.now ?? Date.now
 
@@ -165,8 +157,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (settled !== stored) {
       sessions.save(settled)
     }
-    // 旧会话里回答的 model 是 { provider, id }，只在返回值里换成名字，不写回存着的那一行。
-    return c.json(convertSessionModelRefs(settled, resolveModel))
+    return c.json(settled)
   })
 
   app.post('/api/sessions/:id/select', async (c) => {
@@ -185,7 +176,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (stored === null) {
       return jsonError(c, 404, '会话不存在')
     }
-    const session = normalizeSession(stored, resolveModel)
+    const session = normalizeSession(stored)
     const selected = selectVersion(session, body.value.messageId)
     if (selected === session) {
       return jsonError(c, 400, '消息不在当前路径上', 'bad_request')

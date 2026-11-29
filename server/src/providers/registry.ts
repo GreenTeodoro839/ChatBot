@@ -23,11 +23,9 @@ export type ModelRegistry = {
   providers: ResolvedProvider[]
   /** 配置里出现过的密钥，用来从报错和日志里抹掉 */
   apiKeys: string[]
-  /** 按模型名找模型；名字在全部供应商里唯一 */
-  getModel: (name: string) => Model<Api> | undefined
+  /** 按供应商名和模型名找模型；模型名只在同一个供应商里唯一 */
+  getModel: (provider: string, name: string) => Model<Api> | undefined
   getProvider: (provider: string) => ResolvedProvider | undefined
-  /** 旧会话里的 `{ provider, id }` 换成模型现在的名字，不在配置里时返回 null */
-  resolveModelName: (provider: string, id: string) => string | null
   modelsResponse: () => Promise<ModelsResponse>
 }
 
@@ -108,8 +106,9 @@ const duplicateNames = (entries: readonly NamedPosition[]): string[] => {
 }
 
 /**
- * 名字是前端识别模型的唯一标识，所以供应商名和模型名都要在全部供应商里唯一。
+ * 名字是前端识别模型的唯一标识：供应商名在全部供应商里唯一，模型名在同一个供应商里唯一。
  * 检查在加载协议适配器、注册供应商之前做完，有重名就抛 ConfigError，后端不启动。
+ * 报错列出每个重名的名字和它在配置里的位置。
  */
 const ensureUniqueNames = (
   providers: readonly ProviderConfig[],
@@ -121,8 +120,9 @@ const ensureUniqueNames = (
       position: `providers[${index}]`,
     }))
   )
-  const modelDuplicates = duplicateNames(
-    modelsByProvider.flatMap((models, providerIndex) =>
+  // 每个供应商单独查重，不同供应商之间的模型可以同名
+  const modelDuplicates = modelsByProvider.flatMap((models, providerIndex) =>
+    duplicateNames(
       models.map((model, modelIndex) => ({
         name: model.name,
         position: `providers[${providerIndex}].models[${modelIndex}]`,
@@ -139,12 +139,7 @@ const ensureUniqueNames = (
   if (problems.length === 0) {
     return
   }
-  // 只有模型名重名时，才提示模型名要唯一、怎么给两家供应商接同一个模型改名
-  const hint =
-    modelDuplicates.length > 0
-      ? '。模型名要在全部供应商里唯一；同一个模型从两家供应商接入时，给其中一个写 name'
-      : ''
-  throw new ConfigError(`${problems.join('；')}${hint}`)
+  throw new ConfigError(problems.join('；'))
 }
 
 export const createModelRegistry = async (
@@ -164,7 +159,6 @@ export const createModelRegistry = async (
   const registry = createModels({ credentials })
   const providers: ResolvedProvider[] = []
   const byName = new Map<string, Model<Api>>()
-  const byLegacyId = new Map<string, Model<Api>>()
   const apiKeys: string[] = []
 
   for (let index_ = 0; index_ < config.providers.length; index_ += 1) {
@@ -210,8 +204,7 @@ export const createModelRegistry = async (
     }
     providers.push(resolved)
     for (const model of models) {
-      byName.set(model.name, model)
-      byLegacyId.set(`${providerConfig.id}\u0000${model.id}`, model)
+      byName.set(`${providerName}\u0000${model.name}`, model)
     }
   }
 
@@ -226,9 +219,8 @@ export const createModelRegistry = async (
     models: registry,
     providers,
     apiKeys,
-    getModel: (name) => byName.get(name),
+    getModel: (provider, name) => byName.get(`${provider}\u0000${name}`),
     getProvider: (provider) => providers.find((item) => item.id === provider),
-    resolveModelName: (provider, id) => byLegacyId.get(`${provider}\u0000${id}`)?.name ?? null,
     modelsResponse: async () => {
       const result: ModelsResponse = {
         providers: [],

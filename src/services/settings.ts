@@ -119,19 +119,20 @@ const readThinkingLevel = (): ThinkingLevel => {
   return THINKING_LEVELS.find((level) => level === saved) ?? 'high'
 }
 
-/** 只接受结构完整的 { name }，旧形状和损坏的内容按未选择处理。 */
+/** 只接受结构完整的 { provider, name }，别的内容按未选择处理。 */
 const readDefaultModel = (): ModelRef | null => {
   try {
     const value: unknown = JSON.parse(read(KEYS.defaultModel) ?? 'null')
     if (
       typeof value === 'object' &&
       value !== null &&
-      typeof (value as ModelRef).name === 'string'
+      typeof (value as { provider?: unknown }).provider === 'string' &&
+      typeof (value as { name?: unknown }).name === 'string'
     ) {
-      return { name: (value as ModelRef).name }
+      return { provider: (value as ModelRef).provider, name: (value as ModelRef).name }
     }
   } catch {
-    // 非 JSON 的旧数据忽略
+    // 非 JSON 的数据忽略
   }
   return null
 }

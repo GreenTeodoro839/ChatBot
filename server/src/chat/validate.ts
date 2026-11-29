@@ -100,6 +100,7 @@ export const validateChatCommand = (value: unknown): ChatCommandValidation => {
     const replyId = expectNonEmptyString(body.replyId, 'replyId')
     const settings = {
       model: {
+        provider: expectNonEmptyString(model.provider, 'model.provider'),
         name: expectNonEmptyString(model.name, 'model.name'),
       },
       reasoning: body.reasoning as ReasoningLevel,
