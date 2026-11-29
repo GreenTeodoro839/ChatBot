@@ -56,6 +56,52 @@ export type ModelsResponse = {
   speech: { available: boolean }
 }
 
+/** 会话列表里的一项，只有列表用的元数据；消息在打开会话时才读。 */
+export type SessionSummary = {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+}
+
+/** `GET /api/sessions` 和导入提交的响应。 */
+export type SessionsResponse = {
+  sessions: SessionSummary[]
+}
+
+/**
+ * `GET /api/sessions/:id` 的响应，`PUT /api/sessions/:id` 发同样的形状。
+ * `rev` 是版本号：没存过的会话是 0，每次保存成功后由后端加一。
+ * `session` 是前端自己的会话结构。后端只读 `id`、`title`、`createdAt`、`updatedAt`
+ * 和提问里的 `files[].id`，其余原样保存。
+ */
+export type StoredSession = {
+  rev: number
+  session: unknown
+}
+
+/** `PUT /api/sessions/:id` 成功时返回的新版本号。 */
+export type SaveSessionResponse = {
+  rev: number
+}
+
+/** `PATCH /api/sessions/:id`：只改标题，不动版本号。 */
+export type RenameSessionRequest = {
+  title: string
+}
+
+/** `POST /api/imports` 的响应，之后的导入接口都带这个 id。 */
+export type CreateImportResponse = {
+  id: string
+}
+
+/** `PATCH /api/imports/:id/sessions`：给导入的会话回填附件的 MIME。 */
+export type UpdateImportTypesRequest = {
+  /** 附件 id 到 MIME 的对应；这里没有的附件改成空字符串 */
+  types: Record<string, string>
+  sessionIds: string[]
+}
+
 /** 聊天请求和流式事件 */
 export type ChatRequest = {
   sessionId: string

@@ -16,7 +16,7 @@
   │          remember（用户记忆）
   ├ 沙箱     每个对话一个容器，工作区在 data/users/<用户id>/workspaces/<会话id>/
   ├ 记忆     data/users/<用户id>/memory/memory.json，每轮请求时注入系统提示词
-  └ 存储     data/users/<用户id>/{sessions,files,workspaces}
+  └ 存储     data/users/<用户id>/chat.db 存会话，files/ 存附件，workspaces/ 是沙箱工作区
 ```
 
 ## 目录布局
@@ -39,7 +39,7 @@
 | `data/`                 | 运行数据，不进 git                                           |
 | `doc/`                  | 本文档                                                       |
 
-后端的依赖：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`，本地抓取网页另加 `turndown` 和 `@joplin/turndown-plugin-gfm`。
+后端的依赖：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`，本地抓取网页另加 `turndown` 和 `@joplin/turndown-plugin-gfm`。会话存储用的 `node:sqlite` 是 Node 内置的，不算依赖。
 
 ## 配置
 

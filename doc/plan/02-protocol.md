@@ -114,6 +114,14 @@ replay 里每个工具调用都必须有对应的结果，顺序和调用一致�
 | `GET /api/memory`、`POST /api/memory`、`PATCH /api/memory/:id`、`DELETE /api/memory/:id`、`PUT /api/memory/settings` | 用户记忆的查看、添加、修改、删除和开关                                                                                                                                                            |
 | `POST /api/speech/asr`、`POST /api/speech/tts`                                                                       | 语音识别和合成，后端转发到 DeepSeek                                                                                                                                                               |
 
+### 会话存储
+
+M4 起会话存在服务器上。规则、导入的接口和前端的对应实现见 [14-m4-storage.md](14-m4-storage.md)。协议类型是 `shared/protocol.ts` 里的 `SessionSummary`、`StoredSession`、`SaveSessionResponse`、`RenameSessionRequest`、`CreateImportResponse`、`UpdateImportTypesRequest`。
+
+- `rev` 是版本号。没存过的会话是 0，每次保存成功后加一。`PUT` 带的 `rev` 和服务器上的不一致返回 412，会话删掉后的 10 分钟内返回 410。
+- `PATCH` 只改标题，不动版本号。
+- 同一个会话已有一轮在生成时，`POST /api/chat` 返回 409。
+
 ### 附件
 
 `PUT /api/files/:id` 的请求体是文件的原始字节。`id` 就是请求里 `fileId` 用的值：字母或数字开头，之后是字母、数字、`_` `.` `:` `-`，最长 128。文件名和类型放在请求头里：
