@@ -361,7 +361,7 @@ test('saveReply：只替换这一条消息，标题不覆盖，行或消息没�
       id: 'a1',
       role: 'assistant',
       createdAt: 2,
-      model: { provider: 'deepseek', id: 'deepseek-flash' },
+      model: { name: 'deepseek-flash' },
       thinking: false,
       search: false,
       replay: null,

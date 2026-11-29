@@ -1,10 +1,12 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import type { ChatEvent } from '../../shared/protocol.ts'
+import type { ChatEvent, ModelRef } from '../../shared/protocol.ts'
 import { MAX_TOOL_OUTPUT, applyEvent, settleReply, toHistory } from '../../shared/reply.ts'
 import {
   appendBranch,
+  convertSessionModelRefs,
   getVisibleMessages,
+  normalizeSession,
   selectVersion,
   type AssistantMessage,
   type FileAttachment,
@@ -440,4 +442,59 @@ test('toHistory 保留最后一条没有回答的提问', () => {
   assert.deepEqual(toHistory(messages), [
     { user: { text: 'hi', images: [], files: [] }, assistant: null },
   ])
+})
+
+const LEGACY_MODEL = { provider: 'deepseek', id: 'deepseek-flash' } as unknown as ModelRef
+
+const resolveLegacyModel = (provider: string, id: string): string | null =>
+  provider === 'deepseek' && id === 'deepseek-flash' ? 'DeepSeek V4.1 Flash' : null
+
+const modelOf = (message: Message): unknown =>
+  message.role === 'assistant' ? message.model : undefined
+
+test('normalizeModel：不传解析函数时旧形状读成 null，新形状原样保留', () => {
+  const legacy = makeSession([user('u1', 'a'), assistant('a1', { model: LEGACY_MODEL })])
+  const normalized = normalizeSession(legacy)
+  assert.equal(modelOf(normalized.messages[1]), null)
+
+  const fresh = makeSession([user('u1', 'a'), assistant('a1', { model: { name: 'm' } })])
+  const freshNormalized = normalizeSession(fresh)
+  assert.deepEqual(modelOf(freshNormalized.messages[1]), { name: 'm' })
+})
+
+test('normalizeSession：传了解析函数时，旧 model 换成名字，解析不到的是 null', () => {
+  const session = makeSession([
+    user('u1', 'a'),
+    assistant('a1', { model: LEGACY_MODEL }),
+    assistant('a2', { model: { provider: 'gone', id: 'nope' } as unknown as ModelRef }),
+    assistant('a3', { model: 'deepseek/deepseek-flash' as unknown as ModelRef }),
+  ])
+  const normalized = normalizeSession(session, resolveLegacyModel)
+  assert.deepEqual(normalized.messages.slice(1).map(modelOf), [
+    { name: 'DeepSeek V4.1 Flash' },
+    null,
+    { name: 'DeepSeek V4.1 Flash' },
+  ])
+})
+
+test('convertSessionModelRefs：只换各个分支上的 model，不改分支结构，也不改原对象', () => {
+  const session = makeSession([
+    user('u1', 'a'),
+    assistant('a1', { model: LEGACY_MODEL }),
+    assistant('a2', { model: { provider: 'gone', id: 'nope' } as unknown as ModelRef }),
+  ])
+  const converted = convertSessionModelRefs(session, resolveLegacyModel)
+  assert.deepEqual(converted.messages.slice(1).map(modelOf), [
+    { name: 'DeepSeek V4.1 Flash' },
+    null,
+  ])
+  // 不补 rootMessageId 之类的字段，GET 的返回和存着的一样，只是换了 model
+  assert.equal(converted.rootMessageId, undefined)
+  assert.equal(session.messages[1].role === 'assistant' && session.messages[1].model, LEGACY_MODEL)
+
+  // 新形状没有要换的，返回原对象
+  const fresh = makeSession([user('u1', 'a'), assistant('a1', { model: { name: 'm' } })])
+  assert.equal(convertSessionModelRefs(fresh), fresh)
+  // 不传解析函数时旧形状读成 null
+  assert.equal(modelOf(convertSessionModelRefs(session).messages[1]), null)
 })

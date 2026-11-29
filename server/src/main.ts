@@ -81,6 +81,9 @@ const start = async (): Promise<void> => {
     logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
   }
 
+  // 名字重名在这里就报错退出，早于建目录、打开会话数据库和清理沙箱容器
+  const registry = await createModelRegistry(config)
+
   // 目前只有一个默认用户，先把它的目录建出来
   try {
     await mkdir(userDir(config.dataDir), { recursive: true })
@@ -88,7 +91,6 @@ const start = async (): Promise<void> => {
     logger.info(`无法创建用户数据目录：${describe(error)}`)
   }
 
-  const registry = await createModelRegistry(config)
   const turns = createTurnRegistry()
   const sandbox = createSandbox(config)
   try {

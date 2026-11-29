@@ -7,7 +7,7 @@ import {
 import type { Api, Model, Models, ProviderStreams } from '@earendil-works/pi-ai'
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all'
 import type { ModelInfo, ModelsResponse } from '../../../shared/protocol.ts'
-import { ConfigError, type Config } from '../config.ts'
+import { ConfigError, type Config, type ProviderConfig } from '../config.ts'
 import { completeModel, sortThinkingLevels, type BuiltinModelLookup } from './defaults.ts'
 
 /** 把配置里的供应商注册进 pi-ai，并提供 /api/models 需要的数据。 */
@@ -23,8 +23,11 @@ export type ModelRegistry = {
   providers: ResolvedProvider[]
   /** 配置里出现过的密钥，用来从报错和日志里抹掉 */
   apiKeys: string[]
-  getModel: (provider: string, model: string) => Model<Api> | undefined
+  /** 按模型名找模型；名字在全部供应商里唯一 */
+  getModel: (name: string) => Model<Api> | undefined
   getProvider: (provider: string) => ResolvedProvider | undefined
+  /** 旧会话里的 `{ provider, id }` 换成模型现在的名字，不在配置里时返回 null */
+  resolveModelName: (provider: string, id: string) => string | null
   modelsResponse: () => Promise<ModelsResponse>
 }
 
@@ -79,12 +82,64 @@ const defaultLoadApi = (api: string): Promise<ProviderStreams> => {
 const buildModelInfo = (model: Model<Api>, available: boolean): ModelInfo => {
   const supported = getSupportedThinkingLevels(model)
   return {
-    provider: model.provider,
-    id: model.id,
     name: model.name,
     levels: sortThinkingLevels(supported),
     canDisable: supported.includes('off'),
     available,
+  }
+}
+
+type NamedPosition = { name: string; position: string }
+
+/** 每个重复的名字和它出现的位置，例如 `DeepSeek（providers[0]、providers[1]）`。 */
+const duplicateNames = (entries: readonly NamedPosition[]): string[] => {
+  const positions = new Map<string, string[]>()
+  for (const { name, position } of entries) {
+    const list = positions.get(name)
+    if (list === undefined) {
+      positions.set(name, [position])
+    } else {
+      list.push(position)
+    }
+  }
+  return [...positions.entries()]
+    .filter(([, list]) => list.length > 1)
+    .map(([name, list]) => `${name}（${list.join('、')}）`)
+}
+
+/**
+ * 名字是前端识别模型的唯一标识，所以供应商名和模型名都要在全部供应商里唯一。
+ * 检查在加载协议适配器、注册供应商之前做完，有重名就抛 ConfigError，后端不启动。
+ */
+const ensureUniqueNames = (
+  providers: readonly ProviderConfig[],
+  modelsByProvider: readonly (readonly Model<Api>[])[]
+): void => {
+  const providerDuplicates = duplicateNames(
+    providers.map((provider, index) => ({
+      name: provider.name || provider.id,
+      position: `providers[${index}]`,
+    }))
+  )
+  const modelDuplicates = duplicateNames(
+    modelsByProvider.flatMap((models, providerIndex) =>
+      models.map((model, modelIndex) => ({
+        name: model.name,
+        position: `providers[${providerIndex}].models[${modelIndex}]`,
+      }))
+    )
+  )
+  const problems: string[] = []
+  if (providerDuplicates.length > 0) {
+    problems.push(`供应商名重复：${providerDuplicates.join('，')}`)
+  }
+  if (modelDuplicates.length > 0) {
+    problems.push(`模型名重复：${modelDuplicates.join('，')}`)
+  }
+  if (problems.length > 0) {
+    throw new ConfigError(
+      `${problems.join('；')}。模型名要在全部供应商里唯一；同一个模型从两家供应商接入时，给其中一个写 name`
+    )
   }
 }
 
@@ -94,17 +149,24 @@ export const createModelRegistry = async (
 ): Promise<ModelRegistry> => {
   const lookupBuiltin = deps.lookupBuiltin ?? builtinLookup
   const loadApi = deps.loadApi ?? defaultLoadApi
+
+  // 先补全所有模型的名字并检查唯一。这一步是纯计算，通过了才加载协议适配器、注册供应商。
+  const modelsByProvider = config.providers.map((providerConfig) =>
+    providerConfig.models.map((model) => completeModel(providerConfig, model, lookupBuiltin))
+  )
+  ensureUniqueNames(config.providers, modelsByProvider)
+
   const credentials = new InMemoryCredentialStore()
   const registry = createModels({ credentials })
   const providers: ResolvedProvider[] = []
-  const index = new Map<string, Model<Api>>()
+  const byName = new Map<string, Model<Api>>()
+  const byLegacyId = new Map<string, Model<Api>>()
   const apiKeys: string[] = []
 
   for (let index_ = 0; index_ < config.providers.length; index_ += 1) {
     const providerConfig = config.providers[index_]
-    const models = providerConfig.models.map((model) =>
-      completeModel(providerConfig, model, lookupBuiltin)
-    )
+    const models = modelsByProvider[index_]
+    const providerName = providerConfig.name || providerConfig.id
     const apiMap: Partial<Record<string, ProviderStreams>> = {}
     for (const api of new Set(models.map((model) => model.api))) {
       if (!apiLoaders[api]) {
@@ -117,11 +179,11 @@ export const createModelRegistry = async (
     registry.setProvider(
       createProvider({
         id: providerConfig.id,
-        name: providerConfig.name,
+        name: providerName,
         baseUrl: providerConfig.baseUrl,
         auth: {
           apiKey: {
-            name: `${providerConfig.name} API key`,
+            name: `${providerName} API key`,
             resolve: async ({ credential }) =>
               credential?.key
                 ? { auth: { apiKey: credential.key }, source: 'config' as const }
@@ -139,12 +201,13 @@ export const createModelRegistry = async (
     }
     const resolved: ResolvedProvider = {
       id: providerConfig.id,
-      name: providerConfig.name,
+      name: providerName,
       models,
     }
     providers.push(resolved)
     for (const model of models) {
-      index.set(`${providerConfig.id}\u0000${model.id}`, model)
+      byName.set(model.name, model)
+      byLegacyId.set(`${providerConfig.id}\u0000${model.id}`, model)
     }
   }
 
@@ -159,8 +222,9 @@ export const createModelRegistry = async (
     models: registry,
     providers,
     apiKeys,
-    getModel: (provider, model) => index.get(`${provider}\u0000${model}`),
+    getModel: (name) => byName.get(name),
     getProvider: (provider) => providers.find((item) => item.id === provider),
+    resolveModelName: (provider, id) => byLegacyId.get(`${provider}\u0000${id}`)?.name ?? null,
     modelsResponse: async () => {
       const result: ModelsResponse = {
         providers: [],
@@ -171,7 +235,6 @@ export const createModelRegistry = async (
         const auth = await registry.checkAuth(provider.id)
         const available = auth !== undefined
         result.providers.push({
-          id: provider.id,
           name: provider.name,
           models: provider.models.map((model) => buildModelInfo(model, available)),
         })

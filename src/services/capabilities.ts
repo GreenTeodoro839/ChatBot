@@ -24,9 +24,10 @@ export const findModelInfo = (
   if (!models || !ref) {
     return null
   }
+  // 模型名在全部供应商里唯一，按名字找到就是它
   for (const provider of models.providers) {
-    const model = provider.models.find((item) => item.id === ref.id)
-    if (model && model.provider === ref.provider) {
+    const model = provider.models.find((item) => item.name === ref.name)
+    if (model) {
       return model
     }
   }
@@ -74,10 +75,10 @@ const reconcileDefaultModel = (models: ModelsResponse) => {
     }
     return
   }
-  if (current?.provider === selected.provider && current.id === selected.id) {
+  if (current?.name === selected.name) {
     return
   }
-  setDefaultModel({ provider: selected.provider, id: selected.id })
+  setDefaultModel({ name: selected.name })
 }
 
 let loadTask: Promise<void> | undefined

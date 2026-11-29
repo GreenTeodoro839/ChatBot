@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
 import type { ProviderStreams } from '@earendil-works/pi-ai'
-import type { ChatCommand, SessionSummary } from '../../shared/protocol.ts'
+import type { ChatCommand, ModelRef, SessionSummary } from '../../shared/protocol.ts'
 import type { AssistantMessage, Session, UserMessage } from '../../shared/session.ts'
 import { createTurnRegistry, type TurnRegistry } from '../src/chat/turns.ts'
 import type { Config } from '../src/config.ts'
@@ -122,7 +122,7 @@ const assistantMessage = (id: string, status: AssistantMessage['status']): Assis
   id,
   role: 'assistant',
   createdAt: 2,
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  model: { name: 'deepseek-flash' },
   thinking: false,
   search: false,
   replay: null,
@@ -171,7 +171,7 @@ const chatCommand = (sessionId: string): ChatCommand => ({
   op: 'send',
   sessionId,
   replyId: 'reply-1',
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  model: { name: 'DeepSeek V4.1 Flash' },
   reasoning: 'off',
   tools: { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },
@@ -279,6 +279,63 @@ test('GET：有进行中的一轮时不收尾', async () => {
       assert.equal(reply.status, 'streaming')
     }
     turns.remove(turnId)
+  })
+})
+
+const legacySession = (id: string): Session => ({
+  id,
+  title: '旧会话',
+  createdAt: 1000,
+  updatedAt: 2000,
+  rootMessageId: 'u1',
+  messages: [
+    { ...userMessage('u1', '问题'), parentId: null, selectedChildId: 'a1' },
+    {
+      ...assistantMessage('a1', 'done'),
+      parentId: 'u1',
+      model: { provider: 'deepseek', id: 'deepseek-flash' } as unknown as ModelRef,
+    },
+    {
+      ...assistantMessage('a2', 'done'),
+      parentId: 'u1',
+      model: { provider: 'gone', id: 'nope' } as unknown as ModelRef,
+    },
+    { ...assistantMessage('a3', 'done'), parentId: 'u1', model: null },
+  ],
+})
+
+const modelsOf = (session: Session): unknown[] =>
+  ['a1', 'a2', 'a3'].map((id) => {
+    const message = session.messages.find((item) => item.id === id)
+    return message?.role === 'assistant' ? message.model : undefined
+  })
+
+test('GET：旧会话的 model 换成名字，不在配置里的是 null，各个分支都换、库不变', async () => {
+  await withContext({}, async ({ app, sessions }) => {
+    sessions.save(legacySession('legacy'))
+    const before = JSON.parse(JSON.stringify(sessions.get('legacy'))) as unknown
+
+    const get = await app.request('/api/sessions/legacy', {}, fakeEnv)
+    assert.equal(get.status, 200)
+    const body = (await get.json()) as Session
+    assert.deepEqual(modelsOf(body), [{ name: 'deepseek-flash' }, null, null])
+    // 读完之后数据库里那一行没变，还是旧形状
+    assert.deepEqual(sessions.get('legacy'), before)
+  })
+})
+
+test('select：旧会话的 model 也换成名字', async () => {
+  await withContext({}, async ({ app, sessions }) => {
+    sessions.save(legacySession('legacy'))
+
+    const select = await app.request(
+      '/api/sessions/legacy/select',
+      jsonRequest('POST', { messageId: 'a2' }),
+      fakeEnv
+    )
+    assert.equal(select.status, 200)
+    const body = (await select.json()) as Session
+    assert.deepEqual(modelsOf(body), [{ name: 'deepseek-flash' }, null, null])
   })
 })
 
@@ -633,7 +690,7 @@ test(
 test('POST /api/chat：会话不存在 404，消息不在当前路径上 400，都不开流', async () => {
   await withContext({}, async ({ app, sessions, turns }) => {
     const base = {
-      model: { provider: 'deepseek', id: 'deepseek-flash' },
+      model: { name: 'deepseek-flash' },
       reasoning: 'off',
       tools: { web: false },
       client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },

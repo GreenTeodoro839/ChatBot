@@ -99,7 +99,7 @@ const consume = async (
   modelId: string,
   timeoutMs: number
 ): Promise<{ final: AssistantMessage; text: string }> => {
-  const model = registry.getModel('fake', modelId) as Model<Api>
+  const model = registry.getModel(modelId) as Model<Api>
   assert.ok(model)
   const stream = registry.models.streamSimple(
     model,

@@ -16,16 +16,16 @@ export const ModelPicker = () => {
   const selected = useSelectedModel()
   const groups: MenuGroup[] =
     models?.providers.map((provider) => ({
-      key: provider.id,
+      key: provider.name,
       label: provider.name,
       options: provider.models.map((model) => ({
-        key: `${model.provider}/${model.id}`,
+        key: model.name,
         label: model.name,
         icon: <IconModelOutline14 />,
         disabled: !model.available,
         description: model.available ? undefined : t('modelUnavailableReason'),
-        checked: selected?.provider === model.provider && selected.id === model.id,
-        onSelect: () => setDefaultModel({ provider: model.provider, id: model.id }),
+        checked: selected?.name === model.name,
+        onSelect: () => setDefaultModel({ name: model.name }),
       })),
     })) ?? []
 

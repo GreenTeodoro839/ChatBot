@@ -575,7 +575,7 @@ const chatCommand = (text: string, sessionId: string, replyId: string): ChatComm
   op: 'send',
   sessionId,
   replyId,
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  model: { name: 'DeepSeek V4.1 Flash' },
   reasoning: 'off',
   tools: { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' },

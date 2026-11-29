@@ -303,7 +303,7 @@ const createReply = (): AssistantMessage => {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: model ? { provider: model.provider, id: model.id } : null,
+    model: model ? { name: model.name } : null,
     thinking: thinkingState.reasoning !== 'off',
     search: search && models?.web.available === true,
     replay: null,

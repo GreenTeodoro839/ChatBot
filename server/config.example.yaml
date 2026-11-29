@@ -18,6 +18,10 @@ auth:
   # passwordEnv: CHATBOT_PASSWORD
 
 # 模型供应商列表。api 用 pi-ai 的协议 id，例如 anthropic-messages、openai-completions。
+# 供应商名和模型名要唯一，前端只按名字识别模型，见 doc/plan/23-model-names.md。
+# - 供应商不写 name 时用 id；模型不写 name 时用 pi-ai 内置目录里的名字，目录里没有就用 id。
+# - 模型名在全部供应商里唯一，不是只在同一个供应商里。同一个模型从两家供应商接入时，给其中一个写 name。
+# - 配出同名的供应商或模型时，后端报错退出、不启动，报错会列出重名的名字和配置里的位置。
 providers:
   - id: deepseek
     name: DeepSeek

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import type { Api, Model, ProviderStreams } from '@earendil-works/pi-ai'
-import type { Config, ProviderConfig } from '../src/config.ts'
+import { ConfigError, type Config, type ProviderConfig } from '../src/config.ts'
 import { completeModel, sortThinkingLevels } from '../src/providers/defaults.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 
@@ -157,8 +157,6 @@ test('/api/models 的档位、canDisable 和 available', async () => {
   assert.equal(response.providers.length, 2)
   const [deepseek, gateway] = response.providers
   assert.deepEqual(deepseek.models[0], {
-    provider: 'deepseek',
-    id: 'deepseek-flash',
     name: 'DeepSeek V4.1 Flash',
     levels: ['high', 'low', 'max'],
     canDisable: true,
@@ -199,14 +197,16 @@ test('配了搜索密钥时 web.available 为 true，搜索和读网页的密钥
   assert.ok(registry.apiKeys.includes('fetch-key'))
 })
 
-test('注册表按 provider 和 id 找到模型', async () => {
+test('注册表按名字找到模型', async () => {
   const registry = await createModelRegistry(
     config([provider({ models: [{ id: 'deepseek-flash' }] })]),
     { loadApi, lookupBuiltin: () => deepseekFlash }
   )
-  assert.equal(registry.getModel('deepseek', 'deepseek-flash')?.id, 'deepseek-flash')
-  assert.equal(registry.getModel('deepseek', 'nope'), undefined)
+  assert.equal(registry.getModel('DeepSeek V4.1 Flash')?.id, 'deepseek-flash')
+  assert.equal(registry.getModel('nope'), undefined)
   assert.equal(registry.getProvider('deepseek')?.name, 'DeepSeek')
+  assert.equal(registry.resolveModelName('deepseek', 'deepseek-flash'), 'DeepSeek V4.1 Flash')
+  assert.equal(registry.resolveModelName('deepseek', 'nope'), null)
 })
 
 test('不认识的 api 报配置错误', async () => {
@@ -216,5 +216,103 @@ test('不认识的 api 报配置错误', async () => {
       lookupBuiltin: () => undefined,
     }),
     /api 不认识/
+  )
+})
+
+/** 重名检查要在加载协议适配器之前失败。 */
+const expectDuplicate = async (
+  providers: ProviderConfig[],
+  pattern: RegExp,
+  lookupBuiltin: (providerId: string, modelId: string) => Model<Api> | undefined = () => undefined
+): Promise<void> => {
+  let loaded = 0
+  await assert.rejects(
+    createModelRegistry(config(providers), {
+      loadApi: async () => {
+        loaded += 1
+        return fakeApi
+      },
+      lookupBuiltin,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError)
+      assert.match(error.message, pattern)
+      return true
+    }
+  )
+  assert.equal(loaded, 0)
+}
+
+test('两个供应商显式写了同一个 name：报配置错误', async () => {
+  await expectDuplicate(
+    [
+      provider({ id: 'a', name: 'Same', models: [{ id: 'm1' }] }),
+      provider({ id: 'b', name: 'Same', models: [{ id: 'm2' }] }),
+    ],
+    /供应商名重复：Same（providers\[0\]、providers\[1\]）/
+  )
+})
+
+test('一个供应商写 name，另一个不写、用 id 补出来撞上：报配置错误', async () => {
+  await expectDuplicate(
+    [
+      provider({ id: 'a', name: 'shared', models: [{ id: 'm1' }] }),
+      provider({ id: 'shared', name: '', models: [{ id: 'm2' }] }),
+    ],
+    /供应商名重复：shared（providers\[0\]、providers\[1\]）/
+  )
+})
+
+test('同一个供应商里两个模型同名：报配置错误', async () => {
+  await expectDuplicate(
+    [
+      provider({
+        models: [
+          { id: 'm1', name: 'Same' },
+          { id: 'm2', name: 'Same' },
+        ],
+      }),
+    ],
+    /模型名重复：Same（providers\[0\]\.models\[0\]、providers\[0\]\.models\[1\]）/
+  )
+})
+
+test('一个模型写 name，另一个不写、名字从 id 补出来撞上：报配置错误', async () => {
+  await expectDuplicate(
+    [
+      provider({
+        models: [{ id: 'm1', name: 'Same' }, { id: 'Same' }],
+      }),
+    ],
+    /模型名重复：Same（providers\[0\]\.models\[0\]、providers\[0\]\.models\[1\]）/
+  )
+})
+
+test('两个供应商之间模型同名：报配置错误', async () => {
+  await expectDuplicate(
+    [
+      provider({ id: 'a', name: 'A', models: [{ id: 'm1', name: 'Same' }] }),
+      provider({ id: 'b', name: 'B', models: [{ id: 'm2', name: 'Same' }] }),
+    ],
+    /模型名重复：Same（providers\[0\]\.models\[0\]、providers\[1\]\.models\[0\]）/
+  )
+})
+
+test('套用内置目录的缺省名字之后才撞名：报配置错误', async () => {
+  // 两个不同的配置 id 都从内置目录抄到同一个名字
+  await expectDuplicate(
+    [
+      provider({ id: 'deepseek', models: [{ id: 'deepseek-flash' }] }),
+      provider({ id: 'gateway', name: 'Gateway', models: [{ id: 'alias' }] }),
+    ],
+    /模型名重复：DeepSeek V4\.1 Flash（providers\[0\]\.models\[0\]、providers\[1\]\.models\[0\]）/,
+    (providerId, modelId) =>
+      providerId === 'deepseek'
+        ? modelId === 'deepseek-flash'
+          ? deepseekFlash
+          : undefined
+        : modelId === 'alias'
+          ? deepseekFlash
+          : undefined
   )
 })

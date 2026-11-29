@@ -520,6 +520,35 @@ test('工作区下载：会话 id 不合法 400，工作区不存在 404 且不�
   }
 })
 
+test('GET /api/models 任何深度都没有 provider 或 id 这样的键', async () => {
+  const app = await makeApp()
+  const body = await (await app.request('/api/models', {}, fakeEnv)).json()
+  const keys = new Set<string>()
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        walk(item)
+      }
+      return
+    }
+    if (value === null || typeof value !== 'object') {
+      return
+    }
+    for (const [key, item] of Object.entries(value)) {
+      keys.add(key)
+      walk(item)
+    }
+  }
+  walk(body)
+  assert.equal(keys.has('provider'), false)
+  assert.equal(keys.has('id'), false)
+  const response = body as {
+    providers: { name: string; models: { name: string }[] }[]
+  }
+  assert.deepEqual(response.providers[0].name, 'Test')
+  assert.deepEqual(response.providers[0].models[0].name, 'test-model')
+})
+
 test('/api/models 不带沙箱可用性，也不去查 Docker', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {

@@ -354,8 +354,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 400, validation.message, 'bad_request')
     }
     const command = validation.command
-    const model = registry.getModel(command.model.provider, command.model.id)
-    const provider = registry.getProvider(command.model.provider)
+    const model = registry.getModel(command.model.name)
+    const provider = model === undefined ? undefined : registry.getProvider(model.provider)
 
     // 先占住会话再开流：同一个会话已经有一轮在生成时，409 是普通的 HTTP 状态码
     const turnId = randomUUID()
@@ -366,7 +366,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     // 操作在开流之前应用并写一次盘：提问在生成开始之前就已经存下。
     let applied: ReturnType<typeof applyChatCommand>
     try {
-      applied = applyChatCommand(sessions, command, now())
+      applied = applyChatCommand(sessions, command, now(), registry.resolveModelName)
     } catch (error) {
       turns.remove(turnId)
       throw error
@@ -440,7 +440,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({
               type: 'error',
               kind: 'model_not_found',
-              message: `模型 ${command.model.provider}/${command.model.id} 不在模型列表里`,
+              message: `模型 ${command.model.name} 不在模型列表里`,
             })
             return
           }
@@ -804,6 +804,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     turns,
     manager,
     logger,
+    resolveModel: registry.resolveModelName,
     bodyLimit,
     now,
   })

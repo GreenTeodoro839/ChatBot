@@ -37,7 +37,7 @@ const validCommand = (): ChatCommand => ({
   op: 'send',
   sessionId: 'session-1',
   replyId: 'reply-1',
-  model: { provider: 'deepseek', id: 'deepseek-flash' },
+  model: { name: 'DeepSeek V4.1 Flash' },
   reasoning: 'high',
   tools: { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },
