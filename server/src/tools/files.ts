@@ -280,7 +280,7 @@ export const writeFileTool: ChatTool = {
 export const createSandboxTool: ChatTool = {
   name: 'create_sandbox',
   description:
-    '创建沙箱。要用代码分析数据、处理文件或画图时先调用它，它返回工作区说明，之后才能使用 bash 等工具。',
+    '创建用来运行代码的沙箱。只在必须实际执行代码或命令时调用：精确统计或计算、画图、读取 PDF 或 Office 文件。阅读和总结文字内容用不到它。',
   parameters: {
     type: 'object',
     properties: {},

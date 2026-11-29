@@ -418,6 +418,11 @@ test('附件：文本直接放进用户消息，前后用带文件名的包装',
   const text = user.role === 'user' ? String(user.content) : ''
   assert.match(text, /^看看这个\n\n<file name="报告\.csv">\na,b\n+<\/file>/)
   assert.match(text, /附件 x\.txt 的内容不可用/)
+  assert.equal(
+    text.match(/以上文件的内容已经完整给出，可以直接阅读；阅读、总结、解释时不要创建沙箱。/g)
+      ?.length,
+    1
+  )
   assert.equal(text.includes('create_sandbox'), false)
 })
 
@@ -472,6 +477,13 @@ test('历史轮次里的附件也内联，按历史到本次提问的顺序用�
   assert.equal(context.messages.length, 3)
   assert.match(String(context.messages[0].content), /旧内容/)
   assert.match(String(context.messages[2].content), /新内容/)
+  // 历史轮次和本次提问的内联文件后面都带提醒
+  assert.equal(
+    [0, 2].filter((index) =>
+      String(context.messages[index].content).includes('以上文件的内容已经完整给出，可以直接阅读')
+    ).length,
+    2
+  )
 })
 
 test('图片：支持图片的模型拿到图片块，其余模型拿到占位说明', async () => {

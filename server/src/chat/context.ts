@@ -162,6 +162,10 @@ const escapeAttribute = (text: string): string =>
 const inlineWrapper = (name: string, text: string): string =>
   `<file name="${escapeAttribute(name)}">\n${text}\n</file>`
 
+/** 内联文件之后的一句提醒，避免模型把「读文件」当成需要沙箱的工作。 */
+const INLINE_FILE_NOTE =
+  '（以上文件的内容已经完整给出，可以直接阅读；阅读、总结、解释时不要创建沙箱。）'
+
 /** 没有回答的历史请求：保留提问，但说明不要再主动做一遍。 */
 const UNANSWERED_NOTE = '[这条请求没有得到回答（已停止或出错），不要主动重做，除非用户要求]'
 
@@ -222,6 +226,7 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
       parts.push(question.text)
     }
     const images: ImageContent[] = []
+    let inlined = false
 
     for (const file of question.files) {
       const stored = await readStored(file.fileId)
@@ -237,9 +242,13 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
       ) {
         parts.push(inlineWrapper(name, stored.data.toString('utf8')))
         inlineUsed += stored.data.length
+        inlined = true
       } else {
         parts.push(fileNotice(name, sandboxMode))
       }
+    }
+    if (inlined) {
+      parts.push(INLINE_FILE_NOTE)
     }
 
     for (const image of question.images) {

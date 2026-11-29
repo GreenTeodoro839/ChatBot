@@ -13,7 +13,7 @@ export const SANDBOX_PROMPT = [
 
 /** 提示模式的一句话。只说要先创建沙箱，不描述其余工具。 */
 export const SANDBOX_HINT =
-  '需要运行代码或命令才能完成时（分析数据、处理文件、画图等），先调用 create_sandbox 创建沙箱，它会返回工作区说明；只凭文字就能回答时不用创建。'
+  '只有必须实际运行代码才能完成时（精确统计或计算、画图、处理 PDF、Office、压缩包这类不能用文字读取的文件），先调用 create_sandbox 创建沙箱，它会返回工作区说明。阅读、总结、解释、翻译、改写，以及凭消息里已有的文件内容回答问题，都直接回答，不要创建沙箱。'
 
 const takeHead = (text: string, maxBytes: number): string => {
   let used = 0

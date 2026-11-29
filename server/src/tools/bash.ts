@@ -46,7 +46,7 @@ const parseTimeout = (value: unknown): number | null => {
 
 export const bashTool: ChatTool = {
   name: 'bash',
-  description: '在沙箱里运行 bash 命令，返回输出。每次调用都是新的 shell。',
+  description: '在沙箱里运行 bash 命令，输出会实时显示给用户。每次调用都是新的 shell。',
   parameters: {
     type: 'object',
     properties: {
