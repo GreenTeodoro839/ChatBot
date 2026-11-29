@@ -24,5 +24,6 @@
 | [plan/19-backend-sessions.md](plan/19-backend-sessions.md)   | 对话由后端掌管：只传操作、断开不中止、接上实时输出           | 改聊天流程、流的处理或保存时机时   |
 | [plan/20-verification.md](plan/20-verification.md)           | 整体验证清单                                                 | 每个里程碑结束时，以及全部完成后   |
 | [plan/21-risks.md](plan/21-risks.md)                         | 已知风险和应对                                               | 实现中碰到对应问题时               |
+| [plan/22-session-url.md](plan/22-session-url.md)             | 会话地址 `/s/<id>`、返回/前进和地址同步                      | 改路由、切换会话或处理返回/前进时  |
 
 里程碑依次是 M0、M1、M2、M3、M4、M5、M6，每个单独可验证。工作方式、测试规则和代码约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
