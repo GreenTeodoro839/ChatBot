@@ -223,9 +223,10 @@ const refreshSessionSummaries = async () => {
 
 /**
  * 从后端重新读一份会话；这是流的最终结果，也是切换版本后的权威状态。
- * 读到 404 说明会话已在别处删除。
+ * 返回 null 表示服务器上没有这份会话（404，已经在别处删除或从未建立）；
+ * 返回 undefined 表示这次读取失败，调用方沿用原来的兜底。
  */
-const refreshSession = async (sessionId: string): Promise<Session | undefined> => {
+const refreshSession = async (sessionId: string): Promise<Session | null | undefined> => {
   const epoch = historyEpoch
   let loaded: Session | undefined
   try {
@@ -239,7 +240,7 @@ const refreshSession = async (sessionId: string): Promise<Session | undefined> =
   }
   if (!loaded) {
     dropSession(sessionId)
-    return undefined
+    return null
   }
   const session = normalizeSession(loaded)
   touchSession(sessionId)
@@ -386,6 +387,8 @@ const followTurn = async (
   let terminal: 'done' | 'error' | null = null
   /** 这次连接有没有收到 start；附加的流在收到 start 之前关掉时直接重读会话。 */
   let started = false
+  /** 这一轮所有连接里有没有收到过 start；没收到说明后端可能根本没受理操作。 */
+  let everStarted = false
   /** 这次连接是不是接上的一轮（而不是发操作的那条流）。 */
   let attached = false
   const flush = () => {
@@ -408,6 +411,7 @@ const followTurn = async (
     for await (const event of events) {
       if (event.type === 'start') {
         started = true
+        everStarted = true
         stream.turnId = event.turnId
       } else if (event.type === 'title') {
         const title = event.title.trim()
@@ -506,8 +510,25 @@ const followTurn = async (
       updateReply(sessionId, settleReply(reply, 'stopped', Date.now()))
     } else {
       // 流结束以后以服务器上的会话为准。
+      // refreshSession 在 404 时会 dropSession 并中止控制器，先记下此刻是不是用户中止的。
+      const wasAborted = controller.signal.aborted
       const loaded = await refreshSession(sessionId)
-      if (!loaded && getSession(sessionId)) {
+      // 操作刚开始就被切断、所有连接都没收到 start，重读后又找不到那条占位回复：
+      // 后端没有受理这次操作，撤掉本地改动并给出提示。
+      const replyId = command?.replyId
+      const unapplied =
+        replyId !== undefined &&
+        !everStarted &&
+        (outcome === 'missing' || outcome === 'cut') &&
+        !stream.stopping &&
+        !wasAborted
+      if (
+        unapplied &&
+        (loaded === null ||
+          (loaded !== undefined && !loaded.messages.some((message) => message.id === replyId)))
+      ) {
+        onRejected?.()
+      } else if (!loaded && getSession(sessionId)) {
         if (terminal === 'error') {
           // consume 已经写入了错误类型和文案，重读失败时保留它。
           updateReply(sessionId, reply)
