@@ -34,6 +34,7 @@ import { generateTitle } from '../chat/title.ts'
 import type { TurnRegistry, TurnViewer } from '../chat/turns.ts'
 import { validateChatCommand } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
+import { createMemoryStore, type MemoryStore } from '../memory/store.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
 import {
   isSessionId,
@@ -50,6 +51,7 @@ import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.t
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
+import { registerMemoryRoutes } from './memory.ts'
 import type { AppEnv } from './origin.ts'
 import { clientAddress, isSameOrigin, isSecureRequest } from './origin.ts'
 import { jsonError } from './responses.ts'
@@ -77,6 +79,8 @@ export type AppDeps = {
   sandboxAvailability?: SandboxAvailability
   /** 会话存储；不传时按用户数据目录打开 chat.db（测试里注入自己的实例以便关闭） */
   sessions?: SessionStore
+  /** 用户记忆存储；不传时用用户数据目录下的 memory/memory.json */
+  memory?: MemoryStore
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -187,6 +191,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const user = userDir(config.dataDir)
   const store = createFileStore(user)
   const sessions = deps.sessions ?? createSessionStore(user)
+  const memory =
+    deps.memory ??
+    createMemoryStore(user, {
+      log: (message) => logger.error(message),
+      now,
+    })
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
   // 这样构建镜像之后不用重启服务。
@@ -503,6 +513,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             }
             turnStartedAt = now()
           }
+          // 每轮开始时读一次最新的记忆，放进系统提示词；读不出来时当作没有记忆，不影响这一轮
+          const memoryEntries = await memory.list()
           const context = await buildContext({
             history,
             question,
@@ -514,6 +526,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             // 沙箱不可用时系统提示词里写明原因，由模型转告用户；有沙箱在用时不提
             ...(status.available ? {} : { sandboxUnavailable: status.reason }),
             files: { get: (id) => store.get(id) },
+            memory: { entries: memoryEntries, timeZone: command.client.timeZone },
             now,
           })
           const sandbox: LoopSandbox | undefined =
@@ -794,6 +807,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     bodyLimit,
     now,
   })
+
+  registerMemoryRoutes(app, { memory, bodyLimit })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))
   app.all('/api/*', (c) => jsonError(c, 404, 'Not Found'))

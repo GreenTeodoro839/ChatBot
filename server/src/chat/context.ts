@@ -8,7 +8,7 @@ import type {
   TextContent,
   Usage,
 } from '@earendil-works/pi-ai'
-import type { ChatQuestion, ChatTurn, ReplayItem } from '../../../shared/protocol.ts'
+import type { ChatQuestion, ChatTurn, MemoryEntry, ReplayItem } from '../../../shared/protocol.ts'
 import type { SandboxUnavailableReason } from '../sandbox/types.ts'
 import type { StoredFile } from '../storage/files.ts'
 import { uploadPaths, type NamedUpload } from '../storage/workspace.ts'
@@ -113,9 +113,46 @@ export const historyUsesSandbox = (history: ChatTurn[]): boolean =>
     (turn) => turn.assistant?.replay != null && replayToolFamilies(turn.assistant.replay).sandbox
   )
 
+/** 这一轮要注入的用户记忆和客户端时区。 */
+export type PromptMemory = {
+  entries: readonly MemoryEntry[]
+  /** 客户端时区；没有或不合法时按 UTC 标日期 */
+  timeZone?: string
+}
+
+const memoryDateFormatter = (timeZone?: string): Intl.DateTimeFormat => {
+  const options: Intl.DateTimeFormatOptions = {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }
+  if (timeZone !== undefined && timeZone !== '') {
+    try {
+      return new Intl.DateTimeFormat('en-US', { ...options, timeZone })
+    } catch {
+      // 时区不合法时退回 UTC
+    }
+  }
+  return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' })
+}
+
+/** 一条记忆的日期：updatedAt 在客户端时区里的 YYYY-MM-DD。 */
+export const formatMemoryDate = (at: number, timeZone?: string): string => {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  const parts = memoryDateFormatter(timeZone).formatToParts(date)
+  const value = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? ''
+  return `${value('year')}-${value('month')}-${value('day')}`
+}
+
 /**
- * 从简：一句身份（模型名和提供方），联网开或关的说明，沙箱模式的说明，再加上前端算好的 reminder。
+ * 从简：一句身份（模型名和提供方），有记忆时跟在后面的「关于用户」，联网开或关的说明，
+ * 沙箱模式的说明，再加上前端算好的 reminder。
  * `unavailable` 只在沙箱确实不可用（Docker 或镜像）时给；没有沙箱在用时保持 undefined，提示词里不提这件事。
+ * `memory` 为空时整节省略，输出和没有记忆功能时逐字节相同。
  */
 export const buildSystemPrompt = (
   model: string,
@@ -124,10 +161,21 @@ export const buildSystemPrompt = (
   webTools?: boolean,
   searchedBefore = false,
   sandbox: SandboxMode = 'off',
-  unavailable?: SandboxUnavailableReason
+  unavailable?: SandboxUnavailableReason,
+  memory?: PromptMemory
 ): string => {
   const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const lines = [identity]
+  if (memory !== undefined && memory.entries.length > 0) {
+    lines.push(
+      [
+        '关于用户：',
+        ...memory.entries.map(
+          (entry) => `- ${formatMemoryDate(entry.updatedAt, memory.timeZone)} ${entry.text}`
+        ),
+      ].join('\n')
+    )
+  }
   if (webTools === true) {
     lines.push(WEB_TOOLS_PROMPT)
   } else if (webTools === false) {
@@ -210,6 +258,8 @@ export type ContextInput = {
   sandbox?: SandboxMode
   /** 沙箱不可用的原因；只有沙箱确实不可用（Docker 或镜像）时给，提示词里写明原因 */
   sandboxUnavailable?: SandboxUnavailableReason
+  /** 这一轮注入的用户记忆；没有条目时省略，系统提示词保持原样 */
+  memory?: PromptMemory
   /** 读附件用的存储。不传时附件只按文件名提到。 */
   files?: { get: (id: string) => Promise<StoredFile | null> }
   now?: () => number
@@ -375,7 +425,8 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
       input.web,
       usedWebToolsBefore,
       sandboxMode,
-      input.sandboxUnavailable
+      input.sandboxUnavailable,
+      input.memory
     ),
     messages,
   }
