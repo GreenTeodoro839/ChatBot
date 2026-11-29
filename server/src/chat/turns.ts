@@ -55,6 +55,8 @@ type Turn = {
   /** 已经发出的事件，终止事件在最后单独发，不重复放进缓冲 */
   events: ChatEvent[]
   viewers: Set<TurnViewer>
+  /** 正在收尾：不再接受新的观看者，免得它收不到终止事件 */
+  ending: boolean
 }
 
 export const createTurnRegistry = (): TurnRegistry => {
@@ -94,6 +96,7 @@ export const createTurnRegistry = (): TurnRegistry => {
         finish,
         events: [],
         viewers: new Set(),
+        ending: false,
       })
       const ids = bySession.get(sessionId)
       if (ids === undefined) {
@@ -148,7 +151,10 @@ export const createTurnRegistry = (): TurnRegistry => {
         return null
       }
       for (const turnId of ids) {
-        return turnId
+        const turn = turns.get(turnId)
+        if (turn !== undefined && !turn.ending) {
+          return turnId
+        }
       }
       return null
     },
@@ -177,7 +183,7 @@ export const createTurnRegistry = (): TurnRegistry => {
     },
     attach: (turnId, viewer) => {
       const turn = turns.get(turnId)
-      if (!turn) {
+      if (!turn || turn.ending) {
         return false
       }
       const snapshot = [...turn.events]
@@ -196,6 +202,7 @@ export const createTurnRegistry = (): TurnRegistry => {
       if (!turn) {
         return
       }
+      turn.ending = true
       const pending: Promise<void>[] = []
       if (terminal !== null) {
         for (const viewer of turn.viewers) {

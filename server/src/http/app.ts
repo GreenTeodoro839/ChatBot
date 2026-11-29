@@ -351,7 +351,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 409, '这个会话正在生成回复')
     }
     // 操作在开流之前应用并写一次盘：提问在生成开始之前就已经存下。
-    const applied = applyChatCommand(sessions, command, now())
+    let applied: ReturnType<typeof applyChatCommand>
+    try {
+      applied = applyChatCommand(sessions, command, now())
+    } catch (error) {
+      turns.remove(turnId)
+      throw error
+    }
     if (!applied.ok) {
       turns.remove(turnId)
       return jsonError(
