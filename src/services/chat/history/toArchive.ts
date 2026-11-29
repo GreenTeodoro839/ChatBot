@@ -162,6 +162,8 @@ const toolPartFragments = (tool: ToolPart): Fragment[] => {
     ]
   }
   if (tool.tool !== 'web_fetch') {
+    // 沙箱工具（bash、list_dir、read_file、write_file、create_sandbox）在归档格式里没有对应片段。
+    // 命令和输出无法忠实还原，导出时丢弃这些步骤，正文照常保留；导入端不需要新的映射。
     return []
   }
   // 成功后 pages[0].url 已经去掉片段，与后端登记来源的网址一致；失败时退回调用参数。
