@@ -80,10 +80,10 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
 }
 
 /**
- * 先传新附件，再整份保存会话，返回服务器上的新版本号。
+ * 先传新附件，再整份保存会话；成功后把版本号换成服务器给的新值。
  * 版本号对不上时抛出 412 的 ApiError，调用方决定重读还是强制保存。
  */
-export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<number> => {
+export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const names = files.length > 0 ? fileNames(session) : undefined
   for (const file of files) {
     await putFile(filePath(file.id), file.blob, names?.get(file.id) ?? file.id)
@@ -95,7 +95,6 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   })
   const { rev } = (await response.json()) as SaveSessionResponse
   revs.set(session.id, rev)
-  return rev
 }
 
 /**
