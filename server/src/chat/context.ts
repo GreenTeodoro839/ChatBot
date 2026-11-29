@@ -136,17 +136,24 @@ const memoryDateFormatter = (timeZone?: string): Intl.DateTimeFormat => {
   return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' })
 }
 
-/** 一条记忆的日期：updatedAt 在客户端时区里的 YYYY-MM-DD。 */
-export const formatMemoryDate = (at: number, timeZone?: string): string => {
+const formatWith = (formatter: Intl.DateTimeFormat, at: number): string => {
   const date = new Date(at)
   if (Number.isNaN(date.getTime())) {
     return ''
   }
-  const parts = memoryDateFormatter(timeZone).formatToParts(date)
+  const parts = formatter.formatToParts(date)
   const value = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((part) => part.type === type)?.value ?? ''
   return `${value('year')}-${value('month')}-${value('day')}`
 }
+
+/** 一条记忆的日期：updatedAt 在客户端时区里的 YYYY-MM-DD。 */
+export const formatMemoryDate = (at: number, timeZone?: string): string =>
+  formatWith(memoryDateFormatter(timeZone), at)
+
+/** 记忆一条占一行：正文里的换行和制表符换成单个空格，不破坏这一节的格式。 */
+const memoryLine = (formatter: Intl.DateTimeFormat, entry: MemoryEntry): string =>
+  `- ${formatWith(formatter, entry.updatedAt)} ${entry.text.replace(/[\r\n\t\u2028\u2029]+/g, ' ')}`
 
 /**
  * 从简：一句身份（模型名和提供方），有记忆时跟在后面的「关于用户」，联网开或关的说明，
@@ -167,13 +174,10 @@ export const buildSystemPrompt = (
   const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const lines = [identity]
   if (memory !== undefined && memory.entries.length > 0) {
+    // 一次请求里的所有条目共用一个格式化器
+    const formatter = memoryDateFormatter(memory.timeZone)
     lines.push(
-      [
-        '关于用户：',
-        ...memory.entries.map(
-          (entry) => `- ${formatMemoryDate(entry.updatedAt, memory.timeZone)} ${entry.text}`
-        ),
-      ].join('\n')
+      ['关于用户：', ...memory.entries.map((entry) => memoryLine(formatter, entry))].join('\n')
     )
   }
   if (webTools === true) {

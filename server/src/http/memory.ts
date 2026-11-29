@@ -18,17 +18,24 @@ export type MemoryRoutesDeps = {
   bodyLimit?: number
 }
 
-const FAILURE_MESSAGES: Record<MemoryFailure, string> = {
+const BAD_REQUEST_MESSAGES: Record<'empty' | 'too_long' | 'too_many', string> = {
   empty: '记忆不能为空',
   too_long: `一条记忆最多 ${MAX_MEMORY_TEXT} 个字符`,
   too_many: `最多保存 ${MAX_MEMORY_ENTRIES} 条记忆`,
-  not_found: '记忆不存在',
 }
 
-const failureResponse = (c: Context<AppEnv>, reason: MemoryFailure): Response =>
-  reason === 'not_found'
-    ? jsonError(c, 404, FAILURE_MESSAGES.not_found)
-    : jsonError(c, 400, FAILURE_MESSAGES[reason], 'bad_request')
+const failureResponse = (c: Context<AppEnv>, reason: MemoryFailure): Response => {
+  if (reason === 'not_found') {
+    return jsonError(c, 404, '记忆不存在')
+  }
+  if (reason === 'broken') {
+    return jsonError(c, 500, '记忆文件读不出来，没有写入', 'internal')
+  }
+  if (reason === 'write_failed') {
+    return jsonError(c, 500, '保存记忆失败', 'internal')
+  }
+  return jsonError(c, 400, BAD_REQUEST_MESSAGES[reason], 'bad_request')
+}
 
 /** 请求体必须是 { text: string }，空白的文字留给存储按去掉空白后的结果判断。 */
 const readTextBody = async (
@@ -88,9 +95,12 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     return c.json(response)
   })
 
-  // 这条记忆已经不在时也返回 204
+  // 这条记忆已经不在时也返回 204；文件坏了或写不进去时 500
   app.delete('/api/memory/:id', async (c) => {
-    await memory.remove(c.req.param('id'))
+    const result = await memory.remove(c.req.param('id'))
+    if (!result.ok) {
+      return failureResponse(c, result.reason)
+    }
     return c.body(null, 204)
   })
 }

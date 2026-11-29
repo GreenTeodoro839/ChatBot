@@ -16,6 +16,7 @@ import {
   MAX_MEMORY_ENTRIES,
   MAX_MEMORY_TEXT,
   MEMORY_FILE,
+  type MemoryStore,
 } from '../src/memory/store.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { userDir } from '../src/storage/files.ts'
@@ -218,6 +219,24 @@ test('记忆存储：文件读不出来或内容不合法时当作没有记忆�
   }
 })
 
+test('记忆存储：文件坏了时写接口拒绝写入，原文件逐字节不变', async () => {
+  for (const content of ['{oops', '{"entries":{}}']) {
+    const root = makeTempDir()
+    mkdirSync(memoryDirOf(root), { recursive: true })
+    writeFileSync(memoryFileOf(root), content)
+    const logs: string[] = []
+    const store = createMemoryStore(root, { log: (message) => logs.push(message) })
+
+    assert.deepEqual(await store.list(), [])
+    assert.equal(logs.length, 1)
+    assert.deepEqual(await store.add('新记忆'), { ok: false, reason: 'broken' })
+    assert.deepEqual(await store.update('abc', '改'), { ok: false, reason: 'broken' })
+    assert.deepEqual(await store.remove('abc'), { ok: false, reason: 'broken' })
+    // 写接口不能拿空内容把用户的文件盖掉
+    assert.equal(readFileSync(memoryFileOf(root), 'utf8'), content)
+  }
+})
+
 /* ---------- 接口 ---------- */
 
 const makeConfig = (dataDir: string, baseUrl = 'http://127.0.0.1:1'): Config => ({
@@ -249,7 +268,7 @@ const withMemoryApp = async (
     dataDir: string
     store: ReturnType<typeof createMemoryStore>
   }) => Promise<void>,
-  options: { realApi?: boolean } = {}
+  options: { realApi?: boolean; memory?: MemoryStore } = {}
 ): Promise<void> => {
   const dataDir = makeTempDir()
   const config = makeConfig(dataDir, baseUrl)
@@ -262,10 +281,12 @@ const withMemoryApp = async (
         })
   const sessions = createSessionStore(userDir(dataDir))
   let clock = 1_700_000_000_000
-  const store = createMemoryStore(userDir(dataDir), {
-    now: () => (clock += 1000),
-    log: () => undefined,
-  })
+  const store =
+    options.memory ??
+    createMemoryStore(userDir(dataDir), {
+      now: () => (clock += 1000),
+      log: () => undefined,
+    })
   const app = createApp({
     config,
     registry,
@@ -402,6 +423,60 @@ test('记忆接口：不合法输入 400，未知 id 404，超过上限 400', as
   })
 })
 
+test('记忆接口：文件坏了时写接口 500 且不覆盖，GET 仍然是空列表', async () => {
+  await withMemoryApp('http://127.0.0.1:1', async ({ app, dataDir }) => {
+    const dir = path.join(userDir(dataDir), 'memory')
+    const file = path.join(dir, 'memory.json')
+    for (const content of ['{oops', '{"entries":{}}']) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(file, content)
+
+      const listed = await app.request('/api/memory', {}, fakeEnv)
+      assert.equal(listed.status, 200)
+      assert.deepEqual(await listed.json(), { entries: [] })
+
+      const responses = [
+        await app.request('/api/memory', jsonRequest('POST', { text: '新记忆' }), fakeEnv),
+        await app.request('/api/memory/abc', jsonRequest('PATCH', { text: '改' }), fakeEnv),
+        await app.request('/api/memory/abc', { method: 'DELETE' }, fakeEnv),
+      ]
+      for (const response of responses) {
+        assert.equal(response.status, 500)
+        assert.deepEqual(await response.json(), {
+          error: { kind: 'internal', message: '记忆文件读不出来，没有写入' },
+        })
+      }
+      assert.equal(readFileSync(file, 'utf8'), content)
+    }
+  })
+})
+
+test('记忆接口：写盘失败时 500「保存记忆失败」', async () => {
+  const failing: MemoryStore = {
+    list: async () => [],
+    add: async () => ({ ok: false, reason: 'write_failed' }),
+    update: async () => ({ ok: false, reason: 'write_failed' }),
+    remove: async () => ({ ok: false, reason: 'write_failed' }),
+  }
+  await withMemoryApp(
+    'http://127.0.0.1:1',
+    async ({ app }) => {
+      const responses = [
+        await app.request('/api/memory', jsonRequest('POST', { text: '一条' }), fakeEnv),
+        await app.request('/api/memory/a', jsonRequest('PATCH', { text: '改' }), fakeEnv),
+        await app.request('/api/memory/a', { method: 'DELETE' }, fakeEnv),
+      ]
+      for (const response of responses) {
+        assert.equal(response.status, 500)
+        assert.deepEqual(await response.json(), {
+          error: { kind: 'internal', message: '保存记忆失败' },
+        })
+      }
+    },
+    { memory: failing }
+  )
+})
+
 /* ---------- 注入 ---------- */
 
 test('系统提示词：有记忆时在身份后面加「关于用户」，一条一行，排在联网和沙箱之前', () => {
@@ -440,6 +515,19 @@ test('系统提示词：记忆的日期按客户端时区，缺省或不合法�
     entries: [entry('在做 STM32F429 的项目', at)],
   })
   assert.equal(prompt.includes('- 2026-11-28 在做 STM32F429 的项目'), true)
+})
+
+test('系统提示词：记忆正文里的换行和制表符换成空格，一条仍占一行', () => {
+  const at = Date.UTC(2026, 10, 28, 16, 30)
+  const prompt = buildSystemPrompt('M', 'P', '', false, false, 'off', undefined, {
+    entries: [entry('第一行\n第二行\r\n第三行\t结束\u2028最后', at)],
+    timeZone: 'Asia/Shanghai',
+  })
+  // 标题后面就是这一条，没有再拆成多行
+  assert.deepEqual(prompt.split('\n').slice(1, 3), [
+    '关于用户：',
+    '- 2026-11-29 第一行 第二行 第三行 结束 最后',
+  ])
 })
 
 test('系统提示词：没有记忆时和改动前逐字节相同', () => {
@@ -540,6 +628,38 @@ test('端到端：添加记忆后系统提示词带上这一节，删掉后和�
 
         const after = await ask('第三问', 3)
         assert.equal(after, before)
+      },
+      { realApi: true }
+    )
+  } finally {
+    await upstream.close()
+  }
+})
+
+test('端到端：文件坏了时聊天照常，系统提示词里没有「关于用户」', async () => {
+  const upstream = await startFakeUpstream(async ({ res }) => {
+    await replyWithText(res, { model: 'deepseek-flash', text: '好。', parts: 1 })
+  })
+  try {
+    await withMemoryApp(
+      upstream.url,
+      async ({ app, dataDir }) => {
+        const dir = path.join(userDir(dataDir), 'memory')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(path.join(dir, 'memory.json'), '{oops')
+
+        const response = await app.request(
+          '/api/chat',
+          jsonRequest('POST', chatCommand('你好', 'broken-e2e', 'broken-reply')),
+          fakeEnv
+        )
+        assert.equal(response.status, 200)
+        await response.text()
+        const body = upstream.requests.at(-1)?.body
+        assert.ok(body)
+        assert.equal(systemText(body).includes('关于用户'), false)
+        // 文件没被这一轮或别的读操作改掉
+        assert.equal(readFileSync(path.join(dir, 'memory.json'), 'utf8'), '{oops')
       },
       { realApi: true }
     )
