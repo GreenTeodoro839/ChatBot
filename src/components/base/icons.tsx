@@ -584,3 +584,59 @@ export const IconCodeOutline14 = () => (
     />
   </svg>
 )
+
+export const IconTerminalOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect
+      x="1.65"
+      y="2.65"
+      width="12.7"
+      height="10.7"
+      rx="2"
+      stroke="currentColor"
+      strokeWidth="1.3"
+    />
+    <path
+      d="M4.6 5.9L6.7 8L4.6 10.1M8.6 10.3H11.4"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
+export const IconFileOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M9.1 1.65H4.4C3.85 1.65 3.4 2.1 3.4 2.65V13.35C3.4 13.9 3.85 14.35 4.4 14.35H11.6C12.15 14.35 12.6 13.9 12.6 13.35V5.15L9.1 1.65Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M9 1.9V5.15H12.35M5.6 8.2H10.4M5.6 10.7H10.4"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
+export const IconSandboxOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M8 1.5L14 4.75V11.25L8 14.5L2 11.25V4.75L8 1.5Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2.2 4.85L8 8L13.8 4.85M8 8V14.3"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+)

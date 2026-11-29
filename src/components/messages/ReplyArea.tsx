@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -8,10 +8,13 @@ import {
   IconChevronRightOutline14,
   IconCheckedOutline14,
   IconCloseFill14,
+  IconFileOutline16,
   IconLinkOutline16,
   IconRightUpOutline14,
+  IconSandboxOutline16,
   IconSearchOutline16,
   IconSearchWarningOutline16,
+  IconTerminalOutline16,
   IconThinkOutline16,
 } from '../base/icons.js'
 import { stripCitationMentions, stripPartialCitation } from '../../services/chat/citations.js'
@@ -20,11 +23,14 @@ import {
   getAreaTitle,
   isDeepSearchKind,
   isImageSearchKind,
+  type CommandStep,
+  type FileStep,
   type FindStep,
   type OpenStep,
   type PageItem,
   type ReadLinkStep,
   type ReplyView,
+  type SandboxStep,
   type SearchStep,
   type Source,
   type Step,
@@ -106,7 +112,12 @@ export const ReplyArea = memo(function ReplyArea({
 })
 
 const stepKey = (step: Step, index: number) =>
-  step.type === 'thinking' || step.type === 'text' || step.type === 'search'
+  step.type === 'thinking' ||
+  step.type === 'text' ||
+  step.type === 'search' ||
+  step.type === 'command' ||
+  step.type === 'file' ||
+  step.type === 'sandbox'
     ? step.key
     : `${step.type}-${index}`
 
@@ -161,6 +172,12 @@ const StepItem = ({
       return <FindRow step={step} isLast={isLast} />
     case 'read_link':
       return <ReadLinkRow step={step} isLast={isLast} />
+    case 'command':
+      return <CommandRow step={step} isLast={isLast} />
+    case 'file':
+      return <FileRow step={step} isLast={isLast} />
+    case 'sandbox':
+      return <SandboxRow step={step} isLast={isLast} />
     default:
       return null
   }
@@ -278,6 +295,135 @@ const ToolRow = ({
     <div className={styles.toolBody}>{children}</div>
   </div>
 )
+
+/** 命令标签只显示首行，完整命令放在悬停提示里 */
+const firstLine = (command: string) => command.split(/\r?\n/, 1)[0]
+
+/** 用时：不足一秒按毫秒，超过按秒保留一位小数 */
+const formatDuration = (ms: number) =>
+  ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
+
+/**
+ * 命令步骤：首行命令 + 运行指示；结束后显示退出码或超时，用时在右侧。
+ * 输出默认折叠，点开后用现有代码块样式显示；流式输出时跟随到底部，用户往上滚动后暂停跟随。
+ */
+const CommandRow = ({ step, isLast }: { step: CommandStep; isLast: boolean }) => {
+  const t = useTranslate()
+  const [open, setOpen] = useState(false)
+  const outputRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
+  const running = step.status === 'wip'
+  const outcome = running
+    ? null
+    : step.status === 'timeout'
+      ? t('commandTimedOut')
+      : step.exitCode !== null && step.exitCode !== 0
+        ? t('commandExitCode', { code: step.exitCode })
+        : step.status === 'failed'
+          ? t('commandFailed')
+          : null
+  const hasOutput = step.output.length > 0
+  const expandable = hasOutput
+  const toggle = () => {
+    if (!expandable) {
+      return
+    }
+    setOpen((value) => {
+      if (!value) {
+        followRef.current = true
+      }
+      return !value
+    })
+  }
+
+  useLayoutEffect(() => {
+    const output = outputRef.current
+    if (output && open && followRef.current) {
+      output.scrollTop = output.scrollHeight
+    }
+  }, [step.output, open])
+
+  return (
+    <ToolRow icon={<IconTerminalOutline16 />} isLast={isLast}>
+      <div className={styles.commandBlock}>
+        <div
+          className={clsx(styles.commandHeader, expandable && styles.commandExpandable)}
+          onClick={toggle}
+          title={step.command}
+          role={expandable ? 'button' : undefined}
+          tabIndex={expandable ? 0 : undefined}
+          aria-expanded={expandable ? open : undefined}
+          onKeyDown={(event) => {
+            if (expandable && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault()
+              toggle()
+            }
+          }}
+        >
+          <span className={clsx(styles.commandText, running && styles.shimmer)}>
+            {firstLine(step.command)}
+          </span>
+          {running ? <span className={styles.commandSpinner} aria-hidden /> : null}
+          {outcome ? <span className={styles.commandOutcome}>{outcome}</span> : null}
+          {step.durationMs !== null ? (
+            <span className={styles.commandDuration}>{formatDuration(step.durationMs)}</span>
+          ) : null}
+          {hasOutput ? open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 /> : null}
+        </div>
+        {open && hasOutput ? (
+          <div
+            ref={outputRef}
+            className={clsx('md-code-block', styles.commandOutput)}
+            onScroll={(event) => {
+              const output = event.currentTarget
+              followRef.current = output.scrollHeight - output.scrollTop - output.clientHeight < 4
+            }}
+          >
+            <pre>{step.output}</pre>
+          </div>
+        ) : null}
+      </div>
+    </ToolRow>
+  )
+}
+
+/** 文件步骤：文件图标 + 路径标签，勾选或叉号表示结束状态 */
+const FileRow = ({ step, isLast }: { step: FileStep; isLast: boolean }) => {
+  const t = useTranslate()
+  const wip = step.status === 'wip'
+  const failed = step.status === 'failed'
+  return (
+    <ToolRow icon={<IconFileOutline16 />} isLast={isLast}>
+      <span
+        className={clsx(styles.chip, failed && styles.chipFailed)}
+        title={failed ? t('fileStepFailed') : step.path}
+      >
+        {wip ? null : (
+          <span className={styles.chipIcon}>
+            {failed ? <IconCloseFill14 /> : <IconCheckedOutline14 />}
+          </span>
+        )}
+        <span className={clsx(styles.chipText, wip && styles.shimmer)}>{step.path || '/'}</span>
+      </span>
+    </ToolRow>
+  )
+}
+
+/** 创建沙箱：一句短说明，结束时显示勾选或叉号 */
+const SandboxRow = ({ step, isLast }: { step: SandboxStep; isLast: boolean }) => {
+  const t = useTranslate()
+  const wip = step.status === 'wip'
+  return (
+    <ToolRow icon={<IconSandboxOutline16 />} isLast={isLast}>
+      <span className={clsx(styles.intro, wip && styles.shimmer)}>{t('sandboxStep')}</span>
+      {wip ? null : (
+        <span className={styles.rowStatusIcon}>
+          {step.status === 'failed' ? <IconCloseFill14 /> : <IconCheckedOutline14 />}
+        </span>
+      )}
+    </ToolRow>
+  )
+}
 
 const PageLink = ({ page, failedTip }: { page: PageItem; failedTip?: string }) => (
   <span

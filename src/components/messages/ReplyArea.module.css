@@ -314,3 +314,82 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 命令步骤：首行命令 + 状态，输出展开后沿用代码块样式 */
+.commandBlock {
+  width: 100%;
+  min-width: 0;
+}
+
+.commandHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+  font: var(--dsw-font-markdown-code-block);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.commandExpandable {
+  cursor: pointer;
+  user-select: none;
+
+  &:hover .commandText {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.commandText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: color 0.2s;
+}
+
+.commandSpinner {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--dsw-alias-border-l2);
+  border-top-color: var(--dsw-alias-label-tertiary);
+  animation: commandSpin 0.8s linear infinite;
+}
+
+@keyframes commandSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.commandOutcome {
+  flex-shrink: 0;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.commandDuration {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant: tabular-nums;
+}
+
+.commandOutput {
+  max-height: 320px;
+  margin-top: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.rowStatusIcon {
+  display: flex;
+  color: var(--dsw-alias-label-tertiary);
+
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+}

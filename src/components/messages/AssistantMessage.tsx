@@ -14,6 +14,7 @@ import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
+import { WorkspaceFiles } from './WorkspaceFiles.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -94,6 +95,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <span>{notice.text}</span>
         </div>
       ) : null}
+      <WorkspaceFiles sessionId={sessionId} files={message.files ?? []} />
       {!streaming && !refused && view.searchResults.length > 0 ? (
         <div
           className={clsx(styles.summary, panelEntry === summaryEntry && styles.summaryActive)}
