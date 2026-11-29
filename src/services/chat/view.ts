@@ -69,7 +69,40 @@ export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart
 /** 工具调用前输出的说明文字 */
 export type PreambleStep = { type: 'text'; key: string; markdown: string }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+/** 命令步骤：bash 的调用参数、结束状态和（保存下来的）流式输出 */
+export type CommandStep = {
+  type: 'command'
+  key: string
+  /** 完整命令；界面用首行作标签，完整内容放在悬停提示里 */
+  command: string
+  status: 'wip' | 'done' | 'failed' | 'timeout'
+  exitCode: number | null
+  durationMs: number | null
+  output: string
+}
+
+/** 文件步骤：list_dir、read_file、write_file */
+export type FileStep = {
+  type: 'file'
+  key: string
+  tool: 'list_dir' | 'read_file' | 'write_file'
+  path: string
+  status: ToolStatus
+}
+
+/** 创建沙箱：只显示一句短说明 */
+export type SandboxStep = { type: 'sandbox'; key: string; status: ToolStatus }
+
+export type Step =
+  | SearchStep
+  | OpenStep
+  | FindStep
+  | ReadLinkStep
+  | ThinkingStep
+  | PreambleStep
+  | CommandStep
+  | FileStep
+  | SandboxStep
 
 export type ReplyView = {
   steps: Step[]
@@ -110,6 +143,16 @@ const mergeStatus = (statuses: ToolStatus[]): ToolStatus =>
 /** 新的工具块只有进行中、成功和失败三种展示状态；出错和超时都按失败展示。 */
 const getToolStatus = (tool: ToolPart): ToolStatus =>
   tool.status === 'running' ? 'wip' : tool.status === 'done' ? 'done' : 'failed'
+
+/** 命令保留超时状态，界面据此显示「已超时」而不是普通失败。 */
+const getCommandStatus = (tool: ToolPart): CommandStep['status'] =>
+  tool.status === 'running'
+    ? 'wip'
+    : tool.status === 'timeout'
+      ? 'timeout'
+      : tool.status === 'done'
+        ? 'done'
+        : 'failed'
 
 /** 工具调用参数的字段，不是字符串时按没有处理。 */
 const getInputText = (input: JsonValue, key: string): string | null => {
@@ -309,7 +352,36 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       return
     }
     if (block.type === 'tool') {
-      // M3 起还会有别的工具，界面先只映射搜索和读网页两种。
+      if (block.tool === 'bash') {
+        flushPreamble()
+        steps.push({
+          type: 'command',
+          key: block.toolCallId,
+          command: getInputText(block.input, 'command') ?? '',
+          status: getCommandStatus(block),
+          exitCode: block.exitCode,
+          durationMs: block.durationMs,
+          output: block.output,
+        })
+        return
+      }
+      if (block.tool === 'list_dir' || block.tool === 'read_file' || block.tool === 'write_file') {
+        flushPreamble()
+        steps.push({
+          type: 'file',
+          key: block.toolCallId,
+          tool: block.tool,
+          path: getInputText(block.input, 'path') ?? (block.tool === 'list_dir' ? '.' : ''),
+          status: getToolStatus(block),
+        })
+        return
+      }
+      if (block.tool === 'create_sandbox') {
+        flushPreamble()
+        steps.push({ type: 'sandbox', key: block.toolCallId, status: getToolStatus(block) })
+        return
+      }
+      // 联网工具映射到搜索和浏览步骤。
       if (block.tool !== 'web_search' && block.tool !== 'web_fetch') {
         return
       }
@@ -511,6 +583,9 @@ export const getAreaTitle = (
   }
   if (last?.type === 'read_link' && last.links.some((link) => link.status === 'wip')) {
     return translate('readingLink')
+  }
+  if (last?.type === 'command' && last.status === 'wip') {
+    return translate('commandRunning')
   }
   return translate('messageThinking')
 }

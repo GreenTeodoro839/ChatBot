@@ -2,6 +2,12 @@ import type { ChatEvent, ChatQuestion, ChatRequest, ChatTurn } from '../../../sh
 import { stripCitations, stripPartialCitation } from './citations.js'
 import type { AssistantMessage, Message, ReplyBlock, ReplyStatus, UserMessage } from './types.js'
 
+/**
+ * 工具输出的界面保存上限；tool_update 只追加到这个长度，tool_end 的 output 会整体替换。
+ * 与后端 64 KB 的截断上限一致。
+ */
+export const MAX_TOOL_OUTPUT = 64 * 1024
+
 const updateBlock = (
   reply: AssistantMessage,
   index: number,
@@ -104,11 +110,18 @@ export const applyEvent = (
       if (index === undefined) {
         return next
       }
-      return updateBlock(next, index, (block) =>
-        block.type === 'tool' && block.status === 'running'
-          ? { ...block, output: block.output + event.output }
-          : block
-      )
+      return updateBlock(next, index, (block) => {
+        if (block.type !== 'tool' || block.status !== 'running') {
+          return block
+        }
+        if (block.output.length >= MAX_TOOL_OUTPUT) {
+          return block
+        }
+        return {
+          ...block,
+          output: (block.output + event.output).slice(0, MAX_TOOL_OUTPUT),
+        }
+      })
     }
     case 'tool_end': {
       const index = blockIndexes.get(event.index)
@@ -146,6 +159,7 @@ export const applyEvent = (
         ...next,
         stopReason: event.stopReason,
         replay: event.replay,
+        files: event.files,
       }
     default:
       // memory 留给 M5 处理。

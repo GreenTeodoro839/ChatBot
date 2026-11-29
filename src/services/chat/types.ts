@@ -3,6 +3,7 @@ import type {
   FetchedPage,
   JsonValue,
   ModelRef,
+  OutputFile,
   ReplayItem,
   SearchSource,
   ToolStatus,
@@ -67,7 +68,7 @@ export type ToolPartStatus = 'running' | ToolStatus
 
 /**
  * 工具调用块：tool_start 新建，tool_update 追加 output，tool_end 补上结果。
- * tool 目前是 web_search、web_fetch，M3 起还会有别的工具；
+ * tool 是 web_search、web_fetch 以及 M3 的 bash、list_dir、read_file、write_file、create_sandbox；
  * sources、pages 原样保存 tool_end 给出的元数据，界面在 view.ts 里再整理。
  */
 export type ToolPart = {
@@ -133,6 +134,8 @@ export type AssistantMessage = MessageBranch & {
   usage?: ReplyUsage
   /** 后端原样回传的消息，下次请求时原样带回；旧版本保存的回答为 null */
   replay: ReplayItem[] | null
+  /** 本轮在工作区里新增或修改的文件；旧回复没有此字段 */
+  files?: OutputFile[]
   error?: {
     kind: ReplyErrorKind
     message: string
