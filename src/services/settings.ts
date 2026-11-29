@@ -21,7 +21,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = [
   'max',
 ]
 
-/** 本机设置，存 localStorage：默认模型、语言、主题、位置、朗读音色、深度思考档位与智能搜索开关、侧边栏收起状态 */
+/** 本机设置，存 localStorage：默认模型、语言、主题、位置、朗读音色、深度思考档位、智能搜索与运行代码开关、侧边栏收起状态 */
 type Settings = {
   /** 上次选择的模型；不在模型列表里时回退到第一个可用模型 */
   defaultModel: ModelRef | null
@@ -33,6 +33,8 @@ type Settings = {
   /** 深度思考的档位偏好；当前模型不支持时回退到它的默认档位 */
   thinkingLevel: ThinkingLevel
   search: boolean
+  /** 运行代码：请求里声明沙箱工具，模型可以直接在对话沙箱里执行命令 */
+  sandbox: boolean
   siderCollapsed: boolean
 }
 
@@ -45,6 +47,7 @@ const KEYS = {
   thinking: 'chat-demo:thinking',
   thinkingLevel: 'chat-demo:thinking-level',
   search: 'chat-demo:search',
+  sandbox: 'chat-demo:sandbox',
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
 
@@ -146,6 +149,7 @@ export const useSettings = create<Settings>(() => ({
   thinking: read(KEYS.thinking) === 'true',
   thinkingLevel: readThinkingLevel(),
   search: read(KEYS.search) === 'true',
+  sandbox: read(KEYS.sandbox) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
 
@@ -194,6 +198,11 @@ export const chooseThinkingLevel = (level: ReasoningLevel) => {
 export const setSearch = (search: boolean) => {
   write(KEYS.search, String(search))
   useSettings.setState({ search })
+}
+
+export const setSandbox = (sandbox: boolean) => {
+  write(KEYS.sandbox, String(sandbox))
+  useSettings.setState({ sandbox })
 }
 
 export const setSiderCollapsed = (siderCollapsed: boolean) => {

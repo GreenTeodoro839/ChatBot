@@ -234,7 +234,7 @@ export const bindChatPersistence = () => {
 
 /** 按当前模型和开关创建回复：思考能不能关、打开时用哪个档位由模型能力决定。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, thinkingLevel, search } = useSettings.getState()
+  const { thinking, thinkingLevel, search, sandbox } = useSettings.getState()
   const model = getSelectedModelInfo()
   return {
     id: createId(),
@@ -243,6 +243,7 @@ const createReply = (): AssistantMessage => {
     model: model ? { provider: model.provider, id: model.id } : null,
     thinking: getThinkingState(model, thinking, thinkingLevel).on,
     search,
+    sandbox,
     replay: null,
     status: 'pending',
     blocks: [],
@@ -727,7 +728,7 @@ const buildRequest = (
     reasoning,
     tools: {
       web: reply.search === true && models?.web.available === true,
-      sandbox: false,
+      sandbox: reply.sandbox === true && models?.sandbox.available === true,
     },
     client: {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',

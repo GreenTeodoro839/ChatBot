@@ -567,3 +567,20 @@ export const IconModelOutline14 = () => (
     />
   </svg>
 )
+
+export const IconCodeOutline14 = () => (
+  <svg width={14} height={14} viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M4.52734 2.02734L5.62305 2.87891L2.35938 7L5.62305 11.1211L4.52734 11.9727L0.558594 7L4.52734 2.02734Z"
+      fill="currentColor"
+    />
+    <path
+      d="M9.47266 2.02734L13.4414 7L9.47266 11.9727L8.37695 11.1211L11.6406 7L8.37695 2.87891L9.47266 2.02734Z"
+      fill="currentColor"
+    />
+    <path
+      d="M8.24414 1.19629L5.75586 12.8037L4.30664 12.502L6.79492 0.894531L8.24414 1.19629Z"
+      fill="currentColor"
+    />
+  </svg>
+)
