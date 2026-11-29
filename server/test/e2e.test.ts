@@ -436,7 +436,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   op: 'send',
   sessionId: overrides.sessionId ?? nextSessionId(),
   replyId: overrides.replyId ?? newId('reply'),
-  model: overrides.model ?? { name: 'DeepSeek V4.1 Flash' },
+  model: overrides.model ?? { provider: 'DeepSeek', name: 'DeepSeek V4.1 Flash' },
   reasoning: overrides.reasoning ?? 'off',
   tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28，星期六' },
@@ -599,7 +599,7 @@ test('登录后聊天拿到完整事件序列，关着思考', async () => {
   const start = events[0]
   assert.equal(start.type, 'start')
   if (start.type === 'start') {
-    assert.equal(start.model.name, 'DeepSeek V4.1 Flash')
+    assert.deepEqual(start.model, { provider: 'DeepSeek', name: 'DeepSeek V4.1 Flash' })
     assert.match(start.turnId, /^[0-9a-f-]{36}$/)
   }
   const title = events[1]
@@ -925,35 +925,46 @@ test('各类供应商错误在流里归类', async () => {
   }
 })
 
-test('旧形状的 model（{ provider, id }）在开流之前回 400', async () => {
-  const request = {
-    ...chatCommand('旧形状'),
-    model: { provider: 'deepseek', id: 'deepseek-flash' },
-  } as unknown as ChatCommand
-  const response = await fetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
-    headers: { cookie, 'content-type': 'application/json' },
-    body: JSON.stringify(request),
-  })
-  assert.equal(response.status, 400)
-  assert.equal(response.headers.get('content-type')?.includes('text/event-stream'), false)
-  const body = (await response.json()) as { error: { kind?: string; message: string } }
-  assert.equal(body.error.kind, 'bad_request')
-  assert.match(body.error.message, /model\.name/)
+test('model 必须是 { provider, name }：不合法的形状在开流之前回 400', async () => {
+  const cases: Array<[unknown, RegExp]> = [
+    [{ name: 'DeepSeek V4.1 Flash' }, /model\.provider/],
+    [{ provider: 'DeepSeek' }, /model\.name/],
+    [{ provider: 'deepseek', id: 'deepseek-flash' }, /model\.name/],
+    [{ provider: '', name: 'DeepSeek V4.1 Flash' }, /model\.provider/],
+  ]
+  for (const [model, pattern] of cases) {
+    const response = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...chatCommand('不合格的模型'), model }),
+    })
+    assert.equal(response.status, 400)
+    assert.equal(response.headers.get('content-type')?.includes('text/event-stream'), false)
+    const body = (await response.json()) as { error: { kind?: string; message: string } }
+    assert.equal(body.error.kind, 'bad_request')
+    assert.match(body.error.message, pattern)
+  }
 })
 
-test('模型不在列表里时在流里报 model_not_found，不请求上游', async () => {
+test('供应商名或模型名不在列表里时在流里报 model_not_found，不请求上游', async () => {
   const before = upstream.requests.length
-  const session = await openChat(chatCommand('不存在的模型', { model: { name: 'nope' } }))
-  const events = await drain(session)
-  assert.deepEqual(
-    events.map((event) => event.type),
-    ['start', 'title', 'error']
-  )
-  const error = events.at(-1)
-  if (error?.type === 'error') {
-    assert.equal(error.kind, 'model_not_found')
-    assert.match(error.message, /nope/)
+  const cases: Array<[ModelRef, RegExp]> = [
+    [{ provider: 'DeepSeek', name: 'nope' }, /DeepSeek.*nope/],
+    [{ provider: 'nope', name: 'DeepSeek V4.1 Flash' }, /nope.*DeepSeek V4\.1 Flash/],
+  ]
+  for (const [model, pattern] of cases) {
+    const session = await openChat(chatCommand('不存在的模型', { model }))
+    const events = await drain(session)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['start', 'title', 'error']
+    )
+    const error = events.at(-1)
+    assert.equal(error?.type, 'error')
+    if (error?.type === 'error') {
+      assert.equal(error.kind, 'model_not_found')
+      assert.match(error.message, pattern)
+    }
   }
   assert.equal(upstream.requests.length, before)
 })
@@ -961,7 +972,7 @@ test('模型不在列表里时在流里报 model_not_found，不请求上游', a
 test('deepseek-v4-pro 走同一个供应商', async () => {
   const session = await openChat(
     chatCommand('用 pro 回答', {
-      model: { name: 'DeepSeek V4 Pro' },
+      model: { provider: 'DeepSeek', name: 'DeepSeek V4 Pro' },
       reasoning: 'high',
     })
   )
@@ -1394,7 +1405,7 @@ test('一次返回两个工具调用：正文在调用前，按顺序执行并�
 test('v4-pro 开思考多步：搜索后读网页，回放带思考块和签名，不报 400', async () => {
   const session = await openChat(
     chatCommand('两步搜索', {
-      model: { name: 'DeepSeek V4 Pro' },
+      model: { provider: 'DeepSeek', name: 'DeepSeek V4 Pro' },
       reasoning: 'high',
       tools: { web: true },
     })

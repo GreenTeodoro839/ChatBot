@@ -88,7 +88,7 @@ const chatCommand = (text: string, overrides: CommandOverrides = {}): ChatComman
   op: 'send',
   sessionId: overrides.sessionId ?? sessionOf('reclaim'),
   replyId: overrides.replyId ?? `reply-${Math.random().toString(36).slice(2)}`,
-  model: { name: 'DeepSeek V4.1 Flash' },
+  model: { provider: 'DeepSeek', name: 'DeepSeek V4.1 Flash' },
   reasoning: 'off',
   tools: overrides.tools ?? { web: false },
   client: { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-28' },

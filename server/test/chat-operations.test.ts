@@ -26,7 +26,7 @@ import { replyWithText, startFakeUpstream } from './fake-upstream.ts'
 /** 用户操作改出来的消息树、只发操作的聊天请求，以及接上实时输出的流。 */
 
 const NOW = 50_000
-const MODEL = { name: 'DeepSeek V4.1 Flash' }
+const MODEL = { provider: 'DeepSeek', name: 'DeepSeek V4.1 Flash' }
 const CLIENT = { timeZone: 'Asia/Shanghai', locale: 'zh-CN', reminder: '今天是 2026-11-29' }
 const quiet = createLogger(() => undefined)
 
