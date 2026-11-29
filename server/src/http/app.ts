@@ -42,6 +42,7 @@ import {
 import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
 import { createFileStore, isFileId, safeUploadName, userDir } from '../storage/files.ts'
+import { createSessionStore, type SessionStore } from '../storage/sessions.ts'
 import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
 import { isRecord } from '../values.ts'
@@ -49,6 +50,7 @@ import { DEFAULT_BODY_LIMIT, readJsonBody, readRawBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
 import { clientAddress, isSameOrigin, isSecureRequest } from './origin.ts'
 import { jsonError } from './responses.ts'
+import { registerSessionRoutes } from './sessions.ts'
 import { createSseWriter } from './sse.ts'
 import { contentTypeFor, resolveStaticPath, staticCacheControl } from './static.ts'
 
@@ -64,6 +66,8 @@ export type AppDeps = {
   sandbox?: SandboxManager | null
   /** 启动时查好的沙箱可用性，之后由这里缓存 */
   sandboxAvailability?: SandboxAvailability
+  /** 会话存储；不传时按用户数据目录打开 chat.db（测试里注入自己的实例以便关闭） */
+  sessions?: SessionStore
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -148,6 +152,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const manager = deps.sandbox ?? null
   const user = userDir(config.dataDir)
   const store = createFileStore(user)
+  const sessions = deps.sessions ?? createSessionStore(user)
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，/api/models 会再查一次，
   // 这样构建镜像之后不用重启服务。
@@ -307,245 +312,263 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const model = registry.getModel(request.model.provider, request.model.id)
     const provider = registry.getProvider(request.model.provider)
 
-    const response = streamSSE(c, async (stream) => {
-      const writer = createSseWriter(stream)
-      const controller = new AbortController()
-      const onRequestAbort = (): void => controller.abort()
-      if (c.req.raw.signal.aborted) {
-        controller.abort()
-      } else {
-        c.req.raw.signal.addEventListener('abort', onRequestAbort, { once: true })
-      }
-      const turnId = randomUUID()
-      turns.register(turnId, controller)
-      // 这一轮的沙箱租约有没有拿到；finally 里据此释放
-      let sandboxTurn = false
-      const ping = setInterval(() => {
-        void writer.ping()
-      }, heartbeatMs)
-      const emit = async (event: ChatEvent): Promise<void> => {
-        if (writer.closed) {
-          controller.abort()
-          return
-        }
-        await writer.send(event)
-      }
+    // 先占住会话再开流：同一个会话已经有一轮在生成时，409 是普通的 HTTP 状态码
+    const turnId = randomUUID()
+    const controller = new AbortController()
+    if (!turns.claim(turnId, request.sessionId, controller)) {
+      return jsonError(c, 409, '这个会话正在生成回复')
+    }
 
-      try {
-        await emit({ type: 'start', turnId, model: request.model })
-        if (!request.history.some((turn) => turn.assistant !== null)) {
-          const title = generateTitle(request.question.text)
-          if (title !== null) {
-            await emit({ type: 'title', title })
-          }
+    let response: Response
+    try {
+      response = streamSSE(c, async (stream) => {
+        const writer = createSseWriter(stream)
+        const onRequestAbort = (): void => controller.abort()
+        if (c.req.raw.signal.aborted) {
+          controller.abort()
+        } else {
+          c.req.raw.signal.addEventListener('abort', onRequestAbort, { once: true })
         }
-        if (!model || !provider) {
-          await emit({
-            type: 'error',
-            kind: 'model_not_found',
-            message: `模型 ${request.model.provider}/${request.model.id} 不在模型列表里`,
-          })
-          return
-        }
-        if (request.tools.web && search === null) {
-          await emit({
-            type: 'error',
-            kind: 'search_unavailable',
-            message: '没有配置联网搜索的密钥',
-          })
-          return
-        }
-        if ((await registry.models.checkAuth(provider.id)) === undefined) {
-          await emit({
-            type: 'error',
-            kind: 'provider_unconfigured',
-            message: `供应商 ${provider.name} 没有配置密钥`,
-          })
-          return
-        }
-        const status = await sandboxStatus(false)
-        // 历史里用过沙箱且开关关着时，问一下容器还在不在运行。闲置回收之后是停着的，
-        // 这一轮按提示模式走：模型重新 create_sandbox 才会启动它。
-        let sandboxRunning = false
-        if (
-          manager !== null &&
-          status.available &&
-          !request.tools.sandbox &&
-          historyUsesSandbox(request.history)
-        ) {
-          try {
-            sandboxRunning = (await manager.state(request.sessionId)) === 'running'
-          } catch {
-            sandboxRunning = false
-          }
-        }
-        const sandboxMode = sandboxModeFor({
-          available: status.available,
-          requested: request.tools.sandbox,
-          history: request.history,
-          sandboxRunning,
-        })
-        // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
-        if (manager !== null && sandboxMode !== 'off') {
-          manager.beginTurn(request.sessionId)
-          sandboxTurn = true
-        }
-        const attachments = attachmentsOf(request)
-        if (!status.available && (request.tools.sandbox || (await hasNonInlinableFiles(request)))) {
-          await emit({
-            type: 'error',
-            kind: 'sandbox_unavailable',
-            message: unavailableMessage(status),
-          })
-          return
-        }
-        // 一轮只同步一次附件：完整模式在调模型前先同步，提示模式在第一次用到沙箱时同步。
-        const syncForTurn = createTurnSync({ userDir: user, store }, request.sessionId)
-        // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
-        let turnStartedAt = now()
-        if (sandboxMode === 'full' && manager !== null) {
-          try {
-            await manager.ensure(request.sessionId)
-            await syncForTurn(attachments)
-          } catch (error) {
-            const safe = sanitizeMessage(
-              error instanceof Error ? error.message : String(error),
-              registry.apiKeys
-            )
-            if (error instanceof SandboxError && error.code === 'unavailable') {
-              await emit({ type: 'error', kind: 'sandbox_unavailable', message: safe })
-            } else {
-              logger.error(`sandbox setup failed: ${safe}`)
-              await emit({ type: 'error', kind: 'internal', message: safe })
-            }
+        // 这一轮的沙箱租约有没有拿到；finally 里据此释放
+        let sandboxTurn = false
+        const ping = setInterval(() => {
+          void writer.ping()
+        }, heartbeatMs)
+        const emit = async (event: ChatEvent): Promise<void> => {
+          if (writer.closed) {
+            controller.abort()
             return
           }
-          turnStartedAt = now()
+          await writer.send(event)
         }
-        const context = await buildContext({
-          history: request.history,
-          question: request.question,
-          model,
-          providerName: provider.name,
-          reminder: request.client.reminder,
-          web: request.tools.web,
-          sandbox: sandboxMode,
-          files: { get: (id) => store.get(id) },
-          now,
-        })
-        const sandbox: LoopSandbox | undefined =
-          manager !== null && sandboxMode !== 'off'
-            ? {
-                mode: sandboxMode,
-                context: {
-                  sessionId: request.sessionId,
-                  manager,
-                  attachments,
-                  syncUploads: syncForTurn,
-                },
-              }
-            : undefined
-        const options: SimpleStreamOptions = {
-          signal: controller.signal,
-          sessionId: request.sessionId,
-          maxRetries: 1,
-          timeoutMs,
-          ...(request.reasoning === 'off' ? {} : { reasoning: request.reasoning }),
-          ...(config.limits.maxTokens === undefined ? {} : { maxTokens: config.limits.maxTokens }),
-        }
-        const outcome = await runChatLoop({
-          call: (scoreModel, scoreContext, streamOptions) =>
-            registry.models.streamSimple(scoreModel, scoreContext, streamOptions),
-          model,
-          context,
-          options,
-          tools: createTools(),
-          toolsEnabled: request.tools.web,
-          sandbox,
-          search,
-          emit,
-          idle: { idleMs, abort: () => controller.abort() },
-          signal: controller.signal,
-          maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
-          redact: (text) => redactSecrets(text, registry.apiKeys),
-          now,
-        })
-        if (outcome.type === 'idle') {
-          const seconds = idleMs / 1000
-          const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
-          await emit({
-            type: 'error',
-            kind: 'provider_error',
-            message: `上游已经 ${label} 秒没有任何输出`,
-          })
-          return
-        }
-        if (outcome.type === 'aborted' || controller.signal.aborted) {
-          return
-        }
-        if (outcome.type === 'search_unavailable') {
-          await emit({
-            type: 'error',
-            kind: 'search_unavailable',
-            message: outcome.message,
-          })
-          return
-        }
-        if (outcome.type === 'sandbox_unavailable') {
-          await emit({
-            type: 'error',
-            kind: 'sandbox_unavailable',
-            message: outcome.message,
-          })
-          return
-        }
-        if (outcome.type === 'error') {
-          const classified = classifyChatError(outcome.message, model, registry.apiKeys)
-          logger.error(`chat failed: ${classified.kind}: ${classified.message}`)
-          await emit({ type: 'error', kind: classified.kind, message: classified.message })
-          return
-        }
-        // 这一轮跑过沙箱工具时，列出时间点之后新增或修改的文件；出错时只是空列表
-        let files: OutputFile[] = []
-        if (outcome.sandboxUsed && manager !== null) {
-          try {
-            const entries = await manager.list(request.sessionId, { since: turnStartedAt })
-            files = entries
-              .filter(
-                (entry) => !entry.path.split('/').some((segment) => OUTPUT_SKIP_DIRS.has(segment))
-              )
-              .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
-              .slice(0, 200)
-              .map((entry) => ({ path: entry.path, size: entry.size, mtime: entry.mtime }))
-          } catch {
-            files = []
+
+        try {
+          await emit({ type: 'start', turnId, model: request.model })
+          if (!request.history.some((turn) => turn.assistant !== null)) {
+            const title = generateTitle(request.question.text)
+            if (title !== null) {
+              await emit({ type: 'title', title })
+            }
           }
+          if (!model || !provider) {
+            await emit({
+              type: 'error',
+              kind: 'model_not_found',
+              message: `模型 ${request.model.provider}/${request.model.id} 不在模型列表里`,
+            })
+            return
+          }
+          if (request.tools.web && search === null) {
+            await emit({
+              type: 'error',
+              kind: 'search_unavailable',
+              message: '没有配置联网搜索的密钥',
+            })
+            return
+          }
+          if ((await registry.models.checkAuth(provider.id)) === undefined) {
+            await emit({
+              type: 'error',
+              kind: 'provider_unconfigured',
+              message: `供应商 ${provider.name} 没有配置密钥`,
+            })
+            return
+          }
+          const status = await sandboxStatus(false)
+          // 历史里用过沙箱且开关关着时，问一下容器还在不在运行。闲置回收之后是停着的，
+          // 这一轮按提示模式走：模型重新 create_sandbox 才会启动它。
+          let sandboxRunning = false
+          if (
+            manager !== null &&
+            status.available &&
+            !request.tools.sandbox &&
+            historyUsesSandbox(request.history)
+          ) {
+            try {
+              sandboxRunning = (await manager.state(request.sessionId)) === 'running'
+            } catch {
+              sandboxRunning = false
+            }
+          }
+          const sandboxMode = sandboxModeFor({
+            available: status.available,
+            requested: request.tools.sandbox,
+            history: request.history,
+            sandboxRunning,
+          })
+          // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
+          if (manager !== null && sandboxMode !== 'off') {
+            manager.beginTurn(request.sessionId)
+            sandboxTurn = true
+          }
+          const attachments = attachmentsOf(request)
+          if (
+            !status.available &&
+            (request.tools.sandbox || (await hasNonInlinableFiles(request)))
+          ) {
+            await emit({
+              type: 'error',
+              kind: 'sandbox_unavailable',
+              message: unavailableMessage(status),
+            })
+            return
+          }
+          // 一轮只同步一次附件：完整模式在调模型前先同步，提示模式在第一次用到沙箱时同步。
+          const syncForTurn = createTurnSync({ userDir: user, store }, request.sessionId)
+          // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
+          let turnStartedAt = now()
+          if (sandboxMode === 'full' && manager !== null) {
+            try {
+              await manager.ensure(request.sessionId)
+              await syncForTurn(attachments)
+            } catch (error) {
+              const safe = sanitizeMessage(
+                error instanceof Error ? error.message : String(error),
+                registry.apiKeys
+              )
+              if (error instanceof SandboxError && error.code === 'unavailable') {
+                await emit({ type: 'error', kind: 'sandbox_unavailable', message: safe })
+              } else {
+                logger.error(`sandbox setup failed: ${safe}`)
+                await emit({ type: 'error', kind: 'internal', message: safe })
+              }
+              return
+            }
+            turnStartedAt = now()
+          }
+          const context = await buildContext({
+            history: request.history,
+            question: request.question,
+            model,
+            providerName: provider.name,
+            reminder: request.client.reminder,
+            web: request.tools.web,
+            sandbox: sandboxMode,
+            files: { get: (id) => store.get(id) },
+            now,
+          })
+          const sandbox: LoopSandbox | undefined =
+            manager !== null && sandboxMode !== 'off'
+              ? {
+                  mode: sandboxMode,
+                  context: {
+                    sessionId: request.sessionId,
+                    manager,
+                    attachments,
+                    syncUploads: syncForTurn,
+                  },
+                }
+              : undefined
+          const options: SimpleStreamOptions = {
+            signal: controller.signal,
+            sessionId: request.sessionId,
+            maxRetries: 1,
+            timeoutMs,
+            ...(request.reasoning === 'off' ? {} : { reasoning: request.reasoning }),
+            ...(config.limits.maxTokens === undefined
+              ? {}
+              : { maxTokens: config.limits.maxTokens }),
+          }
+          const outcome = await runChatLoop({
+            call: (scoreModel, scoreContext, streamOptions) =>
+              registry.models.streamSimple(scoreModel, scoreContext, streamOptions),
+            model,
+            context,
+            options,
+            tools: createTools(),
+            toolsEnabled: request.tools.web,
+            sandbox,
+            search,
+            emit,
+            idle: { idleMs, abort: () => controller.abort() },
+            signal: controller.signal,
+            maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
+            redact: (text) => redactSecrets(text, registry.apiKeys),
+            now,
+          })
+          if (outcome.type === 'idle') {
+            const seconds = idleMs / 1000
+            const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
+            await emit({
+              type: 'error',
+              kind: 'provider_error',
+              message: `上游已经 ${label} 秒没有任何输出`,
+            })
+            return
+          }
+          if (outcome.type === 'aborted' || controller.signal.aborted) {
+            return
+          }
+          if (outcome.type === 'search_unavailable') {
+            await emit({
+              type: 'error',
+              kind: 'search_unavailable',
+              message: outcome.message,
+            })
+            return
+          }
+          if (outcome.type === 'sandbox_unavailable') {
+            await emit({
+              type: 'error',
+              kind: 'sandbox_unavailable',
+              message: outcome.message,
+            })
+            return
+          }
+          if (outcome.type === 'error') {
+            const classified = classifyChatError(outcome.message, model, registry.apiKeys)
+            logger.error(`chat failed: ${classified.kind}: ${classified.message}`)
+            await emit({ type: 'error', kind: classified.kind, message: classified.message })
+            return
+          }
+          // 这一轮跑过沙箱工具时，列出时间点之后新增或修改的文件；出错时只是空列表
+          let files: OutputFile[] = []
+          if (outcome.sandboxUsed && manager !== null) {
+            try {
+              const entries = await manager.list(request.sessionId, { since: turnStartedAt })
+              files = entries
+                .filter(
+                  (entry) => !entry.path.split('/').some((segment) => OUTPUT_SKIP_DIRS.has(segment))
+                )
+                .sort((left, right) =>
+                  left.path < right.path ? -1 : left.path > right.path ? 1 : 0
+                )
+                .slice(0, 200)
+                .map((entry) => ({ path: entry.path, size: entry.size, mtime: entry.mtime }))
+            } catch {
+              files = []
+            }
+          }
+          await emit(usageEvent(outcome.usage))
+          await emit({
+            type: 'done',
+            stopReason: outcome.stopReason,
+            replay: outcome.replay,
+            files,
+          })
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          const safe = sanitizeMessage(reason, registry.apiKeys)
+          if (!controller.signal.aborted) {
+            logger.error(`chat failed: ${safe}`)
+            await emit({ type: 'error', kind: 'internal', message: safe })
+          }
+        } finally {
+          // done.files 已经列完；正常结束、出错、中止、断开都从这里释放轮次
+          if (sandboxTurn && manager !== null) {
+            manager.endTurn(request.sessionId)
+          }
+          clearInterval(ping)
+          turns.remove(turnId)
+          c.req.raw.signal.removeEventListener('abort', onRequestAbort)
+          writer.close()
         }
-        await emit(usageEvent(outcome.usage))
-        await emit({
-          type: 'done',
-          stopReason: outcome.stopReason,
-          replay: outcome.replay,
-          files,
-        })
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        const safe = sanitizeMessage(reason, registry.apiKeys)
-        if (!controller.signal.aborted) {
-          logger.error(`chat failed: ${safe}`)
-          await emit({ type: 'error', kind: 'internal', message: safe })
-        }
-      } finally {
-        // done.files 已经列完；正常结束、出错、中止、断开都从这里释放轮次
-        if (sandboxTurn && manager !== null) {
-          manager.endTurn(request.sessionId)
-        }
-        clearInterval(ping)
-        turns.remove(turnId)
-        c.req.raw.signal.removeEventListener('abort', onRequestAbort)
-        writer.close()
-      }
-    })
+      })
+    } catch (error) {
+      // streamSSE 自己抛错时回调不会跑，占住的轮次在这里释放
+      turns.remove(turnId)
+      throw error
+    }
     response.headers.set('Content-Type', SSE_HEADERS['Content-Type'])
     response.headers.set('Cache-Control', SSE_HEADERS['Cache-Control'])
     response.headers.set('X-Accel-Buffering', SSE_HEADERS['X-Accel-Buffering'])
@@ -680,6 +703,16 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         'Content-Disposition': disposition,
       },
     })
+  })
+
+  registerSessionRoutes(app, {
+    sessions,
+    files: store,
+    userDir: user,
+    turns,
+    manager,
+    logger,
+    bodyLimit,
   })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))

@@ -12,6 +12,7 @@ import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { workspaceDir } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
 const fakeApi = {} as unknown as ProviderStreams
@@ -27,14 +28,36 @@ writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><title>test</t
 writeFileSync(path.join(staticDir, 'static-hash.js'), 'export {}')
 writeFileSync(path.join(staticDir, 'plain.js'), 'export {}')
 
+/** 每个 app 用自己的临时数据目录，关掉数据库之后才能删干净。 */
+const tempDirs: string[] = []
+const openStores: SessionStore[] = []
+
 after(() => {
+  for (const store of openStores) {
+    store.close()
+  }
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true })
+  }
   rmSync(staticDir, { recursive: true, force: true })
 })
+
+const makeDataDir = (): string => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'chatbot-http-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+const makeStore = (config: Config): SessionStore => {
+  const store = createSessionStore(userDir(config.dataDir))
+  openStores.push(store)
+  return store
+}
 
 const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   path: '/tmp/config.yaml',
   listen: { host: '127.0.0.1', port: 0 },
-  dataDir: '/tmp',
+  dataDir: makeDataDir(),
   staticDir: null,
   auth: null,
   providers: [
@@ -67,6 +90,7 @@ const makeApp = async (
     config,
     registry,
     turns: createTurnRegistry(),
+    sessions: makeStore(config),
     logger,
     staticRoot: null,
     bodyLimit: options.bodyLimit,
@@ -284,6 +308,7 @@ test('静态文件：index.html 不缓存，带哈希的资源长缓存', async 
     config,
     registry,
     turns: createTurnRegistry(),
+    sessions: makeStore(config),
     logger,
     staticRoot: staticDir,
   })
