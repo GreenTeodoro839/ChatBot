@@ -269,7 +269,7 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
           const fileName = safeUploadName(stored.name)
           images.push({
             type: 'text',
-            text: `图片 ${stored.name}：uploads/image/${fileName}（只读）`,
+            text: `图片 ${stored.name}：uploads/image/${fileName}（只读）。这张图已经加载进你的上下文，回答图片内容时直接看图，不要用工具去读取或检查它；只有需要用代码处理这张图时才读取这个文件。`,
           })
         }
         images.push({

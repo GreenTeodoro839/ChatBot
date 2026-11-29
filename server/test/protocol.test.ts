@@ -575,7 +575,7 @@ test('图片：完整模式下每张内联图片前面写 uploads/image/ 路径�
     assert.equal(index >= 1, true)
     assert.deepEqual(content[index - 1], {
       type: 'text',
-      text: '图片 p.png：uploads/image/p.png（只读）',
+      text: '图片 p.png：uploads/image/p.png（只读）。这张图已经加载进你的上下文，回答图片内容时直接看图，不要用工具去读取或检查它；只有需要用代码处理这张图时才读取这个文件。',
     })
     assert.equal(content[index].type, 'image')
   }
