@@ -5,7 +5,7 @@ import type { ToolContext, ToolOutcome } from './index.ts'
 
 /** 完整模式才给的一句：把为用户产出的图片和文件放进回答（照 dsh 的 file references）。 */
 export const SANDBOX_DELIVERABLE_HINT =
-  '优先把主要结果放在最终回答里，为用户生成的图片要用 ![说明](</workspace/文件路径>) 展示，并配一句简短说明；其他为用户产出的文件要用 [说明](</workspace/文件路径>) 给出链接，用户点一下就能下载。'
+  '优先把主要结果放在最终回答里，为用户生成的图片要用 ![说明](</workspace/文件路径>) 展示，并配一句简短说明；图片以外的文件（比如 CSV、Excel、PDF）要用 [说明](</workspace/文件路径>) 给出链接，用户点一下就能下载，不要写成图片。'
 
 /** 完整模式的系统提示词，也是 create_sandbox 的工具结果。 */
 export const SANDBOX_PROMPT = [
