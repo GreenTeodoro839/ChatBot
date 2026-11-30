@@ -4,7 +4,7 @@
 
 ## 真实调用
 
-- 用 DeepSeek 官方接口和 `deepseek-flash`。密钥在 `/tmp/api.key`，后端通过配置里的 `apiKeyFile` 直接读文件，密钥不进配置文件、不进日志、不进对话。搜索和读网页接口用同一个 key。
+- 用 DeepSeek 官方接口和 `deepseek-flash`。密钥直接写在 `server/config.local.yaml` 里（`apiKey`），这个文件不进 git；密钥不进日志、不进对话。搜索和读网页接口用同一个 key。
 - 本地开发用的登录口令写在 `server/config.local.yaml` 里。
 - 模型和搜索都会产生少量费用。搜索每次 ¥0.005，只有返回结果才计费。
 

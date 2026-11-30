@@ -48,9 +48,9 @@
 
 ## 配置
 
-`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥的路径等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索和读网页的后端及密钥、沙箱参数、各类上限。
+`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索和读网页的后端及密钥、沙箱参数、各类上限。
 
-每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥只有两种给法：读文件（`apiKeyFile`）、读环境变量（`apiKeyEnv`），直接写密钥会报错。
+每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥有三种给法，只能写一种：直接写在配置里（`apiKey`）、读文件（`apiKeyFile`）、读环境变量（`apiKeyEnv`），写了不止一种就报错。搜索和读网页的密钥写法相同。2026-11-30 之前只认后两种，直接写会报错。
 
 供应商和单个模型都可以写一段 `compat`，原样透传给 pi-ai，用来纠正它对兼容性参数的猜测。这一点对局域网里的网关很重要。pi-ai 按 `provider` 和 `baseUrl` 猜，猜不到的网关会被它按 OpenAI 的新接口对待，发 `max_completion_tokens`、`store: false` 这些字段，思考也关不掉。常见的写法是 `supportsStore: false`、`maxTokensField: max_tokens`，再加一个能关掉思考的 `thinkingFormat`。
 
@@ -66,7 +66,8 @@ providers:
     name: DeepSeek
     api: anthropic-messages
     baseUrl: https://api.deepseek.com/anthropic
-    apiKeyFile: /tmp/api.key
+    # 密钥直接写在配置里；也可以换成 apiKeyFile 或 apiKeyEnv
+    apiKey: sk-...
     models:
       - id: deepseek-flash
       - id: deepseek-v4-pro

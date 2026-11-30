@@ -8,7 +8,7 @@ M2 之后加的（2026-11-29）。模型的两个工具、结果格式、来源�
 search:
   # deepseek 或 anthropic，不写时 deepseek
   provider: deepseek
-  # 所选后端的密钥，apiKeyFile 或 apiKeyEnv 二选一。没有密钥就不提供联网。
+  # 所选后端的密钥，apiKey、apiKeyFile、apiKeyEnv 三选一。没有密钥就不提供联网。
   apiKeyFile: /tmp/api.key
   anthropic:
     # 代码在后面拼 /messages

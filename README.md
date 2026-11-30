@@ -81,7 +81,7 @@ Configuration is a single YAML file. Every option is described in [`server/confi
 
 A few rules:
 
-- **Keys come from a file or an environment variable only**: `apiKeyFile` or `apiKeyEnv`. A key written directly in the config makes the backend refuse to start.
+- **Keys**: one of `apiKey` (the key itself, written in the config), `apiKeyFile` or `apiKeyEnv`. Only one of the three may be written; the backend refuses to start otherwise. With `apiKey` the config file holds the key, so keep that file private. `server/config.local.yaml` is already ignored by git.
 - **Provider and model names.** The frontend identifies models by name, so provider names must be unique and model names must be unique within a provider. The backend exits with an error otherwise.
 - **`compat`**. For a model reached through a gateway or a LAN proxy, pi-ai may guess its compatibility wrong: thinking cannot be turned off, or requests carry fields the gateway rejects. A provider and each model can carry a `compat` block that is passed to pi-ai as is to correct this.
 
