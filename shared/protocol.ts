@@ -36,6 +36,14 @@ export type StatusResponse = {
 
 export type LoginRequest = {
   password: string
+  /** 登录成功后发放凭据的方式；默认 cookie，bearer 给原生客户端用。 */
+  mode?: 'cookie' | 'bearer'
+}
+
+/** `POST /api/auth/login` 在 bearer 模式下的响应；未配置口令时两个字段都是 null。 */
+export type LoginTokenResponse = {
+  token: string | null
+  expiresAt: number | null
 }
 
 export type ModelInfo = {

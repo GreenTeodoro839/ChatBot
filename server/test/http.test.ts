@@ -5,6 +5,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
 import type { ProviderStreams } from '@earendil-works/pi-ai'
+import { createSessionToken, SESSION_TTL_MS, verifySessionToken } from '../src/auth.ts'
 import type { Config } from '../src/config.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import { createApp } from '../src/http/app.ts'
@@ -82,7 +83,11 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
 
 const makeApp = async (
   overrides: Partial<Config> = {},
-  options: { bodyLimit?: number; sandbox?: FakeSandboxManager | null } = {}
+  options: {
+    bodyLimit?: number
+    sandbox?: FakeSandboxManager | null
+    now?: () => number
+  } = {}
 ) => {
   const config = makeConfig(overrides)
   const registry = await createModelRegistry(config, {
@@ -98,6 +103,7 @@ const makeApp = async (
     staticRoot: null,
     bodyLimit: options.bodyLimit,
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
 }
 
@@ -110,6 +116,23 @@ const postJson = (init: { body: string; headers?: Record<string, string> }) => (
 const cookieFrom = (response: Response): string => {
   const raw = response.headers.getSetCookie()[0]
   return raw.split(';')[0]
+}
+
+type TestApp = Awaited<ReturnType<typeof makeApp>>
+
+/** 用 bearer 模式登录，返回拿到的令牌。 */
+const loginToken = async (app: TestApp): Promise<string> => {
+  const response = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret', mode: 'bearer' }) }),
+    fakeEnv
+  )
+  assert.equal(response.status, 200)
+  const body = (await response.json()) as { token: string | null }
+  if (typeof body.token !== 'string') {
+    throw new Error('登录没有返回令牌')
+  }
+  return body.token
 }
 
 test('不需要登录时 status、models、login 都直接可用', async () => {
@@ -247,6 +270,287 @@ test('响应 204 没有响应体', async () => {
   )
   assert.equal(login.status, 204)
   assert.equal(await login.text(), '')
+})
+
+test('bearer 登录：请求体或请求头指定，返回令牌且不设 Cookie', async () => {
+  const now = 1_000_000
+  const app = await makeApp({ auth: { password: 'secret' } }, { now: () => now })
+
+  const viaBody = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret', mode: 'bearer' }) }),
+    fakeEnv
+  )
+  assert.equal(viaBody.status, 200)
+  assert.equal(viaBody.headers.getSetCookie().length, 0)
+  const body = (await viaBody.json()) as { token: string | null; expiresAt: number | null }
+  assert.equal(body.expiresAt, now + SESSION_TTL_MS)
+  assert.equal(typeof body.token, 'string')
+  assert.equal(verifySessionToken(body.token ?? undefined, 'secret', now), true)
+
+  const viaHeader = await app.request(
+    '/api/auth/login',
+    postJson({
+      body: JSON.stringify({ password: 'secret' }),
+      headers: { 'x-auth-mode': 'bearer' },
+    }),
+    fakeEnv
+  )
+  assert.equal(viaHeader.status, 200)
+  assert.equal(viaHeader.headers.getSetCookie().length, 0)
+  const headerBody = (await viaHeader.json()) as { token: string | null; expiresAt: number | null }
+  assert.equal(headerBody.expiresAt, now + SESSION_TTL_MS)
+  assert.equal(typeof headerBody.token, 'string')
+  assert.equal(verifySessionToken(headerBody.token ?? undefined, 'secret', now), true)
+})
+
+test('登录模式：请求头优先于请求体，缺省保持 Cookie', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+
+  const headerCookie = await app.request(
+    '/api/auth/login',
+    postJson({
+      body: JSON.stringify({ password: 'secret', mode: 'bearer' }),
+      headers: { 'x-auth-mode': 'cookie' },
+    }),
+    fakeEnv
+  )
+  assert.equal(headerCookie.status, 204)
+  assert.match(cookieFrom(headerCookie), /^chatbot_session=/)
+  assert.equal(await headerCookie.text(), '')
+
+  const headerBearer = await app.request(
+    '/api/auth/login',
+    postJson({
+      body: JSON.stringify({ password: 'secret', mode: 'cookie' }),
+      headers: { 'x-auth-mode': 'bearer' },
+    }),
+    fakeEnv
+  )
+  assert.equal(headerBearer.status, 200)
+  assert.equal(headerBearer.headers.getSetCookie().length, 0)
+  const body = (await headerBearer.json()) as { token: string | null }
+  assert.equal(typeof body.token, 'string')
+
+  const byDefault = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret' }) }),
+    fakeEnv
+  )
+  assert.equal(byDefault.status, 204)
+  assert.match(cookieFrom(byDefault), /^chatbot_session=/)
+})
+
+test('登录模式不合法返回 400 bad_request', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+
+  const badHeader = await app.request(
+    '/api/auth/login',
+    postJson({
+      body: JSON.stringify({ password: 'secret' }),
+      headers: { 'x-auth-mode': 'nope' },
+    }),
+    fakeEnv
+  )
+  assert.equal(badHeader.status, 400)
+  assert.deepEqual(await badHeader.json(), {
+    error: { message: 'X-Auth-Mode 只能是 cookie 或 bearer', kind: 'bad_request' },
+  })
+
+  const badBody = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret', mode: 'nope' }) }),
+    fakeEnv
+  )
+  assert.equal(badBody.status, 400)
+  assert.deepEqual(await badBody.json(), {
+    error: { message: 'mode 只能是 cookie 或 bearer', kind: 'bad_request' },
+  })
+})
+
+test('未配置口令时 bearer 登录返回空令牌，其他接口照旧放行', async () => {
+  const app = await makeApp()
+  const login = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'anything', mode: 'bearer' }) }),
+    fakeEnv
+  )
+  assert.equal(login.status, 200)
+  assert.equal(login.headers.getSetCookie().length, 0)
+  assert.deepEqual(await login.json(), { token: null, expiresAt: null })
+
+  const models = await app.request('/api/models', {}, fakeEnv)
+  assert.equal(models.status, 200)
+  const sessions = await app.request('/api/sessions', {}, fakeEnv)
+  assert.equal(sessions.status, 200)
+})
+
+test('有效 Bearer 令牌可以访问 status、models、sessions 和附件', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+  const token = await loginToken(app)
+  const headers = { authorization: `Bearer ${token}` }
+
+  const status = await app.request('/api/status', { headers }, fakeEnv)
+  assert.deepEqual(await status.json(), { authRequired: true, loggedIn: true })
+
+  const models = await app.request('/api/models', { headers }, fakeEnv)
+  assert.equal(models.status, 200)
+
+  const sessions = await app.request('/api/sessions', { headers }, fakeEnv)
+  assert.equal(sessions.status, 200)
+  assert.deepEqual(await sessions.json(), { sessions: [] })
+
+  const put = await app.request(
+    '/api/files/f1',
+    {
+      method: 'PUT',
+      headers: {
+        ...headers,
+        'x-file-name': encodeURIComponent('a.txt'),
+        'content-type': 'text/plain',
+      },
+      body: 'hello',
+    },
+    fakeEnv
+  )
+  assert.equal(put.status, 204)
+
+  const file = await app.request('/api/files/f1', { headers }, fakeEnv)
+  assert.equal(file.status, 200)
+  assert.equal(await file.text(), 'hello')
+})
+
+test('有效 Bearer 令牌可以下载工作区文件', async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
+  try {
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+    await manager.ensure('session-1')
+    await manager.writeFile('session-1', 'output/a.txt', 'hello')
+    const app = await makeApp({ dataDir, auth: { password: 'secret' } }, { sandbox: manager })
+    const token = await loginToken(app)
+
+    const response = await app.request(
+      `/api/workspaces/session-1/file?path=${encodeURIComponent('output/a.txt')}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      fakeEnv
+    )
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'hello')
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('有效 Bearer 令牌可以发起聊天流', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+  const token = await loginToken(app)
+  const command = {
+    op: 'send',
+    sessionId: 'session-1',
+    replyId: 'reply-1',
+    model: { provider: 'Missing', name: 'missing' },
+    reasoning: 'off',
+    tools: { web: false },
+    client: { timeZone: 'UTC', locale: 'zh', reminder: '' },
+    question: {
+      id: 'question-1',
+      role: 'user',
+      content: '你好',
+      files: [],
+      createdAt: 1,
+    },
+  }
+  const response = await app.request(
+    '/api/chat',
+    postJson({ body: JSON.stringify(command), headers: { authorization: `Bearer ${token}` } }),
+    fakeEnv
+  )
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/)
+  const text = await response.text()
+  assert.match(text, /"kind":"model_not_found"/)
+})
+
+test('伪造、篡改和过期的 Bearer 令牌都返回 401，Bearer 优先于 Cookie', async () => {
+  const now = 1_000_000
+  const app = await makeApp({ auth: { password: 'secret' } }, { now: () => now })
+  const token = await loginToken(app)
+  const parts = token.split('.')
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2].startsWith('A') ? 'B' : 'A'}${parts[2].slice(1)}`
+  const expired = createSessionToken('secret', now - SESSION_TTL_MS - 1)
+
+  for (const value of ['not-a-token', tampered, expired]) {
+    const response = await app.request(
+      '/api/models',
+      { headers: { authorization: `Bearer ${value}` } },
+      fakeEnv
+    )
+    assert.equal(response.status, 401)
+  }
+
+  const login = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret' }) }),
+    fakeEnv
+  )
+  const cookie = cookieFrom(login)
+  // 无效的 Bearer 不会回退到有效的 Cookie
+  const both = await app.request(
+    '/api/models',
+    { headers: { cookie, authorization: 'Bearer not-a-token' } },
+    fakeEnv
+  )
+  assert.equal(both.status, 401)
+  // 有效的 Bearer 优先于无效的 Cookie
+  const bearerWins = await app.request(
+    '/api/models',
+    { headers: { cookie: 'chatbot_session=bad', authorization: `Bearer ${token}` } },
+    fakeEnv
+  )
+  assert.equal(bearerWins.status, 200)
+})
+
+test('bearer 登录口令错误照样触发限速', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+  for (let index = 0; index < 10; index += 1) {
+    const response = await app.request(
+      '/api/auth/login',
+      postJson({
+        body: JSON.stringify({ password: 'nope' }),
+        headers: { 'x-auth-mode': 'bearer' },
+      }),
+      fakeEnv
+    )
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.getSetCookie().length, 0)
+  }
+  const limited = await app.request(
+    '/api/auth/login',
+    postJson({
+      body: JSON.stringify({ password: 'secret' }),
+      headers: { 'x-auth-mode': 'bearer' },
+    }),
+    fakeEnv
+  )
+  assert.equal(limited.status, 429)
+})
+
+test('Web Cookie 登录保持原样', async () => {
+  const app = await makeApp({ auth: { password: 'secret' } })
+  const login = await app.request(
+    '/api/auth/login',
+    postJson({ body: JSON.stringify({ password: 'secret' }) }),
+    fakeEnv
+  )
+  assert.equal(login.status, 204)
+  assert.equal(await login.text(), '')
+  assert.match(login.headers.getSetCookie()[0], /^chatbot_session=/)
+
+  const cookie = cookieFrom(login)
+  const status = await app.request('/api/status', { headers: { cookie } }, fakeEnv)
+  assert.deepEqual(await status.json(), { authRequired: true, loggedIn: true })
+  const models = await app.request('/api/models', { headers: { cookie } }, fakeEnv)
+  assert.equal(models.status, 200)
 })
 
 test('请求体不合法：不是 JSON、不是对象、太大', async () => {

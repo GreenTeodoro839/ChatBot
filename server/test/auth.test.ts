@@ -4,6 +4,7 @@ import {
   clearSessionCookie,
   createLoginLimiter,
   createSessionToken,
+  readBearerToken,
   readCookie,
   SESSION_COOKIE,
   sessionCookie,
@@ -76,6 +77,21 @@ test('从 Cookie 头里取值', () => {
   assert.equal(readCookie(`${SESSION_COOKIE}=xyz`, SESSION_COOKIE), 'xyz')
   assert.equal(readCookie('a=1', SESSION_COOKIE), undefined)
   assert.equal(readCookie(undefined, SESSION_COOKIE), undefined)
+})
+
+test('从 Authorization 头里取 Bearer 令牌', () => {
+  assert.equal(readBearerToken('Bearer abc.def.ghi'), 'abc.def.ghi')
+  assert.equal(readBearerToken('bearer abc'), 'abc')
+  assert.equal(readBearerToken('BeArEr abc'), 'abc')
+  assert.equal(readBearerToken('  Bearer   abc  '), 'abc')
+  assert.equal(readBearerToken('Bearer\tabc'), 'abc')
+  assert.equal(readBearerToken(undefined), undefined)
+  assert.equal(readBearerToken(''), undefined)
+  assert.equal(readBearerToken('Bearer'), undefined)
+  assert.equal(readBearerToken('Bearer   '), undefined)
+  assert.equal(readBearerToken('Basic abc'), undefined)
+  assert.equal(readBearerToken('Bearer a b'), undefined)
+  assert.equal(readBearerToken('abc'), undefined)
 })
 
 test('登录限速：10 分钟内 10 次失败后拒绝，窗口过去后恢复', () => {

@@ -99,6 +99,15 @@ export const readCookie = (header: string | undefined, name: string): string | u
   return undefined
 }
 
+/** 从 Authorization 头里取 Bearer 令牌；scheme 大小写不敏感，允许前后空白。 */
+export const readBearerToken = (header: string | undefined): string | undefined => {
+  if (!header) {
+    return undefined
+  }
+  const match = /^\s*bearer\s+(\S+)\s*$/i.exec(header)
+  return match?.[1]
+}
+
 export type LoginLimiter = {
   isLimited: (address: string) => boolean
   recordFailure: (address: string) => void

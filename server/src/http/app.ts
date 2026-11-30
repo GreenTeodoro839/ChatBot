@@ -9,6 +9,7 @@ import type {
   ChatEvent,
   ChatQuestion,
   ChatTurn,
+  LoginTokenResponse,
   OutputFile,
   StatusResponse,
 } from '../../../shared/protocol.ts'
@@ -18,8 +19,10 @@ import {
   clearSessionCookie,
   createLoginLimiter,
   createSessionToken,
+  readBearerToken,
   readCookie,
   SESSION_COOKIE,
+  SESSION_TTL_MS,
   sessionCookie,
   verifyPassword,
   verifySessionToken,
@@ -97,6 +100,10 @@ export type AppDeps = {
   idleMs?: number
   now?: () => number
 }
+
+/** 登录成功后发放凭据的方式。请求头优先于请求体，缺省是 Web 用的 cookie。 */
+const isAuthMode = (value: unknown): value is 'cookie' | 'bearer' =>
+  value === 'cookie' || value === 'bearer'
 
 const SSE_HEADERS = {
   'Content-Type': 'text/event-stream; charset=utf-8',
@@ -293,7 +300,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       await next()
       return
     }
-    const token = readCookie(c.req.header('cookie'), SESSION_COOKIE)
+    const token =
+      readBearerToken(c.req.header('authorization')) ??
+      readCookie(c.req.header('cookie'), SESSION_COOKIE)
     if (!verifySessionToken(token, config.auth.password, now())) {
       return jsonError(c, 401, '需要登录')
     }
@@ -307,7 +316,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       loggedIn:
         config.auth === null ||
         verifySessionToken(
-          readCookie(c.req.header('cookie'), SESSION_COOKIE),
+          readBearerToken(c.req.header('authorization')) ??
+            readCookie(c.req.header('cookie'), SESSION_COOKIE),
           config.auth.password,
           now()
         ),
@@ -319,6 +329,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const address = clientAddress(c)
     if (limiter.isLimited(address)) {
       return jsonError(c, 429, '尝试太多次，请稍后再试')
+    }
+    const headerMode = c.req.header('x-auth-mode')
+    if (headerMode !== undefined && !isAuthMode(headerMode)) {
+      return jsonError(c, 400, 'X-Auth-Mode 只能是 cookie 或 bearer', 'bad_request')
     }
     const body = await readJsonBody(c.req.raw, bodyLimit)
     if (!body.ok) {
@@ -332,7 +346,16 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     if (!isRecord(body.value) || typeof body.value.password !== 'string') {
       return jsonError(c, 400, '请求体必须包含 password 字符串', 'bad_request')
     }
+    const bodyMode = body.value.mode
+    if (bodyMode !== undefined && !isAuthMode(bodyMode)) {
+      return jsonError(c, 400, 'mode 只能是 cookie 或 bearer', 'bad_request')
+    }
+    const mode = headerMode ?? bodyMode ?? 'cookie'
     if (!config.auth) {
+      if (mode === 'bearer') {
+        const response: LoginTokenResponse = { token: null, expiresAt: null }
+        return c.json(response)
+      }
       return c.body(null, 204)
     }
     if (!verifyPassword(body.value.password, config.auth.password)) {
@@ -340,9 +363,17 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 401, '口令错误')
     }
     limiter.reset(address)
+    const at = now()
+    if (mode === 'bearer') {
+      const response: LoginTokenResponse = {
+        token: createSessionToken(config.auth.password, at),
+        expiresAt: at + SESSION_TTL_MS,
+      }
+      return c.json(response)
+    }
     c.header(
       'Set-Cookie',
-      sessionCookie(createSessionToken(config.auth.password, now()), isSecureRequest(c))
+      sessionCookie(createSessionToken(config.auth.password, at), isSecureRequest(c))
     )
     return c.body(null, 204)
   })
