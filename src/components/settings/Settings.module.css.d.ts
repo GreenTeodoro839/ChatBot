@@ -9,10 +9,23 @@ declare const styles: {
   readonly row: string
   readonly text: string
   readonly label: string
+  readonly memorySection: string
+  readonly memorySectionDisabled: string
+  readonly memorySectionTitle: string
+  readonly memoryUpdatedAt: string
+  readonly memoryDisabledHint: string
   readonly memoryAdd: string
   readonly memoryAddRow: string
   readonly memoryInput: string
   readonly memoryEdit: string
+  readonly memoryTextarea: string
+  readonly memoryEditActions: string
+  readonly memoryProfile: string
+  readonly memoryProfileView: string
+  readonly memoryProfileHeading: string
+  readonly memoryProfileItem: string
+  readonly memoryProfileLine: string
+  readonly memoryProfileActions: string
   readonly memoryEntry: string
   readonly memoryActions: string
   readonly memoryEmpty: string
@@ -41,6 +54,7 @@ declare const styles: {
   readonly mobileConfirm: string
   readonly importConfirm: string
   readonly importConfirmText: string
+  readonly clearOptions: string
   readonly deleteConfirm: string
   readonly deleteActions: string
 }

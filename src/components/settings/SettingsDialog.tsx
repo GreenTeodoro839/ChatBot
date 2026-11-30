@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { MemoryEntry } from '../../../shared/protocol.js'
+import type { MemoryClearScope, MemoryEntry, MemoryResponse } from '../../../shared/protocol.js'
 import {
   IconDarkOutline16,
   IconDataOutline16,
@@ -22,8 +22,18 @@ import {
   importHistory,
 } from '../../services/chat/backup.js'
 import { ApiError } from '../../services/api/client.js'
-import { addMemory, deleteMemory, loadMemory, updateMemory } from '../../services/memory.js'
+import {
+  addMemory,
+  clearMemory,
+  deleteMemory,
+  distillMemory,
+  loadMemory,
+  saveMemoryProfile,
+  setMemoryEnabled,
+  updateMemory,
+} from '../../services/memory.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { formatDate } from '../../utils/format.js'
 import { logout, useAuth } from '../../services/auth.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
@@ -39,6 +49,7 @@ import { useTranslate, type TranslationKey, type TranslationMessage } from '../.
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
+import { Switch } from '../base/Switch.js'
 import { showToast } from '../base/toastState.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
@@ -143,12 +154,46 @@ const SettingsContent = ({
   )
 }
 
-/** 记忆：手动维护关于用户的事实，增删改都用后端返回的完整列表。 */
+/** 画像来自后端整理的 Markdown：小标题、列表项和普通行分别排版，不在设置里露出标记。 */
+const ProfileText = ({ text }: { text: string }) => (
+  <div className={styles.memoryProfileView}>
+    {text.split('\n').map((line, index) => {
+      const heading = /^#{1,6}\s+(.*)$/.exec(line)
+      if (heading) {
+        return (
+          <div key={index} className={styles.memoryProfileHeading}>
+            {heading[1]}
+          </div>
+        )
+      }
+      const item = /^[-*]\s+(.*)$/.exec(line)
+      if (item) {
+        return (
+          <div key={index} className={styles.memoryProfileItem}>
+            {item[1]}
+          </div>
+        )
+      }
+      return line.trim() ? (
+        <div key={index} className={styles.memoryProfileLine}>
+          {line}
+        </div>
+      ) : null
+    })}
+  </div>
+)
+
+/**
+ * 记忆：顶部是总开关和清除，下面分「我的设定」（手动列表）与「AI 对我的印象」（动态画像）。
+ * 关闭总开关时两块置灰但仍可查看，写入类操作先禁用。
+ */
 const MemorySettings = () => {
   const t = useTranslate()
-  const [entries, setEntries] = useState<MemoryEntry[]>([])
+  const [memory, setMemory] = useState<MemoryResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [toggling, setToggling] = useState(false)
+  const [toggleError, setToggleError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
@@ -156,22 +201,40 @@ const MemorySettings = () => {
   const [editText, setEditText] = useState('')
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null)
+  const [editingProfile, setEditingProfile] = useState(false)
+  const [profileDraft, setProfileDraft] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
+  const [distilling, setDistilling] = useState(false)
+  const [clearOpen, setClearOpen] = useState(false)
+  const [clearing, setClearing] = useState<MemoryClearScope | null>(null)
+  const [clearError, setClearError] = useState<string | null>(null)
   const addingRef = useRef(false)
   const savingRef = useRef(false)
   const deletingRef = useRef(false)
+  const togglingRef = useRef(false)
+  const savingProfileRef = useRef(false)
+  const distillingRef = useRef(false)
+  const clearingRef = useRef(false)
   // Esc 取消编辑后输入框卸载时，别让残留的失焦再保存一次
   const skipBlur = useRef(false)
+
+  const entries = memory?.entries ?? []
+  // 还没读回来时按开启处理，读到 false 再置灰
+  const enabled = memory?.enabled !== false
+  const profile = memory?.profile ?? ''
+  const updatedAt = memory?.updatedAt ? formatDate(memory.updatedAt) : null
 
   const failureMessage = (error: unknown) =>
     error instanceof ApiError ? error.message : t('operationFailed')
 
-  // 打开这一栏时读取最新列表
+  // 打开这一栏时读取最新状态
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
     setLoadError(null)
     loadMemory(controller.signal)
-      .then((response) => setEntries(response.entries))
+      .then(setMemory)
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setLoadError(error instanceof ApiError ? error.message : t('operationFailed'))
@@ -185,17 +248,45 @@ const MemorySettings = () => {
     return () => controller.abort()
   }, [t])
 
+  // 开关或清除打断进行中的就地编辑，别让旧输入写回
+  const resetEditing = () => {
+    skipBlur.current = true
+    setEditingId(null)
+    setEditText('')
+    setRowError(null)
+    setEditingProfile(false)
+    setProfileDraft('')
+    setProfileError(null)
+  }
+
+  const toggleEnabled = async (next: boolean) => {
+    if (togglingRef.current || loading) {
+      return
+    }
+    togglingRef.current = true
+    setToggling(true)
+    setToggleError(null)
+    try {
+      setMemory(await setMemoryEnabled(next))
+      resetEditing()
+    } catch (error) {
+      setToggleError(failureMessage(error))
+    } finally {
+      togglingRef.current = false
+      setToggling(false)
+    }
+  }
+
   const add = async () => {
     // 列表还没读回来时先不写，免得 GET 的结果覆盖刚添加的那条
-    if (addingRef.current || loading) {
+    if (addingRef.current || loading || !enabled) {
       return
     }
     addingRef.current = true
     setAdding(true)
     setAddError(null)
     try {
-      const response = await addMemory(draft)
-      setEntries(response.entries)
+      setMemory(await addMemory(draft))
       setLoadError(null)
       setDraft('')
     } catch (error) {
@@ -237,8 +328,7 @@ const MemorySettings = () => {
     savingRef.current = true
     setRowError(null)
     try {
-      const response = await updateMemory(entry.id, editText)
-      setEntries(response.entries)
+      setMemory(await updateMemory(entry.id, editText))
       setLoadError(null)
       setEditingId(null)
       setEditText('')
@@ -250,7 +340,7 @@ const MemorySettings = () => {
   }
 
   const remove = async (entry: MemoryEntry) => {
-    if (deletingRef.current) {
+    if (deletingRef.current || !enabled) {
       return
     }
     deletingRef.current = true
@@ -258,7 +348,11 @@ const MemorySettings = () => {
     setRowError(null)
     try {
       await deleteMemory(entry.id)
-      setEntries((current) => current.filter((item) => item.id !== entry.id))
+      setMemory((current) =>
+        current
+          ? { ...current, entries: current.entries.filter((item) => item.id !== entry.id) }
+          : current
+      )
       setLoadError(null)
     } catch (error) {
       setRowError({ id: entry.id, message: failureMessage(error) })
@@ -268,107 +362,380 @@ const MemorySettings = () => {
     }
   }
 
+  const startProfileEdit = () => {
+    setProfileDraft(profile)
+    setProfileError(null)
+    setEditingProfile(true)
+  }
+
+  const cancelProfileEdit = () => {
+    setEditingProfile(false)
+    setProfileDraft('')
+    setProfileError(null)
+  }
+
+  const saveProfile = async () => {
+    if (savingProfileRef.current) {
+      return
+    }
+    savingProfileRef.current = true
+    setSavingProfile(true)
+    setProfileError(null)
+    try {
+      setMemory(await saveMemoryProfile(profileDraft))
+      setEditingProfile(false)
+      setProfileDraft('')
+      showToast({ key: 'settingsMemoryProfileSaved' })
+    } catch (error) {
+      setProfileError(failureMessage(error))
+    } finally {
+      savingProfileRef.current = false
+      setSavingProfile(false)
+    }
+  }
+
+  const distill = async () => {
+    if (distillingRef.current || !enabled) {
+      return
+    }
+    distillingRef.current = true
+    setDistilling(true)
+    setProfileError(null)
+    try {
+      const response = await distillMemory()
+      if (response === null) {
+        showToast({ key: 'settingsMemoryDistillEmpty' })
+      } else {
+        setMemory(response)
+        showToast({ key: 'settingsMemoryDistillDone' })
+      }
+    } catch (error) {
+      setProfileError(failureMessage(error))
+    } finally {
+      distillingRef.current = false
+      setDistilling(false)
+    }
+  }
+
+  const clear = async (scope: MemoryClearScope) => {
+    if (clearingRef.current) {
+      return
+    }
+    clearingRef.current = true
+    setClearing(scope)
+    setClearError(null)
+    try {
+      setMemory(await clearMemory(scope))
+      resetEditing()
+      setClearOpen(false)
+      showToast({ key: 'settingsMemoryCleared' })
+    } catch (error) {
+      setClearError(failureMessage(error))
+    } finally {
+      clearingRef.current = false
+      setClearing(null)
+    }
+  }
+
+  const disabledHint = !enabled ? (
+    <div className={styles.memoryDisabledHint}>{t('settingsMemoryDisabledHint')}</div>
+  ) : null
+
   return (
     <>
-      <div className={clsx(styles.cell, styles.memoryAdd)}>
-        <div className={styles.description}>{t('settingsMemoryDescription')}</div>
-        <div className={styles.memoryAddRow}>
-          <input
-            className={styles.memoryInput}
-            type="text"
-            aria-label={t('settingsMemoryPlaceholder')}
-            placeholder={t('settingsMemoryPlaceholder')}
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value)
-              setAddError(null)
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                void add()
-              }
-            }}
+      <SettingCell
+        label={t('settingsMemoryEnabled')}
+        description={t('settingsMemoryEnabledDescription')}
+        status={
+          toggleError
+            ? { key: 'settingsMemoryError', params: { message: toggleError }, error: true }
+            : null
+        }
+        action={
+          <Switch
+            checked={enabled}
+            disabled={loading || toggling || memory === null}
+            label={t('settingsMemoryEnabled')}
+            onChange={(next) => void toggleEnabled(next)}
           />
+        }
+      />
+      <SettingCell
+        label={t('settingsMemoryClear')}
+        description={t('settingsMemoryClearDescription')}
+        status={null}
+        action={
           <Button
-            variant="outlined"
+            variant="dangerOutlined"
             size="m"
             className={styles.cellButton}
-            disabled={adding || loading}
-            onClick={() => void add()}
+            disabled={loading || memory === null}
+            onClick={() => {
+              setClearError(null)
+              setClearOpen(true)
+            }}
           >
-            {t('settingsMemoryAdd')}
+            {t('settingsMemoryClear')}
           </Button>
-        </div>
-        {addError || loadError ? (
-          <div className={clsx(styles.description, styles.error)} role="alert">
-            {t('settingsMemoryError', { message: addError ?? loadError ?? '' })}
+        }
+      />
+
+      <div className={clsx(styles.memorySection, !enabled && styles.memorySectionDisabled)}>
+        <div className={styles.memorySectionTitle}>{t('settingsMemoryManualTitle')}</div>
+        {disabledHint}
+        <div className={clsx(styles.cell, styles.memoryAdd)}>
+          <div className={styles.description}>{t('settingsMemoryDescription')}</div>
+          <div className={styles.memoryAddRow}>
+            <input
+              className={styles.memoryInput}
+              type="text"
+              aria-label={t('settingsMemoryPlaceholder')}
+              placeholder={t('settingsMemoryPlaceholder')}
+              value={draft}
+              disabled={!enabled || loading}
+              onChange={(event) => {
+                setDraft(event.target.value)
+                setAddError(null)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void add()
+                }
+              }}
+            />
+            <Button
+              variant="outlined"
+              size="m"
+              className={styles.cellButton}
+              disabled={adding || loading || !enabled}
+              onClick={() => void add()}
+            >
+              {t('settingsMemoryAdd')}
+            </Button>
           </div>
+          {addError || loadError ? (
+            <div className={clsx(styles.description, styles.error)} role="alert">
+              {t('settingsMemoryError', { message: addError ?? loadError ?? '' })}
+            </div>
+          ) : null}
+        </div>
+        {entries.map((entry) =>
+          editingId === entry.id ? (
+            <div key={entry.id} className={clsx(styles.cell, styles.memoryEdit)}>
+              <div className={styles.memoryAddRow}>
+                <input
+                  className={styles.memoryInput}
+                  type="text"
+                  autoFocus
+                  aria-label={t('settingsMemoryEdit')}
+                  value={editText}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => setEditText(event.target.value)}
+                  onBlur={() => void saveEdit(entry)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault()
+                      void saveEdit(entry)
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      cancelEdit()
+                    }
+                  }}
+                />
+              </div>
+              {rowError?.id === entry.id ? (
+                <div className={clsx(styles.description, styles.error)} role="alert">
+                  {t('settingsMemoryError', { message: rowError.message })}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <SettingCell
+              key={entry.id}
+              className={styles.memoryEntry}
+              label={entry.text}
+              status={
+                rowError?.id === entry.id
+                  ? {
+                      key: 'settingsMemoryError',
+                      params: { message: rowError.message },
+                      error: true,
+                    }
+                  : null
+              }
+              action={
+                <div className={styles.memoryActions}>
+                  <IconButton
+                    icon={<IconEditOutline16 />}
+                    tooltip={t('settingsMemoryEdit')}
+                    disabled={!enabled}
+                    onClick={() => startEdit(entry)}
+                  />
+                  <IconButton
+                    icon={<IconTrashOutline16 />}
+                    tooltip={t('delete')}
+                    disabled={!enabled || deletingId === entry.id}
+                    onClick={() => void remove(entry)}
+                  />
+                </div>
+              }
+            />
+          )
+        )}
+        {!loading && !loadError && entries.length === 0 ? (
+          <div className={clsx(styles.cell, styles.memoryEmpty)}>{t('settingsMemoryEmpty')}</div>
         ) : null}
       </div>
-      {entries.map((entry) =>
-        editingId === entry.id ? (
-          <div key={entry.id} className={clsx(styles.cell, styles.memoryEdit)}>
-            <div className={styles.memoryAddRow}>
-              <input
-                className={styles.memoryInput}
-                type="text"
-                autoFocus
-                aria-label={t('settingsMemoryEdit')}
-                value={editText}
-                onFocus={(event) => event.target.select()}
-                onChange={(event) => setEditText(event.target.value)}
-                onBlur={() => void saveEdit(entry)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    void saveEdit(entry)
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    cancelEdit()
-                  }
-                }}
-              />
-            </div>
-            {rowError?.id === entry.id ? (
+
+      <div className={clsx(styles.memorySection, !enabled && styles.memorySectionDisabled)}>
+        <div className={styles.memorySectionTitle}>
+          <span>{t('settingsMemoryProfileTitle')}</span>
+          {updatedAt ? (
+            <span className={styles.memoryUpdatedAt}>
+              {t('settingsMemoryUpdatedAt', { date: updatedAt })}
+            </span>
+          ) : null}
+        </div>
+        {disabledHint}
+        {editingProfile ? (
+          <div className={clsx(styles.cell, styles.memoryEdit)}>
+            <textarea
+              className={styles.memoryTextarea}
+              autoFocus
+              rows={7}
+              aria-label={t('settingsMemoryProfileEdit')}
+              placeholder={t('settingsMemoryProfilePlaceholder')}
+              value={profileDraft}
+              disabled={savingProfile}
+              onChange={(event) => {
+                setProfileDraft(event.target.value)
+                setProfileError(null)
+              }}
+            />
+            {profileError ? (
               <div className={clsx(styles.description, styles.error)} role="alert">
-                {t('settingsMemoryError', { message: rowError.message })}
+                {t('settingsMemoryError', { message: profileError })}
+              </div>
+            ) : null}
+            <div className={styles.memoryEditActions}>
+              <Button
+                variant="outlined"
+                size="m"
+                className={styles.cellButton}
+                disabled={savingProfile}
+                onClick={cancelProfileEdit}
+              >
+                {t('cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                size="m"
+                className={styles.cellButton}
+                disabled={savingProfile}
+                onClick={() => void saveProfile()}
+              >
+                {t(savingProfile ? 'saving' : 'save')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className={clsx(styles.cell, styles.memoryProfile)}>
+            {loading ? null : profile ? (
+              <ProfileText text={profile} />
+            ) : (
+              <div className={styles.memoryEmpty}>{t('settingsMemoryProfileEmpty')}</div>
+            )}
+            <div className={styles.memoryProfileActions}>
+              <Button
+                variant="outlined"
+                size="m"
+                className={styles.cellButton}
+                disabled={!enabled || loading}
+                onClick={startProfileEdit}
+              >
+                {t(profile ? 'settingsMemoryProfileEditAction' : 'settingsMemoryProfileCreate')}
+              </Button>
+              <Button
+                variant="outlined"
+                size="m"
+                className={styles.cellButton}
+                aria-busy={distilling}
+                disabled={!enabled || loading || distilling}
+                onClick={() => void distill()}
+              >
+                {distilling ? <IconLoadingOutline16 /> : null}
+                {t(distilling ? 'settingsMemoryDistilling' : 'settingsMemoryDistill')}
+              </Button>
+            </div>
+            {profileError ? (
+              <div className={clsx(styles.description, styles.error)} role="alert">
+                {t('settingsMemoryError', { message: profileError })}
               </div>
             ) : null}
           </div>
-        ) : (
-          <SettingCell
-            key={entry.id}
-            className={styles.memoryEntry}
-            label={entry.text}
-            status={
-              rowError?.id === entry.id
-                ? { key: 'settingsMemoryError', params: { message: rowError.message }, error: true }
-                : null
+        )}
+      </div>
+
+      {clearOpen ? (
+        <ClearMemoryConfirm
+          busy={clearing}
+          error={clearError}
+          onCancel={() => {
+            if (!clearing) {
+              setClearOpen(false)
             }
-            action={
-              <div className={styles.memoryActions}>
-                <IconButton
-                  icon={<IconEditOutline16 />}
-                  tooltip={t('settingsMemoryEdit')}
-                  onClick={() => startEdit(entry)}
-                />
-                <IconButton
-                  icon={<IconTrashOutline16 />}
-                  tooltip={t('delete')}
-                  disabled={deletingId === entry.id}
-                  onClick={() => void remove(entry)}
-                />
-              </div>
-            }
-          />
-        )
-      )}
-      {!loading && !loadError && entries.length === 0 ? (
-        <div className={clsx(styles.cell, styles.memoryEmpty)}>{t('settingsMemoryEmpty')}</div>
+          }}
+          onClear={(scope) => void clear(scope)}
+        />
       ) : null}
     </>
+  )
+}
+
+/** 清除记忆的二次确认：分别对应只清自动记忆和连手动设定一起清。 */
+const ClearMemoryConfirm = ({
+  busy,
+  error,
+  onCancel,
+  onClear,
+}: {
+  busy: MemoryClearScope | null
+  error: string | null
+  onCancel: () => void
+  onClear: (scope: MemoryClearScope) => void
+}) => {
+  const t = useTranslate()
+  return (
+    <Modal
+      title={t('settingsMemoryClearConfirmTitle')}
+      className={styles.deleteConfirm}
+      onClose={onCancel}
+      footer={
+        <div className={styles.deleteActions} aria-busy={busy !== null}>
+          <Button variant="outlined" autoFocus disabled={busy !== null} onClick={onCancel}>
+            {t('cancel')}
+          </Button>
+          <Button variant="dangerOutlined" disabled={busy !== null} onClick={() => onClear('auto')}>
+            {t(busy === 'auto' ? 'settingsMemoryClearing' : 'settingsMemoryClearAuto')}
+          </Button>
+          <Button variant="danger" disabled={busy !== null} onClick={() => onClear('all')}>
+            {t(busy === 'all' ? 'settingsMemoryClearing' : 'settingsMemoryClearAll')}
+          </Button>
+        </div>
+      }
+    >
+      <div className={styles.clearOptions}>
+        <div>{t('settingsMemoryClearAutoDescription')}</div>
+        <div>{t('settingsMemoryClearAllDescription')}</div>
+        {error ? (
+          <div className={styles.error} role="alert">
+            {t('settingsMemoryError', { message: error })}
+          </div>
+        ) : null}
+      </div>
+    </Modal>
   )
 }
 

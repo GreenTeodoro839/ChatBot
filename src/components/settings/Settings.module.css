@@ -104,6 +104,43 @@
   line-height: 22px;
 }
 
+.memorySection {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.memorySectionDisabled {
+  opacity: 0.55;
+}
+
+.memorySectionTitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 0 2px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.memoryUpdatedAt {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.memoryDisabledHint {
+  padding: 4px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .memoryAdd {
   display: flex;
   flex-direction: column;
@@ -144,6 +181,85 @@
 .memoryEdit {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.memoryTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  padding: 10px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 14px;
+  background-color: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  resize: vertical;
+  outline: none;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &::placeholder {
+    color: var(--dsw-alias-label-caption);
+  }
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
+.memoryEditActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.memoryProfile {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memoryProfileView {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.memoryProfileHeading {
+  margin-top: 8px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+
+  &:first-child {
+    margin-top: 0;
+  }
+}
+
+.memoryProfileItem {
+  position: relative;
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+
+  &::before {
+    content: '•';
+    position: absolute;
+    left: 2px;
+    color: var(--dsw-alias-label-tertiary);
+  }
+}
+
+.memoryProfileLine {
+  overflow-wrap: anywhere;
+}
+
+.memoryProfileActions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -463,6 +579,17 @@
     font-size: 16px;
   }
 
+  .memoryTextarea {
+    min-height: 160px;
+    padding: 12px 16px;
+    border-radius: 18px;
+    font-size: 16px;
+  }
+
+  .memoryProfileActions > button {
+    flex: 1 1 auto;
+  }
+
   .cellButton {
     flex-shrink: 0;
     min-height: 44px;
@@ -540,6 +667,15 @@
 
 .importConfirmText {
   color: var(--dsw-alias-label-primary);
+}
+
+.clearOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 22px;
 }
 
 .deleteConfirm {
