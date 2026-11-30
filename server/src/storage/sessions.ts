@@ -7,6 +7,18 @@ import type { Message, Session, SessionSummary } from '../../../shared/session.t
 import { isSessionId } from '../sandbox/types.ts'
 import { isRecord } from '../values.ts'
 import { createFileStore, isFileId, type FileStore } from './files.ts'
+import {
+  backfillChatsFtsIfEmpty,
+  clearChats,
+  deleteChatIndex,
+  ensureChatsFts,
+  indexChat,
+  readChat as readChatFromDb,
+  searchChats as searchChatsInDb,
+  updateChatTitle,
+  type ChatSearchResult,
+  type ChatTranscript,
+} from './fts.ts'
 
 /**
  * 会话和导入暂存区，存在 <用户目录>/chat.db。
@@ -177,6 +189,10 @@ export type SessionStore = {
   list: () => SessionSummary[]
   /** 整份会话；不存在时返回 null */
   get: (id: string) => Session | null
+  /** 按关键词检索历史会话，按相关度排序 */
+  searchChats: (query: string, limit?: number) => ChatSearchResult[]
+  /** 读取会话的日期、标题和纯文本消息；不存在时返回 null */
+  readChat: (sessionId: string) => ChatTranscript | null
   /** 写入整份会话：摘要列和附件引用在同一个事务里更新 */
   save: (session: Session) => void
   /**
@@ -316,6 +332,11 @@ export const createSessionStore = (userDir: string): SessionStore => {
         db.prepare('DELETE FROM import_sessions').run()
       })
     }
+    // 全文索引是派生表：新库建表，老库第一次打开时补建一次
+    transaction(() => {
+      ensureChatsFts(db)
+      backfillChatsFtsIfEmpty(db)
+    })
     rmSync(importsRoot, { recursive: true, force: true })
   } catch (error) {
     db.close()
@@ -370,6 +391,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
       for (const fileId of collectFileIds(value.value)) {
         insertFile.run(value.id, fileId)
       }
+      indexChat(db, value.value)
     })
   }
 
@@ -405,6 +427,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
         JSON.stringify({ ...value, title: nextTitle, messages }),
         sessionId
       )
+      indexChat(db, { ...value, title: nextTitle, messages })
     })
   }
 
@@ -429,6 +452,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
         JSON.stringify(updated),
         id
       )
+      updateChatTitle(db, id, title)
     })
     return true
   }
@@ -443,6 +467,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
         db.prepare('SELECT 1 AS present FROM sessions WHERE id = ?').get(id) !== undefined
       db.prepare('DELETE FROM session_files WHERE session_id = ?').run(id)
       db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+      deleteChatIndex(db, id)
       const stillUsed = db.prepare(
         'SELECT 1 AS present FROM session_files WHERE file_id = ? LIMIT 1'
       )
@@ -571,6 +596,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
     transaction(() => {
       db.prepare('DELETE FROM session_files').run()
       db.prepare('DELETE FROM sessions').run()
+      clearChats(db)
       const insert = db.prepare(
         'INSERT INTO sessions (id, title, created_at, updated_at, data) VALUES (?, ?, ?, ?, ?)'
       )
@@ -582,6 +608,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
         for (const fileId of collectFileIds(envelope.value)) {
           insertFile.run(envelope.id, fileId)
         }
+        indexChat(db, envelope.value)
       }
       db.prepare('DELETE FROM import_sessions').run()
     })
@@ -623,6 +650,8 @@ export const createSessionStore = (userDir: string): SessionStore => {
   return {
     list,
     get,
+    searchChats: (query, limit) => searchChatsInDb(db, query, limit),
+    readChat: (sessionId) => readChatFromDb(db, sessionId),
     save,
     saveReply,
     rename,
