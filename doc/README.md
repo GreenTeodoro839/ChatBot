@@ -30,4 +30,17 @@
 | [plan/25-auto-memory.md](plan/25-auto-memory.md)             | 自动记忆与历史检索：四层结构、开关清除、Event Sourcing、水位与触发 | 做自动记忆、历史检索或改记忆存储与设置页时   |
 | [plan/26-memory-prompts.md](plan/26-memory-prompts.md)       | 自动记忆提示词参考：滚动蒸馏、季度重锚定、系统注入与工具描述       | 调优蒸馏/重锚提示词或检索工具描述时          |
 
-里程碑依次是 M0、M1、M2、M3、M4、M5、M6，每个单独可验证。工作方式、测试规则和代码约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
+## Android 客户端
+
+原生 Android App（Kotlin + Jetpack Compose）放在 `android/` 目录，方案按主题拆在 `doc/android/`：
+
+| 文件                                                     | 内容                                                                     | 什么时候读                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------- |
+| [android/00-overview.md](android/00-overview.md)         | 背景、目标、技术选型（对照 DeepSeek v2.6.1 架构）与已定决策              | 第一次接手 Android 客户端              |
+| [android/01-architecture.md](android/01-architecture.md) | 目录布局、依赖选型、模块职责、Docker Android SDK 构建与真机 `adb` 调试流 | 搭建工程、改分层或配构建环境时         |
+| [android/02-bearer-auth.md](android/02-bearer-auth.md)   | 后端 `Authorization: Bearer` 鉴权扩展与 Android 令牌处理                 | 改后端登录鉴权或客户端认证拦截器时     |
+| [android/03-ui-ux.md](android/03-ui-ux.md)               | 块级流式 Markdown、防抢手指滚底、软键盘/IME、BottomSheet、自托管特色界面 | 实现或打磨 Android 界面与交互时        |
+| [android/04-conformance.md](android/04-conformance.md)   | 防脱节体系：协议单一事实源、跨语言一致性向量、Quint 状态机轻量形式化验证 | 改协议、写一致性测试或维护状态机规约时 |
+| [android/10-milestones.md](android/10-milestones.md)     | A0–A3 里程碑拆分与每阶段的自动化/真机 `adb` 验证清单                     | 开始每个 Android 里程碑之前与验收时    |
+
+里程碑依次是 M0、M1、M2、M3、M4、M5、M6（Web 与后端）以及 A0、A1、A2、A3（Android），每个单独可验证。工作方式、测试规则和代码约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
