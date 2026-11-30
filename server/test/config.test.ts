@@ -23,6 +23,29 @@ const writeConfig = (text: string): string => {
   return file
 }
 
+/** 在 providers[0]、search 或 fetch 下写几行密钥配置，其余配置从简。 */
+const keyConfig = (section: 'providers' | 'search' | 'fetch', lines: string[]): string => {
+  if (section === 'providers') {
+    return `
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers:
+  - id: deepseek
+    api: anthropic-messages
+    baseUrl: https://example.com
+${lines.map((line) => `    ${line}`).join('\n')}
+    models: []
+`
+  }
+  return `
+listen: 127.0.0.1:8790
+dataDir: ./data
+${section}:
+${lines.map((line) => `  ${line}`).join('\n')}
+providers: []
+`
+}
+
 const baseConfig = `
 listen: 127.0.0.1:8790
 dataDir: ./data
@@ -175,18 +198,53 @@ providers: []
   await assert.rejects(loadConfig(file), /只能写一个/)
 })
 
-test('直接写 apiKey 会被拒绝', async () => {
-  const file = writeConfig(`
-listen: 127.0.0.1:8790
-dataDir: ./data
-providers:
-  - id: deepseek
-    api: anthropic-messages
-    baseUrl: https://example.com
-    apiKey: secret
-    models: []
-`)
-  await assert.rejects(loadConfig(file), /apiKeyFile 或 apiKeyEnv/)
+test('供应商、search、fetch 都可以直接写 apiKey，两侧空白会去掉', async () => {
+  const provider = await loadConfig(
+    writeConfig(keyConfig('providers', ['apiKey: "  direct-key  "']))
+  )
+  assert.equal(provider.providers[0].apiKey, 'direct-key')
+
+  const search = await loadConfig(writeConfig(keyConfig('search', ['apiKey: "  search-key  "'])))
+  assert.equal(search.search?.apiKey, 'search-key')
+
+  // fetch 自己写了密钥就不需要 search 的密钥
+  const fetch = await loadConfig(writeConfig(keyConfig('fetch', ['apiKey: fetch-key'])))
+  assert.equal(fetch.search, null)
+  assert.deepEqual(fetch.fetch, { provider: 'deepseek', apiKey: 'fetch-key' })
+})
+
+test('密钥的 apiKey、apiKeyFile、apiKeyEnv 只能写一个', async () => {
+  writeFileSync(path.join(dir, 'api.key'), 'file-key\n')
+  const pairs = [
+    ['apiKey: direct', 'apiKeyFile: ./api.key'],
+    ['apiKey: direct', 'apiKeyEnv: SOME_KEY'],
+    ['apiKeyFile: ./api.key', 'apiKeyEnv: SOME_KEY'],
+  ] as const
+  for (const section of ['providers', 'search', 'fetch'] as const) {
+    const label = section === 'providers' ? 'providers[0]' : section
+    for (const pair of pairs) {
+      const file = writeConfig(keyConfig(section, [...pair]))
+      await assert.rejects(loadConfig(file), (error: unknown) => {
+        assert.ok(error instanceof ConfigError)
+        assert.equal(error.message, `配置项 ${label} 的 apiKey、apiKeyFile、apiKeyEnv 只能写一个`)
+        return true
+      })
+    }
+  }
+})
+
+test('apiKey 必须是非空字符串，数字、空串和纯空白都不行', async () => {
+  for (const section of ['providers', 'search', 'fetch'] as const) {
+    const label = section === 'providers' ? 'providers[0]' : section
+    for (const value of ['123', '""', '"   "']) {
+      const file = writeConfig(keyConfig(section, [`apiKey: ${value}`]))
+      await assert.rejects(loadConfig(file), (error: unknown) => {
+        assert.ok(error instanceof ConfigError)
+        assert.equal(error.message, `配置项 ${label}.apiKey 必须是非空字符串`)
+        return true
+      })
+    }
+  }
 })
 
 test('密钥文件读不到时报错', async () => {
@@ -384,26 +442,7 @@ providers: []
   })
 })
 
-test('search 的密钥写法和供应商一致：不认 apiKey，两个来源只能写一个', async () => {
-  const direct = writeConfig(`
-listen: 127.0.0.1:8790
-dataDir: ./data
-search:
-  apiKey: secret
-providers: []
-`)
-  await assert.rejects(loadConfig(direct), /search\.apiKey.*apiKeyFile 或 apiKeyEnv/)
-
-  const both = writeConfig(`
-listen: 127.0.0.1:8790
-dataDir: ./data
-search:
-  apiKeyFile: ./search.key
-  apiKeyEnv: SEARCH_KEY
-providers: []
-`)
-  await assert.rejects(loadConfig(both), /search.*只能写一个/)
-
+test('search 的密钥文件读不到时报错', async () => {
   const missingFile = writeConfig(`
 listen: 127.0.0.1:8790
 dataDir: ./data
@@ -604,7 +643,7 @@ providers: []
     await assert.rejects(loadConfig(file), (error: unknown) => {
       assert.ok(error instanceof ConfigError)
       assert.match(error.message, /fetch\.provider 为 deepseek，但没有可用的密钥/)
-      assert.match(error.message, /apiKeyFile 或 apiKeyEnv/)
+      assert.match(error.message, /apiKey、apiKeyFile 或 apiKeyEnv/)
       return true
     })
   }

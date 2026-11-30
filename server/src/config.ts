@@ -41,7 +41,7 @@ export type ProviderConfig = {
   name: string
   api: string
   baseUrl: string
-  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；没配时为 undefined */
+  /** 密钥：直接写的 apiKey，或从 apiKeyFile、apiKeyEnv 读到的；没配时为 undefined */
   apiKey?: string
   compat?: Record<string, unknown>
   models: ModelConfig[]
@@ -68,7 +68,7 @@ export type AnthropicSearchConfig = {
 /** 联网搜索。没有这一节或没读到搜索密钥时，联网不可用。 */
 export type SearchConfig = {
   provider: SearchProviderKind
-  /** 从 apiKeyFile 或 apiKeyEnv 读到的搜索密钥；没配时为 undefined */
+  /** 搜索密钥，写法与供应商的密钥一致；没配时为 undefined */
   apiKey?: string
   anthropic: AnthropicSearchConfig
 }
@@ -76,7 +76,7 @@ export type SearchConfig = {
 /** 读网页。整节可以不写，默认沿用 DeepSeek 的 /v1/tools/fetch。 */
 export type FetchConfig = {
   provider: FetchProviderKind
-  /** 从 apiKeyFile 或 apiKeyEnv 读到的密钥；provider 为 deepseek 时没配则沿用 search 的密钥 */
+  /** 密钥，写法与供应商的密钥一致；provider 为 deepseek 时没配则沿用 search 的密钥 */
   apiKey?: string
 }
 
@@ -268,18 +268,25 @@ const parseAuth = async (
   return { password: text }
 }
 
-/** 供应商和搜索共用的密钥读取：只认 apiKeyFile、apiKeyEnv。 */
+/** 供应商、搜索和读网页共用的密钥读取：apiKey、apiKeyFile、apiKeyEnv 三选一。 */
 const parseApiKey = async (
   record: Record<string, unknown>,
   label: string,
   configDir: string,
   env: NodeJS.ProcessEnv
 ): Promise<string | undefined> => {
-  if (record.apiKey !== undefined) {
-    throw new ConfigError(`配置项 ${label}.apiKey 不支持直接写密钥，请用 apiKeyFile 或 apiKeyEnv`)
+  const ways = (['apiKey', 'apiKeyFile', 'apiKeyEnv'] as const).filter(
+    (key) => record[key] !== undefined
+  )
+  if (ways.length > 1) {
+    throw new ConfigError(`配置项 ${label} 的 apiKey、apiKeyFile、apiKeyEnv 只能写一个`)
   }
-  if (record.apiKeyFile !== undefined && record.apiKeyEnv !== undefined) {
-    throw new ConfigError(`配置项 ${label} 的 apiKeyFile 和 apiKeyEnv 只能写一个`)
+  if (record.apiKey !== undefined) {
+    const text = expectString(record.apiKey, `${label}.apiKey`).trim()
+    if (!text) {
+      throw new ConfigError(`配置项 ${label}.apiKey 必须是非空字符串`)
+    }
+    return text
   }
   if (record.apiKeyFile !== undefined) {
     const file = resolvePath(configDir, record.apiKeyFile, `${label}.apiKeyFile`)
@@ -569,7 +576,7 @@ export const loadConfig = async (
     } else if (search !== null || fetchSectionPresent) {
       // 写明了要用 DeepSeek 读网页，却没有任何密钥可用。
       throw new ConfigError(
-        '配置项 fetch.provider 为 deepseek，但没有可用的密钥：请在 fetch 下写 apiKeyFile 或 apiKeyEnv，或者把搜索改用 DeepSeek 密钥'
+        '配置项 fetch.provider 为 deepseek，但没有可用的密钥：请在 fetch 下写 apiKey、apiKeyFile 或 apiKeyEnv，或者把搜索改用 DeepSeek 密钥'
       )
     }
   }
