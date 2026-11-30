@@ -119,7 +119,7 @@ docker run -d --init --name chatbot-sb-<会话id>
 - 有正文的回答结束后，折叠区域默认折叠；生成中的回答，以及没有正文就结束的（被停止或出错）保持展开；点击标题后的选择优先于默认。这是用户试过 chat-demo 和 DeepSeek 官网后要求的，与 chat-demo 不同。
 - 新增 `WorkspaceFiles.tsx`，放在回答下方，用现有的 `FileCard` 显示 `done.files`，点击打开 `/api/workspaces/<会话id>/file?path=`。
 - 图片附件点击后在页内预览：遮罩上居中显示原图，点遮罩、按 Esc 或右上角关闭按钮关闭，焦点回到缩略图。已发送的消息和输入框里的草稿都一样。PDF 仍然在新标签页打开，其余文件仍然下载。预览在 `src/components/files/ImagePreview.tsx`，用 `openImagePreview(url, alt, trigger)` 打开，宿主挂在 `main.tsx`；遮罩沿用 `Modal.module.css` 的背景浓度和模糊。无障碍名称「图片预览」加到 `zh.ts` 和 `en.ts`。1280 和 375 像素、深浅两套主题都在浏览器里试过。
-- 回答里的工作区图片直接显示，点击也走上面的预览。地址是 `/workspace/<路径>` 或相对工作区根目录的路径时，从 `GET /api/workspaces/<会话id>/file` 加载；别的地址保持原来的链接。生成过程中先显示链接，这一段正文生成完再换成图片。规则和实测见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「回答里的图片」。
+- 回答里的工作区图片直接显示，点击也走上面的预览。地址是 `/workspace/<路径>` 或相对工作区根目录的路径时，从 `GET /api/workspaces/<会话id>/file` 加载；别的地址保持原来的链接。工作区里的其他文件写成 `[说明](</workspace/路径>)` 时显示成可下载的行内文件小卡片，点一下下载，PDF 也一样；链接没有文字时用文件名。生成过程中先显示链接文字，这一段正文生成完再换成图片或卡片。规则和实测见 [18-on-demand-loading.md](18-on-demand-loading.md) 的「回答里的图片和文件」。
 - 导出历史时，沙箱工具的步骤不导出，正文照常导出。DeepSeek 的归档格式里没有对应的块。
 
 ## 验证
