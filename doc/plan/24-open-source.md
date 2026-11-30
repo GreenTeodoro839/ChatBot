@@ -23,6 +23,8 @@
 - 同一个引用上的运行按顺序排队（`concurrency` 按 `github.ref` 分组），先推的那次不会后完成、把 `latest` 盖回去。PR 上新的一次运行会取消还在跑的旧运行。
 - 构建缓存放在 GitHub Actions 的缓存里（`type=gha`）。
 - 用的 action 都按主版本号钉住：`actions/checkout@v6`、`pnpm/action-setup@v6`、`actions/setup-node@v7`、`docker/setup-qemu-action@v4`、`docker/setup-buildx-action@v4`、`docker/login-action@v4`、`docker/build-push-action@v7`。
+- 仓库的 Workflow permissions 是默认的只读，工作流里自己写的 `packages: write` 照样生效，不用去改仓库设置。
+- 2026-11-30 首次运行：`check` 1 分 40 秒，`image` 6 分 16 秒（arm64 在 QEMU 下构建）。
 
 ## 镜像
 
@@ -30,11 +32,12 @@
 - 标签：`latest` 跟着 `main`；每次发布都带一个 `sha-<七位提交哈希>`；推 git 标签时再加一个同名的标签。标签在一个 shell 步骤里算出来，没有用 `docker/metadata-action`。
 - 镜像带 OCI 标签（来源仓库、提交哈希、许可证），ghcr 的包页面据此链回仓库。
 - 仓库里不放预先构建好的镜像，镜像一律由 CI 从 `sandbox/Dockerfile` 构建。
+- ghcr 的包页面上，除了带标签的那一个，还会多出几个不带标签的版本：两个平台各自的清单和构建证明（provenance），多平台发布都会这样。
 - 发版本就是推一个 `v` 开头的 git 标签。目前还没有发过版本，`package.json` 里的 `0.1.4` 是从 chat-demo 继承的。
 
-## 第一次发布之后
+## 包的可见性
 
-ghcr 上的包第一次发布后是私有的，要在包的设置页（Danger Zone 里的 Change visibility）改成 Public，别人才能匿名拉取。这一步只能仓库主人在网页上做，改公开之后不能再改回私有。
+第一次发布之后包直接是 public，不带凭据就能拉取（2026-11-30 实测：匿名能读到 `latest` 的多平台索引，`docker pull` 19 秒）。GitHub 的文档写的是新包默认私有、要手动改成 Public，这次没有发生，原因没有查清，可能是账号或仓库的默认设置。fork 之后发到自己名下时先查一下：`gh api /user/packages/container/chatbot-sandbox --jq .visibility`。是私有的话，到包的设置页（Danger Zone 里的 Change visibility）改成 Public，这一步只能在网页上做，改公开之后不能再改回私有。
 
 ## 后端怎么用这个镜像
 
