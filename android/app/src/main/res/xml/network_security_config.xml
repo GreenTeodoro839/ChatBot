@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Self-hosted sites are reached either through a public/Tailscale HTTPS
+    certificate, a private CA, or plain HTTP on the LAN. Trust user-installed
+    CAs and allow cleartext HTTP (the UI shows a gentle warning instead of
+    blocking it).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

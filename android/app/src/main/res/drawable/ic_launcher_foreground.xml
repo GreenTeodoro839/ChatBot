@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded chat bubble with a tail, inside the adaptive-icon safe zone. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,30 L72,30 A6,6 0,0 1,78 36 L78,62 A6,6 0,0 1,72 68 L48,68 L38,78 L38,68 L36,68 A6,6 0,0 1,30 62 L30,36 A6,6 0,0 1,36 30 Z" />
+    <path
+        android:fillColor="#3964FE"
+        android:pathData="M42,49 m-3,0 a3,3 0,1 0,6 0 a3,3 0,1 0,-6 0" />
+    <path
+        android:fillColor="#3964FE"
+        android:pathData="M54,49 m-3,0 a3,3 0,1 0,6 0 a3,3 0,1 0,-6 0" />
+    <path
+        android:fillColor="#3964FE"
+        android:pathData="M66,49 m-3,0 a3,3 0,1 0,6 0 a3,3 0,1 0,-6 0" />
+</vector>
