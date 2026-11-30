@@ -103,7 +103,7 @@ export const emptySnapshot = (): MemorySnapshot => ({
   lastReanchorAt: null,
 })
 
-export const emptyState = (): MemoryState => ({ rev: 0, ...emptySnapshot() })
+export const emptyState = (): MemoryState => ({ rev: 0, updatedAt: null, ...emptySnapshot() })
 
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
@@ -181,7 +181,14 @@ const parseState = (value: unknown): MemoryState | null => {
     return null
   }
   const snapshot = readSnapshot(value)
-  return snapshot === null ? null : { rev: value.rev, ...snapshot }
+  if (snapshot === null) {
+    return null
+  }
+  const updatedAt = value.updatedAt === undefined ? null : value.updatedAt
+  if (!isTimestampOrNull(updatedAt)) {
+    return null
+  }
+  return { rev: value.rev, updatedAt, ...snapshot }
 }
 
 const parseEvent = (value: unknown): MemoryEvent | null => {
@@ -248,6 +255,7 @@ const snapshotOf = (state: MemoryState): MemorySnapshot => ({
 
 const stateFromEvent = (event: MemoryEvent): MemoryState => ({
   rev: event.rev,
+  updatedAt: event.at,
   enabled: event.enabled,
   profile: event.profile,
   digests: event.digests,
@@ -345,10 +353,11 @@ export const createAutoMemoryStore = (
       const events = await readEvents()
       const lastEvent = events.at(-1)
       const fromFile = await readStateFile()
-      // state.json 只有和最后一条事件同 rev 时才算可信，否则重放
+      // state.json 只有和最后一条事件同 rev 时才算可信，否则重放。
+      // 最近一次事件的时间以事件为准，旧版 state.json 里没有这个字段也能补上。
       if (fromFile !== null && fromFile.rev === (lastEvent?.rev ?? 0)) {
-        cached = fromFile
-        return fromFile
+        cached = lastEvent === undefined ? fromFile : { ...fromFile, updatedAt: lastEvent.at }
+        return cached
       }
       if (lastEvent !== undefined) {
         cached = stateFromEvent(lastEvent)

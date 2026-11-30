@@ -27,6 +27,7 @@ import {
   startFakeUpstream,
   type FakeUpstream,
 } from './fake-upstream.ts'
+import { disabledAutoMemory } from './disabled-memory.ts'
 
 /**
  * 闲置回收的端到端测试：真实 Docker 和真实管理器，模型一侧由假上游驱动。
@@ -290,6 +291,8 @@ before(async () => {
     registry,
     turns: createTurnRegistry(),
     sandbox: manager,
+    // 只测沙箱，关掉默认为开的自动记忆，工具列表保持和加入记忆之前一致
+    autoMemory: await disabledAutoMemory(config.dataDir),
     logger: quiet,
     staticRoot: null,
   })

@@ -41,6 +41,8 @@ export type MemoryStore = {
   update: (id: string, text: string) => Promise<MemoryResult>
   /** 删一条；id 不存在时什么也不做。文件坏了时返回 broken */
   remove: (id: string) => Promise<MemoryResult>
+  /** 清空全部记忆，走同一条串行队列；文件坏了时返回 broken，不覆盖它 */
+  clearAll: () => Promise<MemoryResult>
 }
 
 export type MemoryStoreOptions = {
@@ -239,6 +241,14 @@ export const createMemoryStore = (
           return { ok: true, entries }
         }
         return save(next)
+      }),
+    clearAll: () =>
+      serialized(async () => {
+        const loaded = await loadForWrite()
+        if (!loaded.ok) {
+          return loaded
+        }
+        return save([])
       }),
   }
 }

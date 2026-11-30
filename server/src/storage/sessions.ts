@@ -161,6 +161,18 @@ export const applyImportTypes = (
   return { ...session, messages }
 }
 
+/** 读出全部会话的完整内容；列表和读取之间被删掉的跳过。 */
+export const loadAllSessions = (store: SessionStore): Session[] => {
+  const sessions: Session[] = []
+  for (const summary of store.list()) {
+    const session = store.get(summary.id)
+    if (session !== null) {
+      sessions.push(session)
+    }
+  }
+  return sessions
+}
+
 export type RemoveSessionResult = {
   /** 会话原来在不在 */
   existed: boolean

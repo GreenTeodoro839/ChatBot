@@ -12,16 +12,23 @@ import {
 } from './config.ts'
 import { createApp } from './http/app.ts'
 import { createLogger } from './log.ts'
+import { createAutoMemoryStore } from './memory/auto-store.ts'
+import { createMemoryRuntime } from './memory/runtime.ts'
+import { runScheduledDistill } from './memory/scheduler.ts'
 import { createModelRegistry } from './providers/registry.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from './sandbox/manager.ts'
 import type { SandboxAvailability, SandboxManager } from './sandbox/types.ts'
 import { userDir } from './storage/files.ts'
+import { createSessionStore, loadAllSessions } from './storage/sessions.ts'
 
 /** 读配置、注册模型、启动 HTTP 服务。 */
 
 const logger = createLogger()
 
 const exampleConfigPath = path.resolve(import.meta.dirname, '../config.example.yaml')
+
+/** 自动记忆巡检间隔，见 doc/plan/25-auto-memory.md 的「触发调度与内容抽取」。 */
+const MEMORY_TICK_MS = 30 * 60_000
 
 const isDirectory = (dir: string): boolean => {
   try {
@@ -107,12 +114,23 @@ const start = async (): Promise<void> => {
       sandboxAvailability = { available: false, reason: 'docker' }
     }
   }
+  // 会话库和自动记忆在 HTTP 服务与后台巡检之间共用一份；配置的模型找不到时只记一行日志
+  const user = userDir(config.dataDir)
+  const sessions = createSessionStore(user)
+  const autoMemory = createAutoMemoryStore(user, { log: (message) => logger.error(message) })
+  const memoryRuntime = createMemoryRuntime(config, registry, {
+    log: (message) => logger.info(message),
+  })
+
   const app = createApp({
     config,
     registry,
     turns,
     sandbox,
     ...(sandboxAvailability === undefined ? {} : { sandboxAvailability }),
+    sessions,
+    autoMemory,
+    memoryRuntime,
     logger,
     staticRoot: staticDir,
   })
@@ -124,6 +142,44 @@ const start = async (): Promise<void> => {
     }
   )
 
+  // 后台每 30 分钟做一次纯本地巡检；定时器 unref，退出信号时清掉。
+  let memoryTimer: NodeJS.Timeout | null = null
+  let memoryTicking = false
+  const runMemoryTick = async (): Promise<void> => {
+    if (memoryRuntime === null || memoryTicking) {
+      return
+    }
+    memoryTicking = true
+    try {
+      const outcome = await runScheduledDistill({
+        store: autoMemory,
+        sessions: () => loadAllSessions(sessions),
+        complete: memoryRuntime.complete,
+        settings: memoryRuntime.settings,
+        log: (message) => logger.info(message),
+      })
+      if (outcome.type === 'distilled') {
+        logger.info(
+          `自动记忆蒸馏完成：${outcome.sessions} 个会话，${outcome.chars} 字${
+            outcome.reanchored ? '，已重锚定' : ''
+          }`
+        )
+      } else if (outcome.type === 'error') {
+        logger.info(`自动记忆蒸馏失败：${outcome.message}`)
+      }
+    } catch (error) {
+      logger.info(`自动记忆巡检失败：${describe(error)}`)
+    } finally {
+      memoryTicking = false
+    }
+  }
+  if (memoryRuntime !== null) {
+    memoryTimer = setInterval(() => {
+      void runMemoryTick()
+    }, MEMORY_TICK_MS)
+    memoryTimer.unref()
+  }
+
   let stopping = false
   const shutdown = (signal: string): void => {
     if (stopping) {
@@ -131,9 +187,16 @@ const start = async (): Promise<void> => {
     }
     stopping = true
     logger.info(`收到 ${signal}，中止进行中的轮次并退出`)
+    if (memoryTimer !== null) {
+      clearInterval(memoryTimer)
+      memoryTimer = null
+    }
     turns.abortAll()
     sandbox?.dispose()
-    server.close(() => process.exit(0))
+    server.close(() => {
+      sessions.close()
+      process.exit(0)
+    })
     const timer = setTimeout(() => process.exit(0), 2000)
     timer.unref()
   }

@@ -34,6 +34,8 @@ import { generateTitle } from '../chat/title.ts'
 import type { TurnRegistry, TurnViewer } from '../chat/turns.ts'
 import { validateChatCommand } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
+import { createAutoMemoryStore, type AutoMemoryStore } from '../memory/auto-store.ts'
+import { createMemoryRuntime, type MemoryRuntime } from '../memory/runtime.ts'
 import { createMemoryStore, type MemoryStore } from '../memory/store.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
 import {
@@ -49,6 +51,7 @@ import { createFileStore, isFileId, userDir } from '../storage/files.ts'
 import { createSessionStore, type SessionStore } from '../storage/sessions.ts'
 import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
+import { createMemoryTools } from '../tools/memory.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
 import { registerMemoryRoutes } from './memory.ts'
@@ -81,6 +84,10 @@ export type AppDeps = {
   sessions?: SessionStore
   /** 用户记忆存储；不传时用用户数据目录下的 memory/memory.json */
   memory?: MemoryStore
+  /** 自动记忆存储；不传时用用户数据目录下的 memory/state.json */
+  autoMemory?: AutoMemoryStore
+  /** 手动触发蒸馏用的模型和调度设置；不传时按 config.memory 找模型，找不到为 null */
+  memoryRuntime?: MemoryRuntime | null
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -197,6 +204,16 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       log: (message) => logger.error(message),
       now,
     })
+  const autoMemory =
+    deps.autoMemory ??
+    createAutoMemoryStore(user, {
+      log: (message) => logger.error(message),
+      now,
+    })
+  const memoryRuntime =
+    deps.memoryRuntime === undefined
+      ? createMemoryRuntime(config, registry, { log: (message) => logger.info(message) })
+      : deps.memoryRuntime
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
   // 这样构建镜像之后不用重启服务。
@@ -513,8 +530,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             }
             turnStartedAt = now()
           }
-          // 每轮开始时读一次最新的记忆，放进系统提示词；读不出来时当作没有记忆，不影响这一轮
-          const memoryEntries = await memory.list()
+          // 每轮开始时读一次最新的记忆，放进系统提示词；读不出来时当作没有记忆，不影响这一轮。
+          // 总开关关着时既不读手动设定，也不注入画像和注册检索工具。
+          const memoryState = await autoMemory.state()
+          const memoryEnabled = memoryState.enabled
+          const memoryEntries = memoryEnabled ? await memory.list() : []
           const context = await buildContext({
             history,
             question,
@@ -526,7 +546,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             // 沙箱不可用时系统提示词里写明原因，由模型转告用户；有沙箱在用时不提
             ...(status.available ? {} : { sandboxUnavailable: status.reason }),
             files: { get: (id) => store.get(id) },
-            memory: { entries: memoryEntries, timeZone: command.client.timeZone },
+            memory: {
+              enabled: memoryEnabled,
+              entries: memoryEntries,
+              profile: memoryState.profile,
+              timeZone: command.client.timeZone,
+            },
             now,
           })
           const sandbox: LoopSandbox | undefined =
@@ -557,8 +582,18 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             model,
             context,
             options,
-            tools: createTools(),
+            tools: memoryEnabled
+              ? [
+                  ...createTools(),
+                  ...createMemoryTools({
+                    searchChats: (query, limit) => sessions.searchChats(query, limit),
+                    readChat: (sessionId) => sessions.readChat(sessionId),
+                    readMonthlyDigests: async () => (await autoMemory.state()).digests,
+                  }),
+                ]
+              : createTools(),
             toolsEnabled: command.tools.web,
+            memoryTools: memoryEnabled,
             sandbox,
             search,
             emit,
@@ -808,7 +843,15 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     now,
   })
 
-  registerMemoryRoutes(app, { memory, bodyLimit })
+  registerMemoryRoutes(app, {
+    memory,
+    autoMemory,
+    sessions,
+    runtime: memoryRuntime,
+    bodyLimit,
+    now,
+    log: (message) => logger.error(message),
+  })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))
   app.all('/api/*', (c) => jsonError(c, 404, 'Not Found'))

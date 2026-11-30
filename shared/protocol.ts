@@ -193,14 +193,39 @@ export type MemoryEntry = {
   updatedAt: number
 }
 
-/** `GET /api/memory` 和 `POST /api/memory` 的响应。 */
+/**
+ * `/api/memory` 各接口的响应：`entries` 是 M5 手动设定，`profile` 是自动整理的动态画像。
+ * 记忆关闭时仍然返回原有内容，只是聊天请求不再注入、也不再注册检索工具。
+ */
 export type MemoryResponse = {
+  enabled: boolean
   entries: MemoryEntry[]
+  profile: string
+  /** 记忆最近一次变化的时间；还没有任何记忆事件时为 null */
+  updatedAt: number | null
 }
 
 /** `POST /api/memory` 和 `PATCH /api/memory/:id` 的请求体。 */
 export type MemoryTextRequest = {
   text: string
+}
+
+/** `PATCH /api/memory/settings` 的请求体：记忆总开关。 */
+export type MemorySettingsRequest = {
+  enabled: boolean
+}
+
+/** `PUT /api/memory/profile` 的请求体：手动编辑动态画像，空串表示清空。 */
+export type MemoryProfileRequest = {
+  profile: string
+}
+
+/** `POST /api/memory/clear` 的清除范围：只清自动记忆，或者连手动设定一起清。 */
+export type MemoryClearScope = 'auto' | 'all'
+
+/** `POST /api/memory/clear` 的请求体。 */
+export type MemoryClearRequest = {
+  scope: MemoryClearScope
 }
 
 /** SSE 的每条 data。`index` 是这一块在一轮回答里的序号，一轮之内连续递增。 */

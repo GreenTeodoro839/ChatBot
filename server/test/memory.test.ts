@@ -134,6 +134,28 @@ test('记忆存储：添加放在最后，更新保持位置，删除只删那�
   )
 })
 
+test('记忆存储：clearAll 清空全部条目，文件坏了时拒绝并保持原样', async () => {
+  const root = makeTempDir()
+  const store = createMemoryStore(root)
+  await store.add('第一条')
+  await store.add('第二条')
+  const cleared = await store.clearAll()
+  assert.equal(cleared.ok, true)
+  if (!cleared.ok) {
+    return
+  }
+  assert.deepEqual(cleared.entries, [])
+  assert.deepEqual(await store.list(), [])
+  assert.deepEqual(JSON.parse(readFileSync(memoryFileOf(root), 'utf8')), { entries: [] })
+
+  const brokenRoot = makeTempDir()
+  mkdirSync(memoryDirOf(brokenRoot), { recursive: true })
+  writeFileSync(memoryFileOf(brokenRoot), '{oops')
+  const broken = createMemoryStore(brokenRoot, { log: () => undefined })
+  assert.deepEqual(await broken.clearAll(), { ok: false, reason: 'broken' })
+  assert.equal(readFileSync(memoryFileOf(brokenRoot), 'utf8'), '{oops')
+})
+
 test('记忆存储：并发的两次添加都保留', async () => {
   const store = createMemoryStore(makeTempDir())
   const results = await Promise.all([store.add('第一条'), store.add('第二条')])
@@ -307,7 +329,12 @@ test('记忆接口：GET、POST、PATCH、DELETE 的响应形状和状态码', a
   await withMemoryApp('http://127.0.0.1:1', async ({ app }) => {
     const empty = await app.request('/api/memory', {}, fakeEnv)
     assert.equal(empty.status, 200)
-    assert.deepEqual(await empty.json(), { entries: [] })
+    assert.deepEqual(await empty.json(), {
+      enabled: true,
+      entries: [],
+      profile: '',
+      updatedAt: null,
+    })
 
     const created = await app.request(
       '/api/memory',
@@ -433,7 +460,12 @@ test('记忆接口：文件坏了时写接口 500 且不覆盖，GET 仍然是�
 
       const listed = await app.request('/api/memory', {}, fakeEnv)
       assert.equal(listed.status, 200)
-      assert.deepEqual(await listed.json(), { entries: [] })
+      assert.deepEqual(await listed.json(), {
+        enabled: true,
+        entries: [],
+        profile: '',
+        updatedAt: null,
+      })
 
       const responses = [
         await app.request('/api/memory', jsonRequest('POST', { text: '新记忆' }), fakeEnv),
@@ -457,6 +489,7 @@ test('记忆接口：写盘失败时 500「保存记忆失败」', async () => {
     add: async () => ({ ok: false, reason: 'write_failed' }),
     update: async () => ({ ok: false, reason: 'write_failed' }),
     remove: async () => ({ ok: false, reason: 'write_failed' }),
+    clearAll: async () => ({ ok: false, reason: 'write_failed' }),
   }
   await withMemoryApp(
     'http://127.0.0.1:1',
@@ -481,20 +514,25 @@ test('记忆接口：写盘失败时 500「保存记忆失败」', async () => {
 
 test('系统提示词：有记忆时在身份后面加「关于用户」，一条一行，排在联网和沙箱之前', () => {
   const prompt = buildSystemPrompt('M', 'P', '今天是 2026-11-29', true, false, 'hint', undefined, {
+    enabled: true,
     entries: [
       entry('在做 STM32F429 的项目', Date.UTC(2026, 10, 28, 16, 30), 'a'),
       entry('偏好简短的回答', Date.UTC(2026, 10, 29, 1, 0), 'b'),
     ],
+    profile: '',
     timeZone: 'Asia/Shanghai',
   })
 
   const identity = '你是 M，由 P 提供，是一个乐于助人的 AI 助手。'
+  assert.equal(prompt.startsWith(`${identity}\n关于用户：\n`), true)
   assert.equal(
-    prompt.startsWith(
-      `${identity}\n关于用户：\n- 2026-11-29 在做 STM32F429 的项目\n- 2026-11-29 偏好简短的回答\n`
+    prompt.includes(
+      '### 用户手动设定（最高优先级，严格遵守）\n- 2026-11-29 在做 STM32F429 的项目\n- 2026-11-29 偏好简短的回答'
     ),
     true
   )
+  // 没有动态画像时省略这一小节
+  assert.equal(prompt.includes('### 从历史对话整理的背景画像'), false)
   // 身份之后、联网说明之前、沙箱说明之前
   assert.ok(prompt.indexOf('关于用户：') > prompt.indexOf(identity))
   assert.ok(prompt.indexOf('关于用户：') < prompt.indexOf('你可以调用 web_search'))
@@ -512,7 +550,9 @@ test('系统提示词：记忆的日期按客户端时区，缺省或不合法�
   assert.equal(formatMemoryDate(at, 'Not/AZone'), '2026-11-28')
 
   const prompt = buildSystemPrompt('M', 'P', '', undefined, false, 'off', undefined, {
+    enabled: true,
     entries: [entry('在做 STM32F429 的项目', at)],
+    profile: '',
   })
   assert.equal(prompt.includes('- 2026-11-28 在做 STM32F429 的项目'), true)
 })
@@ -520,14 +560,18 @@ test('系统提示词：记忆的日期按客户端时区，缺省或不合法�
 test('系统提示词：记忆正文里的换行和制表符换成空格，一条仍占一行', () => {
   const at = Date.UTC(2026, 10, 28, 16, 30)
   const prompt = buildSystemPrompt('M', 'P', '', false, false, 'off', undefined, {
+    enabled: true,
     entries: [entry('第一行\n第二行\r\n第三行\t结束\u2028最后', at)],
+    profile: '',
     timeZone: 'Asia/Shanghai',
   })
-  // 标题后面就是这一条，没有再拆成多行
-  assert.deepEqual(prompt.split('\n').slice(1, 3), [
-    '关于用户：',
-    '- 2026-11-29 第一行 第二行 第三行 结束 最后',
-  ])
+  // 这一条仍占一行，正文里的换行没有把这一节拆开
+  assert.equal(
+    prompt.includes(
+      '### 用户手动设定（最高优先级，严格遵守）\n- 2026-11-29 第一行 第二行 第三行 结束 最后'
+    ),
+    true
+  )
 })
 
 test('系统提示词：没有记忆时和改动前逐字节相同', () => {
@@ -545,8 +589,21 @@ test('系统提示词：没有记忆时和改动前逐字节相同', () => {
   for (const make of variants) {
     const before = make()
     assert.equal(before.includes('关于用户'), false)
-    // 传空数组时走同一条路径，输出逐字节相同
-    assert.equal(make({ entries: [], timeZone: 'Asia/Shanghai' }), before)
+    // 开关开着但手动设定和画像都为空时也走同一条路径，输出逐字节相同
+    assert.equal(
+      make({ enabled: true, entries: [], profile: '', timeZone: 'Asia/Shanghai' }),
+      before
+    )
+    // 开关关着时即使有内容也不注入
+    assert.equal(
+      make({
+        enabled: false,
+        entries: [entry('一条记忆', 1)],
+        profile: '## 画像',
+        timeZone: 'Asia/Shanghai',
+      }),
+      before
+    )
   }
 })
 

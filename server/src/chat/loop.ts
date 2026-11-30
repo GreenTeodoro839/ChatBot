@@ -21,6 +21,7 @@ import {
   type SandboxContext,
   type ToolOutcome,
 } from '../tools/index.ts'
+import { MEMORY_TOOL_NAMES } from '../tools/memory.ts'
 import { SANDBOX_PROMPT } from '../tools/sandbox.ts'
 import {
   createIndexAllocator,
@@ -54,6 +55,8 @@ export type LoopOptions = {
   tools: ChatTool[]
   /** 这一轮的联网开关。关着时模型调用联网工具只回一条错误结果，不发事件 */
   toolsEnabled: boolean
+  /** 记忆开关打开时声明三个只读历史检索工具 */
+  memoryTools?: boolean
   /** 这一轮的沙箱。不传表示沙箱不可用 */
   sandbox?: LoopSandbox
   search: SearchAdapter | null
@@ -130,6 +133,7 @@ const TOOLS_OFF_TEXT = '用户关闭了联网搜索，这个工具没有执行�
 const SANDBOX_OFF_TEXT = '沙箱不可用，这个工具没有执行。'
 
 const WEB_TOOL_NAMES = ['web_search', 'web_fetch'] as const
+const WEB_TOOL_SET: ReadonlySet<string> = new Set(WEB_TOOL_NAMES)
 
 /** 消息里出现过的工具名：模型的工具调用块和工具结果里的 toolName。 */
 export const referencedToolNames = (messages: Message[]): Set<string> => {
@@ -240,6 +244,11 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
         if (name !== 'create_sandbox') {
           names.add(name)
         }
+      }
+    }
+    if (loop.memoryTools === true) {
+      for (const name of MEMORY_TOOL_NAMES) {
+        names.add(name)
       }
     }
     return names
@@ -376,7 +385,7 @@ export const runChatLoop = async (loop: LoopOptions): Promise<LoopOutcome> => {
           appendToolResult(call, emptyOutcome(call.name, 'error', SANDBOX_OFF_TEXT))
           continue
         }
-      } else if (!loop.toolsEnabled) {
+      } else if (WEB_TOOL_SET.has(call.name) && !loop.toolsEnabled) {
         appendToolResult(call, emptyOutcome(call.name, 'error', TOOLS_OFF_TEXT))
         continue
       }

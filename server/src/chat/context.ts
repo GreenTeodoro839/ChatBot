@@ -9,10 +9,12 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai'
 import type { ChatQuestion, ChatTurn, MemoryEntry, ReplayItem } from '../../../shared/protocol.ts'
+import { buildMemorySection } from '../memory/prompts.ts'
 import type { SandboxUnavailableReason } from '../sandbox/types.ts'
 import type { StoredFile } from '../storage/files.ts'
 import { uploadPaths, type NamedUpload } from '../storage/workspace.ts'
 import { isSandboxTool } from '../tools/index.ts'
+import { MEMORY_TOOL_NAMES } from '../tools/memory.ts'
 import { SANDBOX_HINT, SANDBOX_PROMPT, sandboxUnavailablePrompt } from '../tools/sandbox.ts'
 import { isRecord } from '../values.ts'
 
@@ -70,14 +72,18 @@ export const sandboxModeFor = (options: {
   return historyUsesSandbox(options.history) && options.sandboxRunning ? 'full' : 'hint'
 }
 
-type ToolFamilies = { web: boolean; sandbox: boolean }
+type ToolFamilies = { web: boolean; sandbox: boolean; memory: boolean }
 
-/** replay 里用过的工具家族：联网的和沙箱的。 */
+const MEMORY_TOOL_SET: ReadonlySet<string> = new Set(MEMORY_TOOL_NAMES)
+
+/** replay 里用过的工具家族：联网的、沙箱的和历史记忆的。 */
 export const replayToolFamilies = (replay: ReplayItem[]): ToolFamilies => {
-  const families: ToolFamilies = { web: false, sandbox: false }
+  const families: ToolFamilies = { web: false, sandbox: false, memory: false }
   const add = (name: string): void => {
     if (isSandboxTool(name)) {
       families.sandbox = true
+    } else if (MEMORY_TOOL_SET.has(name)) {
+      families.memory = true
     } else {
       families.web = true
     }
@@ -104,7 +110,7 @@ export const replayToolFamilies = (replay: ReplayItem[]): ToolFamilies => {
 /** replay 里有没有工具调用或工具结果。 */
 export const replayHasTools = (replay: ReplayItem[]): boolean => {
   const families = replayToolFamilies(replay)
-  return families.web || families.sandbox
+  return families.web || families.sandbox || families.memory
 }
 
 /** 历史里有没有用过沙箱工具（含 create_sandbox）。 */
@@ -113,9 +119,13 @@ export const historyUsesSandbox = (history: ChatTurn[]): boolean =>
     (turn) => turn.assistant?.replay != null && replayToolFamilies(turn.assistant.replay).sandbox
   )
 
-/** 这一轮要注入的用户记忆和客户端时区。 */
+/** 这一轮要注入的用户记忆和客户端时区；enabled 为 false 时整节省略。 */
 export type PromptMemory = {
+  enabled: boolean
+  /** M5 手动设定 */
   entries: readonly MemoryEntry[]
+  /** 自动整理的动态画像 */
+  profile: string
   /** 客户端时区；没有或不合法时按 UTC 标日期 */
   timeZone?: string
 }
@@ -151,15 +161,11 @@ const formatWith = (formatter: Intl.DateTimeFormat, at: number): string => {
 export const formatMemoryDate = (at: number, timeZone?: string): string =>
   formatWith(memoryDateFormatter(timeZone), at)
 
-/** 记忆一条占一行：正文里的换行和制表符换成单个空格，不破坏这一节的格式。 */
-const memoryLine = (formatter: Intl.DateTimeFormat, entry: MemoryEntry): string =>
-  `- ${formatWith(formatter, entry.updatedAt)} ${entry.text.replace(/[\r\n\t\u2028\u2029]+/g, ' ')}`
-
 /**
  * 从简：一句身份（模型名和提供方），有记忆时跟在后面的「关于用户」，联网开或关的说明，
  * 沙箱模式的说明，再加上前端算好的 reminder。
  * `unavailable` 只在沙箱确实不可用（Docker 或镜像）时给；没有沙箱在用时保持 undefined，提示词里不提这件事。
- * `memory` 为空时整节省略，输出和没有记忆功能时逐字节相同。
+ * 记忆关闭，或者手动设定和画像都为空时整节省略，输出和没有记忆功能时逐字节相同。
  */
 export const buildSystemPrompt = (
   model: string,
@@ -173,12 +179,11 @@ export const buildSystemPrompt = (
 ): string => {
   const identity = `你是 ${model}，由 ${provider} 提供，是一个乐于助人的 AI 助手。`
   const lines = [identity]
-  if (memory !== undefined && memory.entries.length > 0) {
-    // 一次请求里的所有条目共用一个格式化器
-    const formatter = memoryDateFormatter(memory.timeZone)
-    lines.push(
-      ['关于用户：', ...memory.entries.map((entry) => memoryLine(formatter, entry))].join('\n')
-    )
+  if (memory !== undefined) {
+    const section = buildMemorySection(memory)
+    if (section !== '') {
+      lines.push(section)
+    }
   }
   if (webTools === true) {
     lines.push(WEB_TOOLS_PROMPT)
@@ -398,11 +403,14 @@ export const buildContext = async (input: ContextInput): Promise<Context> => {
     // 沙箱是完整模式才能回放沙箱工具。否则只留正文。模型看到工具调用的样例、
     // 请求里却没有声明工具，就会照着格式把调用写成正文。
     const replay = assistant.replay
-    const families = replay === null ? { web: false, sandbox: false } : replayToolFamilies(replay)
+    const families =
+      replay === null ? { web: false, sandbox: false, memory: false } : replayToolFamilies(replay)
     usedWebToolsBefore ||= families.web
     const webOk = !families.web || webEnabled
     const sandboxOk = !families.sandbox || sandboxMode === 'full'
-    if (replay !== null && webOk && sandboxOk) {
+    // 记忆关着时不回放历史检索工具，和没有这组工具时一样只用正文重建
+    const memoryOk = !families.memory || input.memory?.enabled === true
+    if (replay !== null && webOk && sandboxOk && memoryOk) {
       for (const item of replay) {
         messages.push(item as unknown as Message)
       }

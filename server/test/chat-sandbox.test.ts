@@ -24,6 +24,7 @@ import {
   startFakeUpstream,
   type FakeUpstream,
 } from './fake-upstream.ts'
+import { disabledAutoMemory } from './disabled-memory.ts'
 
 /** 聊天流程里的沙箱：可用性检查、完整模式的准备、done.files、致命错误。 */
 
@@ -107,6 +108,8 @@ const makeApp = async (sandbox: FakeSandboxManager | null) => {
     config,
     registry,
     turns: createTurnRegistry(),
+    // 只测沙箱，关掉默认为开的自动记忆，工具列表保持和加入记忆之前一致
+    autoMemory: await disabledAutoMemory(config.dataDir),
     logger: quiet,
     staticRoot: null,
     ...(sandbox === null ? {} : { sandbox }),

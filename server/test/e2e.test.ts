@@ -38,6 +38,7 @@ import {
   type FakeUpstream,
   type ToolCallReply,
 } from './fake-upstream.ts'
+import { disabledAutoMemory } from './disabled-memory.ts'
 
 /** 端到端：真实的服务 + 本地假上游（Anthropic Messages 的 SSE）。 */
 
@@ -332,6 +333,8 @@ limits:
     registry,
     turns,
     search,
+    // 这组用例只关心联网和沙箱，关掉默认为开的自动记忆，工具列表保持原样
+    autoMemory: await disabledAutoMemory(config.dataDir),
     logger: quiet,
     staticRoot: null,
     heartbeatMs: 50,
@@ -376,6 +379,7 @@ providers:
     config: noSearchConfig,
     registry: noSearchRegistry,
     turns: createTurnRegistry(),
+    autoMemory: await disabledAutoMemory(noSearchConfig.dataDir),
     logger: quiet,
     staticRoot: null,
   })

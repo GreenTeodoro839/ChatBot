@@ -37,9 +37,11 @@ export type MemorySnapshot = {
   lastReanchorAt: number | null
 }
 
-/** 物化视图 state.json：快照加上当前 rev。 */
+/** 物化视图 state.json：快照加上当前 rev 和最近一次事件的时间。 */
 export type MemoryState = MemorySnapshot & {
   rev: number
+  /** 最近一次记忆事件的时间；还没有任何事件时为 null */
+  updatedAt: number | null
 }
 
 export const MEMORY_EVENT_TYPES = [

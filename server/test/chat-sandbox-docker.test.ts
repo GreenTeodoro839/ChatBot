@@ -26,6 +26,7 @@ import {
   startFakeUpstream,
   type FakeUpstream,
 } from './fake-upstream.ts'
+import { disabledAutoMemory } from './disabled-memory.ts'
 
 /**
  * 用真实 Docker、真实沙箱管理器和 createApp 走一遍聊天。
@@ -318,6 +319,8 @@ before(async () => {
     registry,
     turns: createTurnRegistry(),
     sandbox: manager,
+    // 只测沙箱，关掉默认为开的自动记忆，工具列表保持和加入记忆之前一致
+    autoMemory: await disabledAutoMemory(config.dataDir),
     logger: quiet,
     staticRoot: null,
   })

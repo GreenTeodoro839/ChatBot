@@ -178,6 +178,8 @@ export type SchedulerDeps = {
   sessions: () => readonly Session[]
   complete: CompleteFn
   settings: SchedulerSettings
+  /** 手动触发时跳过定量/定时条件，有已冷却的待处理切片就直接蒸馏 */
+  force?: boolean
   now?: () => number
   log?: (message: string) => void
 }
@@ -211,7 +213,7 @@ export const runScheduledDistill = async (deps: SchedulerDeps): Promise<Schedule
     return { type: 'no_pending' }
   }
   const chars = pendingChars(pending)
-  if (!shouldDistill(pending, state, at, deps.settings)) {
+  if (deps.force !== true && !shouldDistill(pending, state, at, deps.settings)) {
     return { type: 'not_due', pending: pending.length, chars }
   }
   const batch = takeBatch(pending, deps.settings)
