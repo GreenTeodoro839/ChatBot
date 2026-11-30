@@ -102,6 +102,23 @@ providers:
 #   # 这么久没有使用就停掉容器（不删除），单位毫秒，默认 1800000（30 分钟）。
 #   # idleMs: 1800000
 
+# 自动记忆蒸馏。整节不写时自动蒸馏关闭，只保留手动记忆和本地历史检索。
+# 开启后后台低频地把纯对话蒸馏成用户画像和月度摘要，见 doc/plan/25-auto-memory.md。
+# 密钥沿用 providers 里的 apiKey / apiKeyFile / apiKeyEnv，不另外配置。
+# memory:
+#   # providers 里已配好的模型名。低频调用，全年只有几万 token，建议选推理与抽象能力强的模型。
+#   model: deepseek-v4-pro
+#   # 会话更新后多久才纳入蒸馏，单位小时，默认 24，避免总结进行中的对话。
+#   cooldownHours: 24
+#   # 定量触发：已冷却的待处理会话到这个数，或者新增纯文本累计到这个字数，就启动一次蒸馏。
+#   batchMinSessions: 8
+#   batchMinChars: 6000
+#   # 单批上限：一次最多蒸馏几个会话、多少字，剩下的留给后续批次。
+#   batchMaxSessions: 12
+#   batchMaxChars: 12000
+#   # 定时兜底：距上次蒸馏这么多天、且至少有一条已冷却增量时也启动。
+#   maxIntervalDays: 7
+
 # 各类上限。
 limits:
   # 单次回答的输出上限，不写时用模型自己的 maxTokens。

@@ -109,6 +109,28 @@ export const DEFAULT_SANDBOX_IMAGE = 'chatbot-sandbox:local'
 export const DEFAULT_SANDBOX_PIDS_LIMIT = 1024
 export const DEFAULT_SANDBOX_IDLE_MS = 30 * 60_000
 
+/**
+ * 自动记忆蒸馏。整节可以不写；不写时自动蒸馏关闭，只保留 M5 手动记忆和本地检索。
+ * 见 doc/plan/25-auto-memory.md 的「配置」。
+ */
+export type MemoryConfig = {
+  /** providers 里已配好的模型名，低频调用，建议选推理与抽象强的模型 */
+  model: string
+  cooldownHours: number
+  batchMinSessions: number
+  batchMinChars: number
+  batchMaxSessions: number
+  batchMaxChars: number
+  maxIntervalDays: number
+}
+
+export const DEFAULT_MEMORY_COOLDOWN_HOURS = 24
+export const DEFAULT_MEMORY_BATCH_MIN_SESSIONS = 8
+export const DEFAULT_MEMORY_BATCH_MIN_CHARS = 6000
+export const DEFAULT_MEMORY_BATCH_MAX_SESSIONS = 12
+export const DEFAULT_MEMORY_BATCH_MAX_CHARS = 12000
+export const DEFAULT_MEMORY_MAX_INTERVAL_DAYS = 7
+
 export type Config = {
   /** 配置文件自身的绝对路径 */
   path: string
@@ -124,6 +146,8 @@ export type Config = {
   fetch: FetchConfig
   sandbox: SandboxConfig
   limits: LimitsConfig
+  /** 自动记忆；不配置时为 null（手写的 Config 字面量可以省略这个字段） */
+  memory?: MemoryConfig | null
 }
 
 export class ConfigError extends Error {
@@ -425,6 +449,40 @@ const parseSandbox = (value: unknown): SandboxConfig => {
   return result
 }
 
+const parseMemory = (value: unknown): MemoryConfig | null => {
+  if (value === undefined || value === null) {
+    return null
+  }
+  const memory = expectRecord(value, 'memory')
+  return {
+    model: expectString(memory.model, 'memory.model'),
+    cooldownHours:
+      memory.cooldownHours === undefined
+        ? DEFAULT_MEMORY_COOLDOWN_HOURS
+        : expectPositiveNumber(memory.cooldownHours, 'memory.cooldownHours'),
+    batchMinSessions:
+      memory.batchMinSessions === undefined
+        ? DEFAULT_MEMORY_BATCH_MIN_SESSIONS
+        : expectPositiveInt(memory.batchMinSessions, 'memory.batchMinSessions'),
+    batchMinChars:
+      memory.batchMinChars === undefined
+        ? DEFAULT_MEMORY_BATCH_MIN_CHARS
+        : expectPositiveInt(memory.batchMinChars, 'memory.batchMinChars'),
+    batchMaxSessions:
+      memory.batchMaxSessions === undefined
+        ? DEFAULT_MEMORY_BATCH_MAX_SESSIONS
+        : expectPositiveInt(memory.batchMaxSessions, 'memory.batchMaxSessions'),
+    batchMaxChars:
+      memory.batchMaxChars === undefined
+        ? DEFAULT_MEMORY_BATCH_MAX_CHARS
+        : expectPositiveInt(memory.batchMaxChars, 'memory.batchMaxChars'),
+    maxIntervalDays:
+      memory.maxIntervalDays === undefined
+        ? DEFAULT_MEMORY_MAX_INTERVAL_DAYS
+        : expectPositiveNumber(memory.maxIntervalDays, 'memory.maxIntervalDays'),
+  }
+}
+
 const parseCost = (value: unknown, label: string): ModelCost => {
   const cost = expectRecord(value, label)
   return {
@@ -614,6 +672,8 @@ export const loadConfig = async (
     }
   }
 
+  const memory = parseMemory(root.memory)
+
   try {
     await mkdir(dataDir, { recursive: true })
   } catch {
@@ -631,5 +691,6 @@ export const loadConfig = async (
     fetch,
     sandbox,
     limits,
+    memory,
   }
 }
