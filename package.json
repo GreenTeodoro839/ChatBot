@@ -1,7 +1,7 @@
 {
-  "name": "chat-demo",
+  "name": "chatbot",
   "version": "0.1.4",
-  "description": "基于 DeepSeek API 的静态聊天示例。",
+  "description": "自托管聊天站：多模型对话、联网搜索、每个对话一个代码沙箱。",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -13,7 +13,8 @@
     "lint": "oxlint src shared server scripts rspack.config.ts",
     "format": "oxfmt --write .",
     "test": "pnpm --filter chatbot-server test",
-    "sandbox:build": "docker build -t chatbot-sandbox:local sandbox"
+    "sandbox:build": "docker build -t chatbot-sandbox:local sandbox",
+    "sandbox:pull": "docker pull ghcr.io/greenteodoro839/chatbot-sandbox:latest && docker tag ghcr.io/greenteodoro839/chatbot-sandbox:latest chatbot-sandbox:local"
   },
   "dependencies": {
     "@types/katex": "^0.16.5",
