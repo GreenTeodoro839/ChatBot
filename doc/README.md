@@ -27,5 +27,7 @@
 | [plan/22-session-url.md](plan/22-session-url.md)             | 会话地址 `/s/<id>`、返回/前进和地址同步                       | 改路由、切换会话或处理返回/前进时            |
 | [plan/23-model-names.md](plan/23-model-names.md)             | 模型按名字识别：前端只看名字，名字必须唯一                    | 改模型列表、聊天请求里的模型或配置里的名字时 |
 | [plan/24-open-source.md](plan/24-open-source.md)             | 开源仓库、CI 工作流、沙箱镜像发布到 ghcr、README 的两份要同步 | 改工作流、Dockerfile、README 或发版本时      |
+| [plan/25-auto-memory.md](plan/25-auto-memory.md)             | 自动记忆与历史检索：四层结构、开关清除、Event Sourcing、水位与触发 | 做自动记忆、历史检索或改记忆存储与设置页时   |
+| [plan/26-memory-prompts.md](plan/26-memory-prompts.md)       | 自动记忆提示词参考：滚动蒸馏、季度重锚定、系统注入与工具描述   | 调优蒸馏/重锚提示词或检索工具描述时          |
 
 里程碑依次是 M0、M1、M2、M3、M4、M5、M6，每个单独可验证。工作方式、测试规则和代码约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
