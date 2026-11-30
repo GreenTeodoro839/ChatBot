@@ -10,13 +10,8 @@ export const toolsScript = path.resolve(import.meta.dirname, '../../sandbox/tool
 
 /** 宿主机上能跑 Python 3 时返回命令，否则返回 null（测试跳过用） */
 export const findPython = (): string | null => {
-  for (const candidate of ['python3', '/home/zcec/.venv/bin/python3']) {
-    const probe = spawnSync(candidate, ['--version'], { encoding: 'utf8' })
-    if (probe.status === 0) {
-      return candidate
-    }
-  }
-  return null
+  const probe = spawnSync('python3', ['--version'], { encoding: 'utf8' })
+  return probe.status === 0 ? 'python3' : null
 }
 
 export type ToolRun = {
