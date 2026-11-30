@@ -217,7 +217,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
   const unavailableMessage = (status: SandboxAvailability): string =>
     !status.available && status.reason === 'image'
-      ? '沙箱镜像不存在，请先执行 pnpm sandbox:build'
+      ? '沙箱镜像不存在，请先执行 pnpm sandbox:pull 拉取镜像，或者执行 pnpm sandbox:build 本地构建'
       : 'Docker 不可用，无法启动沙箱'
 
   /** 本次请求的全部附件（历史轮次和本次提问），图片单独标出来放进 uploads/image/。 */

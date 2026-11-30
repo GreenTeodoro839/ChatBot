@@ -12,7 +12,7 @@ import path from 'node:path'
 export type SandboxUnavailableReason =
   /** docker 命令跑不起来 */
   | 'docker'
-  /** 镜像不存在，先执行 pnpm sandbox:build */
+  /** 镜像不存在，先执行 pnpm sandbox:pull 拉取，或用 pnpm sandbox:build 本地构建 */
   | 'image'
 
 export type SandboxAvailability =

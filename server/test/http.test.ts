@@ -511,7 +511,8 @@ test('工作区下载：会话 id 不合法 400，工作区不存在 404 且不�
     assert.equal(response.status, 503)
     assert.deepEqual(await response.json(), {
       error: {
-        message: '沙箱镜像不存在，请先执行 pnpm sandbox:build',
+        message:
+          '沙箱镜像不存在，请先执行 pnpm sandbox:pull 拉取镜像，或者执行 pnpm sandbox:build 本地构建',
         kind: 'sandbox_unavailable',
       },
     })

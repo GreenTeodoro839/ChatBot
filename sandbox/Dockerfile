@@ -1,6 +1,8 @@
 # ChatBot 沙箱镜像：Python 3.13 + 常用数据处理库、Node 22、命令行工具和中文字体。
 #
 # 构建：pnpm sandbox:build（等价于 docker build -t chatbot-sandbox:local sandbox）。
+# 也可以直接用 pnpm sandbox:pull 拉取 CI 构建好的镜像：每次推送到 main，CI 会把镜像发布到
+# ghcr.io/greenteodoro839/chatbot-sandbox。改了 Dockerfile 或 tools.py 之后要用 pnpm sandbox:build 本地构建。
 # 换镜像站时用构建参数：
 #   --build-arg BASE_IMAGE=<python:3.13-slim 的镜像>
 #   --build-arg NODE_IMAGE=<node:22-slim 的镜像>

@@ -86,7 +86,7 @@ providers:
 #   # apiKeyFile: /tmp/api.key
 #   # apiKeyEnv: DEEPSEEK_FETCH_API_KEY
 
-# 沙箱容器。整节不写时用下面的默认值。先用 pnpm sandbox:build 构建镜像。
+# 沙箱容器。整节不写时用下面的默认值。先用 pnpm sandbox:pull 拉取镜像，或者用 pnpm sandbox:build 本地构建。
 # sandbox:
 #   # 镜像名。镜像不存在时沙箱不可用，/api/models 里 sandbox.reason 报 image。
 #   image: chatbot-sandbox:local

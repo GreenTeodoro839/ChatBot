@@ -93,7 +93,7 @@ export type LimitsConfig = {
 
 /** 沙箱容器。整节可以不写，用下面的默认值。 */
 export type SandboxConfig = {
-  /** 沙箱镜像，先用 pnpm sandbox:build 构建 */
+  /** 沙箱镜像，先用 pnpm sandbox:pull 拉取，或者用 pnpm sandbox:build 本地构建 */
   image: string
   /** 内存上限（MB），不写时不限 */
   memoryMb?: number
