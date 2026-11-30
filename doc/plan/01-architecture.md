@@ -4,6 +4,8 @@
 
 在现有 clone 上开发，分支 `main`（最初叫 `chatbot`，2026-11-28 改名）。仓库根目录就是项目目录。前端留在仓库根目录，新增 `server/`（后端）、`sandbox/`（沙箱镜像）和 `shared/`（前后端共用的协议类型）。
 
+2026-11-30 起开源，公开仓库、CI 和沙箱镜像的发布见 [24-open-source.md](24-open-source.md)。
+
 ```
 浏览器（chat-demo 前端，改造）
   │ 同源 /api/*：登录、读会话、用户操作、附件、SSE 聊天流、文件下载
@@ -38,6 +40,8 @@
 | `server/src/memory/`    | 用户记忆的存储和注入                                         |
 | `sandbox/`              | 沙箱镜像的 Dockerfile、入口脚本和 `tools.py`                 |
 | `data/`                 | 运行数据，不进 git                                           |
+| `deploy/`               | systemd 单元示例                                             |
+| `.github/workflows/`    | CI：类型检查、lint、构建、测试，发布沙箱镜像                 |
 | `doc/`                  | 本文档                                                       |
 
 后端的依赖：`@earendil-works/pi-ai`（版本钉死在 1.7.0）、`yaml`、`hono`、`@hono/node-server`，本地抓取网页另加 `turndown` 和 `@joplin/turndown-plugin-gfm`。会话存储用的 `node:sqlite` 是 Node 内置的，不算依赖。

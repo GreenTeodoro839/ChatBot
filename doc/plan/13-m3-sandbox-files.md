@@ -8,6 +8,13 @@
 
 `sandbox/Dockerfile`，镜像名 `chatbot-sandbox:local`，用 `pnpm sandbox:build` 构建。全量构建约一分钟，镜像 1.17 GB。内容：Python 3.13（numpy、pandas、openpyxl、matplotlib、pypdf、python-docx、python-pptx、pillow、requests）、Node 22（连同 npm，从官方的 `node:22-slim` 镜像里拷过来）、curl、wget、git、jq、zip、unzip、poppler-utils、imagemagick、中文字体（`fonts-noto-cjk`）、`fontconfig`、`procps`（`ps` 和 `kill`）。不带编译器。构建参数 `BASE_IMAGE`、`NODE_IMAGE`、`PIP_INDEX_URL` 用来换成镜像站。
 
+**发布的镜像**（2026-11-30 起）。每次推送到 `main`，CI 用这份 Dockerfile 构建 `linux/amd64` 和 `linux/arm64` 两个平台，推到 `ghcr.io/greenteodoro839/chatbot-sandbox`。仓库里不放预先构建好的镜像，流程在 [01-architecture.md](01-architecture.md) 的「持续集成」里。
+
+- 标签：`latest` 跟着 `main`；每个构建过的提交有 `sha-<七位哈希>`；推 git 标签时再加一个和标签同名的标签。
+- 后端默认的镜像名不变，还是 `chatbot-sandbox:local`，后端不自己拉镜像。`pnpm sandbox:pull` 从 ghcr 拉 `latest` 并打上这个名字；要用固定版本就 `docker tag` 某个 `sha-` 标签，或者在配置的 `sandbox.image` 里直接写 ghcr 上的名字和标签。自己改了 Dockerfile 或 `tools.py` 时照旧 `pnpm sandbox:build`。
+- 镜像里的 `tools.py` 要和后端配对。更新代码之后要重新拉镜像，否则后端等的是新的子命令，容器里跑的还是旧的。
+- 镜像和 `tools.py` 一起变时，两边要在同一个提交里改。
+
 镜像里还预置了三样东西，实测缺了都不行：
 
 - 挂载点 `/workspace/uploads`。Docker 会把缺失的挂载目标建在 `files/` 的源目录里，属于 root，沙箱用户删不掉。

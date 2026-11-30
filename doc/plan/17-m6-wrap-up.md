@@ -30,6 +30,7 @@
 - 重写根目录的 `README.md`：功能、准备工作（Node 26、Docker）、配置说明、构建和启动、systemd 单元示例、反向代理和 HTTPS、沙箱说明（默认联网，能访问局域网；怎么设资源上限）、怎么扩展沙箱镜像。
 - 反向代理要写明两点：关闭响应缓冲（nginx 是 `proxy_buffering off`），并把读超时调长，否则流式输出会被攒着或被掐断。
 - `deploy/chatbot.service`。
+- 2026-11-30 开源时已经做了：`README.md`（英文）和 `README.zh-CN.md`（中文）重写，两份内容一致，改一份要同步另一份；`deploy/chatbot.service` 已有。上面要求的各项都在，另外加了 CI 发布的沙箱镜像、数据与备份（[21-risks.md](21-risks.md) 的第 12 条）和安全须知。反向代理还写了第三点：`Host` 用 `$http_host` 原样传递，后端拿它核对 `Origin`，端口对不上会返回 403。单元文件用 `systemd-analyze verify` 查过，`ExecStart` 和 `WorkingDirectory` 在用户级的临时单元里用私有配置跑通过；系统级的安装（建用户、加 docker 组）要 root，没有实测。M6 的新功能做完后补进两份 README。
 
 ## 验证
 
