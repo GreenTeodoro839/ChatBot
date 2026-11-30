@@ -13,6 +13,10 @@
     "lint": "oxlint src shared server scripts rspack.config.ts",
     "format": "oxfmt --write .",
     "test": "pnpm --filter chatbot-server test",
+    "conformance:check": "node scripts/check-protocol-contract.mjs && node conformance/generate-vectors.ts --check",
+    "android:sdk:build": "docker build -t chatbot-android-sdk:local android/docker",
+    "android:test": "./android/docker/run.sh ./gradlew testDebugUnitTest",
+    "android:build": "./android/docker/run.sh ./gradlew assembleDebug",
     "sandbox:build": "docker build -t chatbot-sandbox:local sandbox",
     "sandbox:pull": "docker pull ghcr.io/greenteodoro839/chatbot-sandbox:latest && docker tag ghcr.io/greenteodoro839/chatbot-sandbox:latest chatbot-sandbox:local"
   },
