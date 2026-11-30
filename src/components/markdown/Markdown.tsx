@@ -26,7 +26,7 @@ export const Markdown = memo(function Markdown({
   className?: string
   disableLink: boolean
   sources?: Source[]
-  /** 正文所属会话：工作区图片从这里取；不传时图片按原样显示 */
+  /** 正文所属会话：工作区图片和文件链接从这里取；不传时按原样显示 */
   sessionId?: string
 }) {
   const scrollToBottom = useScrollToBottom()

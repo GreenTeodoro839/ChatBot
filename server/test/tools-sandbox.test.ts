@@ -11,7 +11,7 @@ import { syncUploads, type WorkspaceAttachment } from '../src/storage/workspace.
 import { bashTool } from '../src/tools/bash.ts'
 import { createSandboxTool, listDirTool, readFileTool, writeFileTool } from '../src/tools/files.ts'
 import type { ToolContext } from '../src/tools/index.ts'
-import { SANDBOX_PROMPT, SANDBOX_IMAGE_HINT } from '../src/tools/sandbox.ts'
+import { SANDBOX_PROMPT, SANDBOX_DELIVERABLE_HINT } from '../src/tools/sandbox.ts'
 import { FakeSandboxManager, type FakeExec } from './fake-sandbox.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-sandbox-tools-'))
@@ -352,8 +352,8 @@ test('create_sandbox：启动容器、放进附件，返回工作区说明、文
     outcome.content,
     `${SANDBOX_PROMPT}\n\nuploads/ 里的文件：报告.csv\n沙箱是刚创建的，工作区是空的。`
   )
-  // create_sandbox 的结果就是完整模式的工作区说明，带内联图片的写法
-  assert.equal(outcome.content.includes(SANDBOX_IMAGE_HINT), true)
+  // create_sandbox 的结果就是完整模式的工作区说明，带内联图片和文件链接的写法
+  assert.equal(outcome.content.includes(SANDBOX_DELIVERABLE_HINT), true)
   assert.equal(
     await readFile(path.join(workspaceDir(user, session), 'uploads', '报告.csv'), 'utf8'),
     'a,b\n'
