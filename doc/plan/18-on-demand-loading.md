@@ -190,7 +190,7 @@ Use ![Description](</absolute/path/to/image.png>) when an image supports an expl
 | 第四版（现在） | 6    | 6/6          | 0/6              |
 
 - 第二版之前没管这件事，模型常写成 `文件：[sin_x.png](</workspace/output/sin_x.png>)`；同一张图会出现三次（内嵌、文件卡片、回答下面的文件卡片）。dsh 的原句里也有对应的一行：「Avoid repeating results already shown inline unless the separate card adds useful access.」
-- 第三版满足「低于 2/6」的要求，但还出现过一次；第四版换成更明确的说法之后 6 次都没有再链接。
+- 第三版 6 次里还有 1 次又链接了同一张图；第四版换成更明确的说法之后 6 次都没有。
 - 第三版和第四版都没有妨碍链接真正的产出：混合场景里 CSV 照样用 `[]()` 链接，第三版 3/3、第四版 3/3；第四版的 xlsx、CSV、PDF 也都是 3/3。第一版有 1 次把 CSV 写成 `![]()`，是写法问题；第二版没有。
 
 实测（`deepseek-flash`，深度思考和联网搜索关着，新对话；同一对话的 PDF 追问除外）：
@@ -214,7 +214,7 @@ Use ![Description](</absolute/path/to/image.png>) when an image supports an expl
 - 生成过程中只显示链接文字，这一段正文生成完再换成卡片（和图片一样）。
 - 卡片和 `FileCard` 用同一套变量：16px 图标、14px 文字、8px 圆角，最大宽度 320px，长文件名省略，不抬行高，深浅主题都跟随变量。它不属于普通 Markdown 链接，用 `ds-a` 类避开 `markdown.css` 里那套下划线和描边。
 - dsh 的点击是打开文件；这里按用户的要求改成下载。`download` 必须带文件名：PDF 的响应是 `inline`，不带名字时浏览器会拿 URL 的最后一段 `file` 当文件名。
-- 回答下面的文件卡片（`done.files`）不变，所以链接过的文件会出现两次（回答里的卡片和文件卡片）；已经内嵌的图片不会再有一个重复的链接卡片。
+- 回答下面的文件卡片（`done.files`）不变，所以链接过的文件会出现两次（回答里的卡片和回答下面的文件卡片）。已经内嵌的图片没有再带链接卡片，这是第四版措辞的实测结果（上面 6 次），靠模型遵守，不是前端去重。
 
 ## 给模型的原文
 
