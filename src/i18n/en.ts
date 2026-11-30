@@ -148,7 +148,7 @@ export const en = {
   settingDialogAsideMemoryOptionLabel: 'Memory',
   settingDialogAsideDataOptionLabel: 'Data',
   settingsMemoryDescription:
-    'Save facts about yourself so every chat knows them, such as your background, preferences and current projects.',
+    'Write fixed rules or facts you want the assistant to always follow. The AI never edits these on its own.',
   settingsMemoryPlaceholder: 'A fact about yourself',
   settingsMemoryAdd: 'Add',
   settingsMemoryEmpty: 'No memories yet. Add one above.',
@@ -159,15 +159,14 @@ export const en = {
     'When off, memories are no longer injected into chats, history is not searched, and nothing is organized in the background.',
   settingsMemoryClear: 'Clear memory',
   settingsMemoryClearDescription:
-    'Clear only what the AI organized, or erase your saved facts too.',
-  settingsMemoryManualTitle: 'My facts',
+    'Clear only what the AI organized, or erase your pinned instructions too.',
+  settingsMemoryManualTitle: 'Pinned instructions',
   settingsMemoryProfileTitle: 'What the AI knows about me',
   settingsMemoryDisabledHint: 'Memory is off. Turn it on to add, edit or organize memories.',
   settingsMemoryProfileEmpty:
     'No profile yet. After some chats, a picture of you will be organized automatically.',
   settingsMemoryProfileEdit: 'Edit the AI profile',
   settingsMemoryProfileEditAction: 'Edit',
-  settingsMemoryProfileCreate: 'Write manually',
   settingsMemoryProfilePlaceholder: 'Write what you want the AI to remember long-term',
   settingsMemoryProfileSaved: 'Profile saved',
   settingsMemoryDistill: 'Organize now',
@@ -179,9 +178,9 @@ export const en = {
   settingsMemoryClearAuto: 'Clear auto memory',
   settingsMemoryClearAll: 'Clear everything',
   settingsMemoryClearAutoDescription:
-    'Delete the AI-organized profile and monthly digests, keeping "My facts".',
+    'Delete the AI-organized profile and monthly digests, keeping "Pinned instructions".',
   settingsMemoryClearAllDescription:
-    'Delete the AI-organized profile, monthly digests and everything in "My facts". This cannot be undone.',
+    'Delete the AI-organized profile, monthly digests and everything in "Pinned instructions". This cannot be undone.',
   settingsMemoryClearing: 'Clearing...',
   settingsMemoryCleared: 'Memory cleared',
   save: 'Save',

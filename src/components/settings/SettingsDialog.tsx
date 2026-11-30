@@ -184,7 +184,7 @@ const ProfileText = ({ text }: { text: string }) => (
 )
 
 /**
- * 记忆：顶部是总开关和清除，下面分「我的设定」（手动列表）与「AI 对我的印象」（动态画像）。
+ * 记忆：顶部是总开关和清除，下面分「固定设定」（手动列表）与「AI 对我的印象」（动态画像）。
  * 关闭总开关时两块置灰但仍可查看，写入类操作先禁用。
  */
 const MemorySettings = () => {
@@ -648,15 +648,17 @@ const MemorySettings = () => {
               <div className={styles.memoryEmpty}>{t('settingsMemoryProfileEmpty')}</div>
             )}
             <div className={styles.memoryProfileActions}>
-              <Button
-                variant="outlined"
-                size="m"
-                className={styles.cellButton}
-                disabled={!enabled || loading}
-                onClick={startProfileEdit}
-              >
-                {t(profile ? 'settingsMemoryProfileEditAction' : 'settingsMemoryProfileCreate')}
-              </Button>
+              {profile ? (
+                <Button
+                  variant="outlined"
+                  size="m"
+                  className={styles.cellButton}
+                  disabled={!enabled || loading}
+                  onClick={startProfileEdit}
+                >
+                  {t('settingsMemoryProfileEditAction')}
+                </Button>
+              ) : null}
               <Button
                 variant="outlined"
                 size="m"
