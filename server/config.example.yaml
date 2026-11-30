@@ -88,7 +88,7 @@ providers:
 
 # 沙箱容器。整节不写时用下面的默认值。先用 pnpm sandbox:pull 拉取镜像，或者用 pnpm sandbox:build 本地构建。
 # sandbox:
-#   # 镜像名。镜像不存在时沙箱不可用，/api/models 里 sandbox.reason 报 image。
+#   # 镜像名。镜像不存在时沙箱不可用：这一轮不声明沙箱工具，由模型在回答里说明原因。
 #   image: chatbot-sandbox:local
 #   # 内存上限（MB）和 CPU 上限，不写时不限。
 #   # memoryMb: 2048
