@@ -5,5 +5,5 @@
   "singleQuote": true,
   "printWidth": 100,
   "sortPackageJson": false,
-  "ignorePatterns": ["dist/**", "pnpm-lock.yaml"]
+  "ignorePatterns": ["dist/**", "pnpm-lock.yaml", "conformance/*.json"]
 }

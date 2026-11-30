@@ -1,0 +1,326 @@
+{
+  "version": 1,
+  "model": "conformance/session_fsm.qnt",
+  "note": "边界动作序列。conformance/fsm-model.ts 按同样语义执行这些动作，每一步之后检查 5 条不变量；expect 是结束状态的断言。initial.client 里没写的字段用默认值（Idle、前台、空草稿、无乐观写入、无流）。",
+  "invariants": [
+    "noStuckStreaming",
+    "sessionIsolation",
+    "safeOptimisticRollback",
+    "eventualConvergence",
+    "singleActiveStream"
+  ],
+  "traces": [
+    {
+      "name": "normal-send-complete",
+      "description": "正常发送：乐观写入、受理、流式输出到 done，最后与会话落盘状态一致。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "Hello " },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "Hello " },
+        { "action": "serverDelta", "sessionId": "s1", "text": "world" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "world" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "r1", "status": "done" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.draftText", "equals": "" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "Hello world" }] },
+        { "path": "client.optimistic.pending", "equals": false },
+        { "path": "client.optimistic.replyId", "equals": "r1" },
+        { "path": "server.sessions.s1.turn", "equals": null }
+      ]
+    },
+    {
+      "name": "disconnect-before-start-404-rollback",
+      "description": "收到 start 前断网；重接 /stream 404，重读会话也没有这条回复，撤回乐观消息并把文字放回草稿。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "clientNetworkDrop", "sessionId": "s1" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "clientReloadSession", "sessionId": "s1" },
+        { "action": "clientRollbackOptimistic", "sessionId": "s1", "reason": "reconnect404" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.visible", "equals": [] },
+        { "path": "client.draftText", "equals": "hello" },
+        { "path": "client.optimistic.pending", "equals": false },
+        { "path": "client.optimistic.replyId", "equals": "r1" },
+        { "path": "client.reconnectStatus", "equals": 404 }
+      ]
+    },
+    {
+      "name": "accepted-before-start-reconnect",
+      "description": "发出后断网，但后端已受理：重接 /stream 接上同一轮，不触发回滚，照常收敛。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "clientNetworkDrop", "sessionId": "s1" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "answer" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "answer" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "r1", "status": "done" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.draftText", "equals": "" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "answer" }] },
+        { "path": "client.optimistic.pending", "equals": false }
+      ]
+    },
+    {
+      "name": "disconnect-after-start-reconnect-converge",
+      "description": "收到 start 后断网，服务端继续输出；重接 /stream 从头重发事件，最终与服务端一致。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "part1 " },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "part1 " },
+        { "action": "clientNetworkDrop", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "part2" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "r1", "status": "done" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "part1 part2" }] },
+        { "path": "server.sessions.s1.replies", "equals": [{ "id": "r1", "status": "done", "text": "part1 part2" }] }
+      ]
+    },
+    {
+      "name": "reconnect-empty-stream-after-persisted",
+      "description": "一轮在重连前结束并落盘；/stream 返回 404（或一条空流），直接重读会话收敛。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "done text" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "done text" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "serverFinish", "sessionId": "s1" },
+        { "action": "clientNetworkDrop", "sessionId": "s1" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "clientReloadSession", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.reconnectStatus", "equals": 404 },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "done text" }] }
+      ]
+    },
+    {
+      "name": "switch-session-drops-old-events",
+      "description": "切到另一个会话期间旧会话的迟到增量与终止事件全部丢弃，切回后重读收敛。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null },
+            "s2": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "one" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "clientSwitchSession", "sessionId": "s2" },
+        { "action": "clientReloadSession", "sessionId": "s2" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "late" },
+        { "action": "clientDropLateEvent", "sessionId": "s1" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "serverFinish", "sessionId": "s1" },
+        { "action": "clientDropLateEvent", "sessionId": "s1" },
+        { "action": "clientSwitchSession", "sessionId": "s1" },
+        { "action": "clientReloadSession", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.displayedSession", "equals": "s1" },
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.droppedEvents", "equals": 2 },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "late" }] }
+      ]
+    },
+    {
+      "name": "web-concurrent-stop",
+      "description": "Web 端并发停止：手机端收到 stopped 终止状态，工具与流都收尾。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "partial" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "partial" },
+        { "action": "serverStop", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "r1", "status": "stopped" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "stopped", "text": "partial" }] },
+        { "path": "server.sessions.s1.turn", "equals": null }
+      ]
+    },
+    {
+      "name": "conflict-409-rollback",
+      "description": "另一台设备已开一轮，手机发送收到 409：撤回乐观消息、草稿恢复，再接上已有的轮次。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "web-1", "turnId": "t-web" },
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "conflict text" },
+        { "action": "serverAcceptConflict", "sessionId": "s1" },
+        { "action": "clientRollbackOptimistic", "sessionId": "s1", "reason": "conflict409" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "answer" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "web-1", "text": "answer" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "web-1", "status": "done" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.draftText", "equals": "conflict text" },
+        { "path": "client.visible", "equals": [{ "id": "web-1", "status": "done", "text": "answer" }] },
+        { "path": "client.optimistic.pending", "equals": false },
+        { "path": "client.optimistic.replyId", "equals": "r1" },
+        { "path": "lastResponse", "equals": 200 }
+      ]
+    },
+    {
+      "name": "background-disconnect-converge",
+      "description": "生成中切后台再断网，期间服务端跑完；回前台重接 404，重读会话收敛。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "clientBackground" },
+        { "action": "clientNetworkDrop", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "while away" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "serverFinish", "sessionId": "s1" },
+        { "action": "clientForeground" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "clientReloadSession", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.lifecycle", "equals": "Foreground" },
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "while away" }] }
+      ]
+    },
+    {
+      "name": "process-kill-reopen",
+      "description": "生成中进程被杀，重开后接上进行中的一轮，最终与会话落盘一致。",
+      "initial": {
+        "server": {
+          "sessions": {
+            "s1": { "replies": [], "turn": null }
+          }
+        },
+        "client": { "activeSessionId": "s1", "displayedSession": "s1" }
+      },
+      "steps": [
+        { "action": "clientSend", "sessionId": "s1", "replyId": "r1", "text": "hello" },
+        { "action": "serverAccept", "sessionId": "s1", "replyId": "r1", "turnId": "t1" },
+        { "action": "serverStart", "sessionId": "s1" },
+        { "action": "clientReceiveStart", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "before " },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "before " },
+        { "action": "clientProcessKill" },
+        { "action": "clientReopen", "sessionId": "s1" },
+        { "action": "clientReconnectStream", "sessionId": "s1" },
+        { "action": "serverDelta", "sessionId": "s1", "text": "after" },
+        { "action": "clientReceiveDelta", "sessionId": "s1", "replyId": "r1", "text": "after" },
+        { "action": "serverDone", "sessionId": "s1" },
+        { "action": "clientReceiveDone", "sessionId": "s1", "replyId": "r1", "status": "done" },
+        { "action": "serverFinish", "sessionId": "s1" }
+      ],
+      "expect": [
+        { "path": "client.streamState", "equals": "Idle" },
+        { "path": "client.visible", "equals": [{ "id": "r1", "status": "done", "text": "before after" }] },
+        { "path": "client.optimistic", "equals": null }
+      ]
+    }
+  ]
+}

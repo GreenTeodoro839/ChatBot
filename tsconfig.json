@@ -19,5 +19,5 @@
     "noImplicitReturns": true,
     "useUnknownInCatchVariables": true
   },
-  "include": ["src", "shared", "rspack.config.ts"]
+  "include": ["src", "shared", "conformance", "rspack.config.ts"]
 }

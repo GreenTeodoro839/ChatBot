@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "sources": [
+    "server/src/http/app.ts",
+    "server/src/http/body.ts",
+    "server/src/http/memory.ts",
+    "server/src/http/origin.ts",
+    "server/src/http/responses.ts",
+    "server/src/http/sessions.ts",
+    "server/src/http/sse.ts",
+    "server/src/http/static.ts",
+    "shared/protocol.ts",
+    "shared/session.ts"
+  ],
+  "enums": {
+    "ChatCommand.op": [
+      "edit",
+      "regenerate",
+      "send"
+    ],
+    "ChatErrorKind": [
+      "bad_request",
+      "context_overflow",
+      "internal",
+      "model_not_found",
+      "network",
+      "provider_auth",
+      "provider_error",
+      "provider_unconfigured",
+      "rate_limited",
+      "sandbox_unavailable",
+      "search_unavailable"
+    ],
+    "ChatEvent.type": [
+      "done",
+      "error",
+      "start",
+      "text_delta",
+      "text_end",
+      "text_start",
+      "thinking_delta",
+      "thinking_end",
+      "thinking_start",
+      "title",
+      "tool_end",
+      "tool_start",
+      "tool_update",
+      "usage"
+    ],
+    "MemoryClearScope": [
+      "all",
+      "auto"
+    ],
+    "ReasoningLevel": [
+      "high",
+      "low",
+      "max",
+      "medium",
+      "minimal",
+      "off",
+      "xhigh"
+    ],
+    "ReplyBlock.type": [
+      "server_tool_use",
+      "text",
+      "thinking",
+      "tool",
+      "web_fetch_tool_result",
+      "web_search_tool_result"
+    ],
+    "ReplyStatus": [
+      "done",
+      "error",
+      "pending",
+      "stopped",
+      "streaming"
+    ],
+    "ReplyStopReason": [
+      "end_turn",
+      "max_steps",
+      "max_tokens",
+      "refusal",
+      "tool_use"
+    ],
+    "ToolStatus": [
+      "done",
+      "error",
+      "timeout"
+    ]
+  },
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/:turnId/stop"
+    },
+    {
+      "method": "GET",
+      "path": "/api/files/:id"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/files/:id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/imports"
+    },
+    {
+      "method": "POST",
+      "path": "/api/imports/:id/commit"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/imports/:id/files/:fileId"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/imports/:id/sessions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/imports/:id/sessions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory"
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/memory/:id"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/memory/:id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/clear"
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/distill"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/memory/profile"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/memory/settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sessions/:id"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/:id"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/sessions/:id"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sessions/:id/select"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions/:id/stream"
+    },
+    {
+      "method": "GET",
+      "path": "/api/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/:sessionId/file"
+    }
+  ]
+}
