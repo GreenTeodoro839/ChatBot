@@ -5,6 +5,8 @@ import com.chatbot.android.data.ChatApi
 import com.chatbot.android.data.ClientReminder
 import com.chatbot.android.data.ServerConfigStore
 import com.chatbot.android.data.SseStreamItem
+import com.chatbot.android.data.cache.NoOpSessionCache
+import com.chatbot.android.data.cache.SessionCache
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +44,7 @@ class ChatSessionController(
     private val throttleMs: Long = 16L,
     private val reconnectDelayMs: Long = 1000L,
     private val maxReconnectAttempts: Int = 5,
+    private val cache: SessionCache = NoOpSessionCache,
 ) {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -53,6 +56,8 @@ class ChatSessionController(
         val previousSessionJson: JsonObject?,
         val previousSessionId: String?,
         val previousTitle: String,
+        val restoreDraft: Boolean,
+        val previousDraftAttachments: List<DraftAttachment>,
         var pending: Boolean = true,
     )
 
@@ -61,6 +66,12 @@ class ChatSessionController(
     private var currentSessionJson: JsonObject? = null
     private var pendingOptimistic: Optimistic? = null
     private var foreground: Boolean = true
+
+    /** 附件字节只在内存里留到发送或删除为止，重试直接用同一份。 */
+    private val attachmentBytes = mutableMapOf<String, suspend () -> ByteArray>()
+
+    /** 最近一次 `getSession` 的错误，用来区分「断网但可看缓存」与真正的加载失败。 */
+    private var lastFetchError: Throwable? = null
 
     private val blockIndexes = mutableMapOf<Int, Int>()
     private var streamingReplyId: String? = null
@@ -71,14 +82,41 @@ class ChatSessionController(
     // 公共操作
     // -----------------------------------------------------------------------
 
-    /** 拉取模型与会话列表，并用本地偏好和模型可用性校正选中的模型与思考档位。 */
-    fun initialize() {
+    /**
+     * 拉取模型与会话列表，并用本地偏好和模型可用性校正选中的模型与思考档位。
+     *
+     * 本地缓存先出：会话摘要与最近打开会话的详情在发网络请求之前就展示，
+     * 之后再静默刷新。[offlineHint] 为 true 时先标成离线，避免界面闪一下在线态。
+     */
+    fun initialize(offlineHint: Boolean = false) {
+        if (offlineHint) {
+            _state.update { it.copy(isOffline = true) }
+        }
         scope.launch {
             _state.update { it.copy(sessionsLoading = true) }
+            hydrateFromCache()
             val config = configStore.current
-            val models = runCatching { api.getModels() }.getOrNull()
-            val sessions = runCatching { api.listSessions() }.getOrNull()
-                ?.sortedByDescending { it.updatedAt }
+            val models = try {
+                api.getModels().also { markOnline() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                null
+            }
+            val sessions = try {
+                api.listSessions()
+                    .sortedByDescending { it.updatedAt }
+                    .also {
+                        markOnline()
+                        persistSummaries(it)
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                null
+            }
             _state.update { current ->
                 val chosen = chooseModel(models, config.selectedModel)
                 val info = infoOf(models, chosen)
@@ -94,6 +132,54 @@ class ChatSessionController(
                     webSearchEnabled = config.webSearchEnabled &&
                         models?.web?.available == true,
                 )
+            }
+            if (sessions != null) {
+                refreshActiveSessionIfNeeded()
+            }
+        }
+    }
+
+    /** 联网恢复后手动补一次同步：模型、会话列表与当前会话。 */
+    fun retrySync() {
+        scope.launch {
+            val models = try {
+                api.getModels().also { markOnline() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                null
+            }
+            val sessions = try {
+                api.listSessions()
+                    .sortedByDescending { it.updatedAt }
+                    .also {
+                        markOnline()
+                        persistSummaries(it)
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                null
+            }
+            _state.update { current ->
+                val chosen = models?.let { chooseModel(it, current.selectedModel) }
+                current.copy(
+                    models = models ?: current.models,
+                    sessions = sessions ?: current.sessions,
+                    sessionsLoading = false,
+                    selectedModel = chosen ?: current.selectedModel,
+                    reasoningLevel = reconcileReasoning(
+                        current.reasoningLevel,
+                        infoOf(models ?: current.models, chosen ?: current.selectedModel),
+                    ),
+                    webSearchEnabled = current.webSearchEnabled &&
+                        (models ?: current.models)?.web?.available == true,
+                )
+            }
+            if (sessions != null) {
+                refreshActiveSessionIfNeeded()
             }
         }
     }
@@ -163,8 +249,18 @@ class ChatSessionController(
         }
         val model = snapshot.selectedModel ?: return
         val text = snapshot.draftText
-        if (text.isBlank()) {
+        val attachments = snapshot.draftAttachments
+        if (text.isBlank() && attachments.isEmpty()) {
             return
+        }
+        val files = attachments.map { attachment ->
+            FileAttachment(
+                id = attachment.id,
+                name = attachment.name,
+                size = attachment.size,
+                isImage = attachment.isImage,
+                mimeType = attachment.mimeType,
+            )
         }
 
         cancelStream()
@@ -179,7 +275,7 @@ class ChatSessionController(
         val user = UserMessage(
             id = userMsgId,
             content = text,
-            files = emptyList(),
+            files = files,
             createdAt = now,
         )
         val assistant = AssistantMessage(
@@ -210,11 +306,14 @@ class ChatSessionController(
             previousSessionJson = previousSessionJson,
             previousSessionId = previousSessionId,
             previousTitle = previousTitle,
+            restoreDraft = true,
+            previousDraftAttachments = attachments,
         )
         pendingOptimistic = optimistic
         streamingReplyId = replyId
         blockIndexes.clear()
         deltaBuffer.clear()
+        attachments.forEach { attachmentBytes.remove(it.id) }
 
         sessionEpoch += 1
         val epoch = sessionEpoch
@@ -223,7 +322,9 @@ class ChatSessionController(
                 activeSessionId = sessionId,
                 activeSessionTitle = snapshot.activeSessionTitle,
                 messages = visibleMessagesOf(updated),
+                messageVersions = computeMessageVersions(updated, it.messageVersions),
                 draftText = "",
+                draftAttachments = emptyList(),
                 streamState = StreamState.Sending,
                 activeTurnId = null,
                 activeReplyId = replyId,
@@ -240,6 +341,303 @@ class ChatSessionController(
             replyId = replyId,
             question = user,
         )
+        launchTurn(command, sessionId, replyId, epoch, optimistic)
+    }
+
+    /**
+     * 重新生成当前路径上的回答：在原问题下新增一个助手版本，不覆盖旧回答与后续对话。
+     * [messageId] 为 null 时取当前路径最后一条消息（必须是助手回复）。
+     */
+    fun regenerate(messageId: String? = null) {
+        val snapshot = _state.value
+        if (!foreground || snapshot.isBusy) {
+            return
+        }
+        if (snapshot.selectedModelInfo?.available != true) {
+            return
+        }
+        val model = snapshot.selectedModel ?: return
+        val sessionId = snapshot.activeSessionId ?: return
+        val json = currentSessionJson ?: return
+        val path = SessionTree.getVisibleMessages(json)
+        val index = if (messageId == null) {
+            path.lastIndex
+        } else {
+            path.indexOfFirst { it.string("id") == messageId }
+        }
+        if (index <= 0) {
+            return
+        }
+        val question = path[index - 1]
+        if (question.string("role") != "user" || path[index].string("role") != "assistant") {
+            return
+        }
+        val parentId = question.string("id") ?: return
+        val replyId = idGenerator()
+        val now = clock()
+        val assistant = newPendingReply(
+            id = replyId,
+            model = model,
+            snapshot = snapshot,
+            now = now,
+        )
+        val updated = SessionTree.appendBranch(
+            original = json,
+            parentId = parentId,
+            messages = listOf(encodeMessage(assistant)),
+        )
+        launchBranchTurn(
+            snapshot = snapshot,
+            sessionId = sessionId,
+            replyId = replyId,
+            updated = updated,
+            command = {
+                ChatCommand.Regenerate(
+                    model = model,
+                    reasoning = snapshot.reasoningLevel,
+                    tools = ToolSettings(web = snapshot.webSearchEnabled),
+                    client = it,
+                    sessionId = sessionId,
+                    replyId = replyId,
+                    messageId = messageId,
+                )
+            },
+        )
+    }
+
+    /**
+     * 编辑提问：在原问题的父节点下新增「新提问 + 待生成回答」版本，沿用原附件。
+     * 旧提问及其全部回答仍保留，可随时切回。
+     */
+    fun editQuestion(messageId: String, newContent: String) {
+        val snapshot = _state.value
+        val content = newContent.trim()
+        if (!foreground || snapshot.isBusy || content.isEmpty()) {
+            return
+        }
+        if (snapshot.selectedModelInfo?.available != true) {
+            return
+        }
+        val model = snapshot.selectedModel ?: return
+        val sessionId = snapshot.activeSessionId ?: return
+        val json = currentSessionJson ?: return
+        val path = SessionTree.getVisibleMessages(json)
+        val index = path.indexOfFirst { it.string("id") == messageId }
+        if (index < 0) {
+            return
+        }
+        val originalJson = path[index]
+        if (originalJson.string("role") != "user") {
+            return
+        }
+        val original = snapshot.messages.firstOrNull { it.id == messageId } as? UserMessage
+        val replyId = idGenerator()
+        val now = clock()
+        val question = UserMessage(
+            id = idGenerator(),
+            content = content,
+            files = original?.files.orEmpty(),
+            createdAt = now,
+        )
+        val assistant = newPendingReply(
+            id = replyId,
+            model = model,
+            snapshot = snapshot,
+            now = now,
+        )
+        val parentId = path.getOrNull(index - 1)?.string("id")
+        val updated = SessionTree.appendBranch(
+            original = json,
+            parentId = parentId,
+            messages = listOf(encodeMessage(question), encodeMessage(assistant)),
+        )
+        launchBranchTurn(
+            snapshot = snapshot,
+            sessionId = sessionId,
+            replyId = replyId,
+            updated = updated,
+            command = {
+                ChatCommand.Edit(
+                    model = model,
+                    reasoning = snapshot.reasoningLevel,
+                    tools = ToolSettings(web = snapshot.webSearchEnabled),
+                    client = it,
+                    sessionId = sessionId,
+                    replyId = replyId,
+                    messageId = messageId,
+                    question = question,
+                )
+            },
+        )
+    }
+
+    /** 切换当前路径上某条消息的兄弟版本；先本地生效，再用服务端返回的会话校正。 */
+    fun selectVersion(messageId: String) {
+        val snapshot = _state.value
+        if (snapshot.isBusy) {
+            return
+        }
+        val sessionId = snapshot.activeSessionId ?: return
+        val json = currentSessionJson ?: return
+        val epoch = sessionEpoch
+        val updated = SessionTree.selectVersion(json, messageId)
+        if (updated === json) {
+            return
+        }
+        currentSessionJson = updated
+        _state.update {
+            it.copy(
+                messages = visibleMessagesOf(updated),
+                messageVersions = computeMessageVersions(updated, it.messageVersions),
+                errorBanner = null,
+            )
+        }
+        scope.launch {
+            val server = try {
+                api.selectVersion(sessionId, messageId).also { markOnline() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                if (currentSessionJson === updated) {
+                    currentSessionJson = json
+                    _state.update {
+                        it.copy(
+                            messages = visibleMessagesOf(json),
+                            messageVersions = computeMessageVersions(json, it.messageVersions),
+                            errorBanner = friendly(e),
+                        )
+                    }
+                }
+                return@launch
+            }
+            if (!isCurrent(sessionId, epoch)) {
+                return@launch
+            }
+            applySession(server)
+            persistSnapshot(sessionId, server)
+        }
+    }
+
+    /** 加一个草稿附件并立即上传；失败时保留字节以便重试。 */
+    fun addAttachment(
+        name: String,
+        mimeType: String,
+        isImage: Boolean,
+        bytesProvider: suspend () -> ByteArray,
+        localPreviewPath: String? = null,
+        size: Long = 0L,
+    ) {
+        val id = idGenerator()
+        attachmentBytes[id] = bytesProvider
+        _state.update { current ->
+            current.copy(
+                draftAttachments = current.draftAttachments + DraftAttachment(
+                    id = id,
+                    name = name,
+                    size = size,
+                    isImage = isImage,
+                    mimeType = mimeType,
+                    localPreviewPath = localPreviewPath,
+                    uploadState = AttachmentUploadState.Uploading,
+                ),
+            )
+        }
+        uploadAttachment(id)
+    }
+
+    /** 重新上传一个失败且可重试的附件。 */
+    fun retryAttachment(id: String) {
+        val attachment = _state.value.draftAttachments.firstOrNull { it.id == id } ?: return
+        if (attachment.uploadState !is AttachmentUploadState.Failed ||
+            !attachment.uploadState.retryable
+        ) {
+            return
+        }
+        if (!attachmentBytes.containsKey(id)) {
+            return
+        }
+        _state.update { current ->
+            current.copy(
+                draftAttachments = current.draftAttachments.map {
+                    if (it.id == id) it.copy(uploadState = AttachmentUploadState.Uploading) else it
+                },
+            )
+        }
+        uploadAttachment(id)
+    }
+
+    fun removeAttachment(id: String) {
+        attachmentBytes.remove(id)
+        _state.update { current ->
+            current.copy(draftAttachments = current.draftAttachments.filterNot { it.id == id })
+        }
+    }
+
+    private fun uploadAttachment(id: String) {
+        scope.launch {
+            val attachment = _state.value.draftAttachments.firstOrNull { it.id == id } ?: return@launch
+            val provider = attachmentBytes[id] ?: return@launch
+            val bytes = try {
+                provider()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markAttachmentFailed(id, "读取文件失败", retryable = true)
+                return@launch
+            }
+            try {
+                api.uploadFile(id, attachment.name, bytes, attachment.mimeType)
+                markOnline()
+                _state.update { current ->
+                    current.copy(
+                        draftAttachments = current.draftAttachments.map {
+                            if (it.id == id) {
+                                it.copy(
+                                    size = if (it.size > 0) it.size else bytes.size.toLong(),
+                                    uploadState = AttachmentUploadState.Done,
+                                )
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                markOffline(e)
+                markAttachmentFailed(id, uploadFailureMessage(e), isRetryableUpload(e))
+            }
+        }
+    }
+
+    private fun markAttachmentFailed(id: String, message: String, retryable: Boolean) {
+        _state.update { current ->
+            current.copy(
+                draftAttachments = current.draftAttachments.map {
+                    if (it.id == id) {
+                        it.copy(
+                            uploadState = AttachmentUploadState.Failed(
+                                message = message,
+                                retryable = retryable,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+    }
+
+    private fun launchTurn(
+        command: ChatCommand,
+        sessionId: String,
+        replyId: String,
+        epoch: Long,
+        optimistic: Optimistic,
+    ) {
         launchStreamJob {
             when (val result = consume(api.streamChat(command), sessionId, replyId, epoch, resetReply = false)) {
                 StreamResult.Terminal -> convergeAfterTerminal(sessionId, epoch)
@@ -257,6 +655,64 @@ class ChatSessionController(
             }
         }
     }
+
+    /** 重新生成与编辑提问共用的乐观分支切换 + 开流。 */
+    private fun launchBranchTurn(
+        snapshot: ChatUiState,
+        sessionId: String,
+        replyId: String,
+        updated: JsonObject,
+        command: (ClientSettings) -> ChatCommand,
+    ) {
+        cancelStream()
+        val optimistic = Optimistic(
+            sessionId = sessionId,
+            replyId = replyId,
+            text = snapshot.draftText,
+            previousSessionJson = currentSessionJson,
+            previousSessionId = snapshot.activeSessionId,
+            previousTitle = snapshot.activeSessionTitle,
+            restoreDraft = false,
+            previousDraftAttachments = snapshot.draftAttachments,
+        )
+        currentSessionJson = updated
+        pendingOptimistic = optimistic
+        streamingReplyId = replyId
+        blockIndexes.clear()
+        deltaBuffer.clear()
+
+        sessionEpoch += 1
+        val epoch = sessionEpoch
+        _state.update {
+            it.copy(
+                activeSessionId = sessionId,
+                activeSessionTitle = snapshot.activeSessionTitle,
+                messages = visibleMessagesOf(updated),
+                messageVersions = computeMessageVersions(updated, it.messageVersions),
+                streamState = StreamState.Sending,
+                activeTurnId = null,
+                activeReplyId = replyId,
+                errorBanner = null,
+            )
+        }
+        launchTurn(command(clientSettingsProvider()), sessionId, replyId, epoch, optimistic)
+    }
+
+    private fun newPendingReply(
+        id: String,
+        model: ModelRef,
+        snapshot: ChatUiState,
+        now: Long,
+    ): AssistantMessage = AssistantMessage(
+        id = id,
+        createdAt = now,
+        model = model,
+        thinking = snapshot.reasoningLevel != ReasoningLevel.OFF,
+        search = snapshot.webSearchEnabled,
+        status = ReplyStatus.PENDING,
+        blocks = emptyList(),
+        replay = null,
+    )
 
     fun stopGeneration() {
         val snapshot = _state.value
@@ -311,6 +767,7 @@ class ChatSessionController(
                 activeSessionId = null,
                 activeSessionTitle = "",
                 messages = emptyList(),
+                messageVersions = emptyMap(),
                 streamState = StreamState.Idle,
                 activeTurnId = null,
                 activeReplyId = null,
@@ -319,6 +776,10 @@ class ChatSessionController(
         }
     }
 
+    /**
+     * 切会话：先读本地快照立即出内容，再后台拉服务端会话。
+     * 断网时保留缓存内容，只把 [ChatUiState.isOffline] 标起来。
+     */
     fun selectSession(sessionId: String) {
         sessionEpoch += 1
         val epoch = sessionEpoch
@@ -326,12 +787,14 @@ class ChatSessionController(
         pendingOptimistic?.pending = false
         pendingOptimistic = null
         currentSessionJson = null
+        lastFetchError = null
         val title = _state.value.sessions.firstOrNull { it.id == sessionId }?.title.orEmpty()
         _state.update {
             it.copy(
                 activeSessionId = sessionId,
                 activeSessionTitle = title,
                 messages = emptyList(),
+                messageVersions = emptyMap(),
                 streamState = StreamState.Reconnecting,
                 activeTurnId = null,
                 activeReplyId = null,
@@ -339,11 +802,28 @@ class ChatSessionController(
             )
         }
         launchStreamJob {
+            val cached = readSnapshot(sessionId)
+            if (cached != null && isCurrent(sessionId, epoch)) {
+                currentSessionJson = cached
+                _state.update { current ->
+                    current.copy(
+                        messages = visibleMessagesOf(cached),
+                        messageVersions = computeMessageVersions(cached, current.messageVersions),
+                        streamState = StreamState.Idle,
+                    )
+                }
+                persistSnapshot(sessionId, cached)
+            }
             val json = fetchAndApply(sessionId, epoch)
             if (json == null) {
                 if (isCurrent(sessionId, epoch)) {
+                    val offline = lastFetchError is ApiException.Network
                     _state.update {
-                        it.copy(streamState = StreamState.Idle, errorBanner = "无法加载会话")
+                        it.copy(
+                            streamState = StreamState.Idle,
+                            isOffline = it.isOffline || offline,
+                            errorBanner = if (cached != null && offline) null else "无法加载会话",
+                        )
                     }
                 }
                 return@launchStreamJob
@@ -375,9 +855,11 @@ class ChatSessionController(
         scope.launch {
             try {
                 api.renameSession(sessionId, title)
+                markOnline()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                markOffline(e)
                 _state.update { it.copy(errorBanner = friendly(e)) }
                 return@launch
             }
@@ -393,10 +875,15 @@ class ChatSessionController(
                     },
                 )
             }
+            val summary = _state.value.sessions.firstOrNull { it.id == sessionId }
+            if (summary != null) {
+                persistSummary(summary)
+            }
             if (_state.value.activeSessionId == sessionId) {
                 currentSessionJson = currentSessionJson?.let { json ->
                     JsonObject(json + ("title" to JsonPrimitive(title)))
                 }
+                currentSessionJson?.let { persistSnapshot(sessionId, it) }
             }
         }
     }
@@ -405,12 +892,15 @@ class ChatSessionController(
         scope.launch {
             try {
                 api.deleteSession(sessionId)
+                markOnline()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                markOffline(e)
                 _state.update { it.copy(errorBanner = friendly(e)) }
                 return@launch
             }
+            forgetSummary(sessionId)
             _state.update { current ->
                 current.copy(sessions = current.sessions.filterNot { it.id == sessionId })
             }
@@ -424,6 +914,7 @@ class ChatSessionController(
                         activeSessionId = null,
                         activeSessionTitle = "",
                         messages = emptyList(),
+                        messageVersions = emptyMap(),
                         streamState = StreamState.Idle,
                         activeTurnId = null,
                         activeReplyId = null,
@@ -516,6 +1007,8 @@ class ChatSessionController(
         pendingOptimistic = null
         currentSessionJson = null
         foreground = true
+        attachmentBytes.clear()
+        lastFetchError = null
         _state.value = ChatUiState()
     }
 
@@ -968,12 +1461,17 @@ class ChatSessionController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            lastFetchError = e
+            markOffline(e)
             return null
         }
+        lastFetchError = null
         if (!isCurrent(sessionId, epoch)) {
             return null
         }
+        markOnline()
         applySession(json)
+        persistSnapshot(sessionId, json)
         return json
     }
 
@@ -987,6 +1485,7 @@ class ChatSessionController(
                 activeSessionId = session?.id ?: json.string("id") ?: current.activeSessionId,
                 activeSessionTitle = session?.title ?: json.string("title") ?: current.activeSessionTitle,
                 messages = visibleMessagesOf(json),
+                messageVersions = computeMessageVersions(json, current.messageVersions),
             )
         }
     }
@@ -1079,11 +1578,20 @@ class ChatSessionController(
         flushJob?.cancel()
         flushJob = null
         _state.update {
+            val restored = optimistic.previousSessionJson
             it.copy(
                 activeSessionId = optimistic.previousSessionId,
                 activeSessionTitle = optimistic.previousTitle,
-                messages = optimistic.previousSessionJson?.let(::visibleMessagesOf).orEmpty(),
-                draftText = optimistic.text,
+                messages = restored?.let(::visibleMessagesOf).orEmpty(),
+                messageVersions = restored?.let { json ->
+                    computeMessageVersions(json, it.messageVersions)
+                }.orEmpty(),
+                draftText = if (optimistic.restoreDraft) optimistic.text else it.draftText,
+                draftAttachments = if (optimistic.restoreDraft) {
+                    optimistic.previousDraftAttachments
+                } else {
+                    it.draftAttachments
+                },
                 streamState = StreamState.Idle,
                 activeTurnId = null,
                 activeReplyId = null,
@@ -1115,10 +1623,13 @@ class ChatSessionController(
     private suspend fun loadSessions() {
         try {
             val sessions = api.listSessions().sortedByDescending { it.updatedAt }
+            markOnline()
+            persistSummaries(sessions)
             _state.update { it.copy(sessions = sessions, sessionsLoading = false) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            markOffline(e)
             _state.update { it.copy(sessionsLoading = false) }
         }
     }
@@ -1126,6 +1637,109 @@ class ChatSessionController(
     // -----------------------------------------------------------------------
     // 小工具
     // -----------------------------------------------------------------------
+
+    // -----------------------------------------------------------------------
+    // 本地缓存与联网状态
+    // -----------------------------------------------------------------------
+
+    /** 先把本地摘要与最近会话摆到界面上；没有缓存时什么也不做。 */
+    private suspend fun hydrateFromCache() {
+        val cached = runCatching { cache.getSummaries() }.getOrNull()
+        if (!cached.isNullOrEmpty()) {
+            _state.update { current ->
+                current.copy(sessions = cached.sortedByDescending { it.updatedAt })
+            }
+        }
+        if (_state.value.activeSessionId != null) {
+            return
+        }
+        val recentId = runCatching { cache.getMostRecentSessionId() }.getOrNull() ?: return
+        val snapshot = readSnapshot(recentId) ?: return
+        val title = _state.value.sessions.firstOrNull { it.id == recentId }?.title.orEmpty()
+        currentSessionJson = snapshot
+        _state.update { current ->
+            current.copy(
+                activeSessionId = recentId,
+                activeSessionTitle = title,
+                messages = visibleMessagesOf(snapshot),
+                messageVersions = computeMessageVersions(snapshot, current.messageVersions),
+                streamState = StreamState.Idle,
+            )
+        }
+    }
+
+    /** 启动或恢复联网后，后台核对当前会话并接上仍在进行的一轮。 */
+    private suspend fun refreshActiveSessionIfNeeded() {
+        if (_state.value.isBusy) {
+            return
+        }
+        val sessionId = _state.value.activeSessionId ?: return
+        val epoch = sessionEpoch
+        val json = fetchAndApply(sessionId, epoch) ?: return
+        if (!isCurrent(sessionId, epoch)) {
+            return
+        }
+        val active = lastStreamingReplyId(json)
+        if (active != null && foreground) {
+            _state.update { it.copy(streamState = StreamState.Reconnecting) }
+            streamAttachUntilSettled(
+                sessionId = sessionId,
+                replyId = active,
+                epoch = epoch,
+                optimistic = null,
+                confirmed = true,
+                delayFirst = false,
+            )
+        } else {
+            _state.update { it.copy(streamState = StreamState.Idle) }
+        }
+    }
+
+    private fun markOnline() {
+        _state.update { current ->
+            if (current.isOffline) current.copy(isOffline = false) else current
+        }
+    }
+
+    private fun markOffline(error: Throwable) {
+        if (error is ApiException.Network) {
+            _state.update { it.copy(isOffline = true) }
+        }
+    }
+
+    private suspend fun persistSummaries(sessions: List<SessionSummary>) {
+        runCatching { cache.replaceSummaries(sessions) }
+    }
+
+    private suspend fun persistSummary(summary: SessionSummary) {
+        runCatching { cache.upsertSummary(summary) }
+    }
+
+    private suspend fun forgetSummary(sessionId: String) {
+        runCatching { cache.deleteSummary(sessionId) }
+        runCatching { cache.deleteSnapshot(sessionId) }
+    }
+
+    private suspend fun readSnapshot(sessionId: String): JsonObject? =
+        runCatching { cache.getSnapshot(sessionId) }.getOrNull()
+
+    private suspend fun persistSnapshot(sessionId: String, json: JsonObject) {
+        runCatching { cache.saveSnapshot(sessionId, json, clock()) }
+    }
+
+    private fun isRetryableUpload(error: Throwable): Boolean = when (error) {
+        is ApiException.Http ->
+            error.statusCode >= HTTP_SERVER_ERROR ||
+                error.statusCode == HTTP_REQUEST_TIMEOUT ||
+                error.statusCode == HTTP_TOO_MANY_REQUESTS
+        else -> true
+    }
+
+    private fun uploadFailureMessage(error: Throwable): String = when {
+        error is ApiException.Http && error.statusCode == HTTP_PAYLOAD_TOO_LARGE -> "文件过大"
+        error is ApiException.Http && error.statusCode == HTTP_UNSUPPORTED_MEDIA_TYPE -> "不支持的文件格式"
+        else -> friendly(error)
+    }
 
     private fun chooseModel(models: ModelsResponse?, preferred: ModelRef?): ModelRef? {
         val providers = models?.providers.orEmpty()
@@ -1215,7 +1829,12 @@ class ChatSessionController(
     private companion object {
         const val HTTP_BAD_REQUEST = 400
         const val HTTP_UNAUTHORIZED = 401
+        const val HTTP_REQUEST_TIMEOUT = 408
+        const val HTTP_PAYLOAD_TOO_LARGE = 413
+        const val HTTP_UNSUPPORTED_MEDIA_TYPE = 415
         const val HTTP_NOT_FOUND = 404
         const val HTTP_CONFLICT = 409
+        const val HTTP_TOO_MANY_REQUESTS = 429
+        const val HTTP_SERVER_ERROR = 500
     }
 }

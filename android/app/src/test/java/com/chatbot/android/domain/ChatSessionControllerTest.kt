@@ -728,6 +728,25 @@ class ChatSessionControllerTest {
             }
         }
 
+        override suspend fun selectVersion(sessionId: String, messageId: String): JsonObject =
+            error("unused")
+
+        override suspend fun uploadFile(
+            fileId: String,
+            name: String,
+            bytes: ByteArray,
+            mimeType: String,
+        ) = error("unused")
+
+        override suspend fun downloadWorkspaceFile(
+            sessionId: String,
+            path: String,
+        ): ByteArray = error("unused")
+
+        override fun fileUrl(fileId: String): String? = null
+
+        override fun workspaceFileUrl(sessionId: String, path: String): String? = null
+
         override suspend fun renameSession(sessionId: String, title: String) {
             renamed[sessionId] = title
             val index = summaries.indexOfFirst { it.id == sessionId }

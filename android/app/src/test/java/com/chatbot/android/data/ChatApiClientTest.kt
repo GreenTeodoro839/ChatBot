@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -282,6 +283,118 @@ class ChatApiClientTest {
         val notFound = runCatching { api.getSession("missing") }.exceptionOrNull()
         assertTrue("实际异常：$notFound", notFound is ApiException.NotFound)
         assertEquals("会话不存在", notFound?.message)
+    }
+
+    // -----------------------------------------------------------------------
+    // A2：版本切换、附件与工作区文件
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `selectVersion posts the message id and normalizes the response`() = runBlocking {
+        var method: String? = null
+        var path: String? = null
+        var body: String? = null
+        server.handle("/api/sessions") { exchange ->
+            method = exchange.method
+            path = exchange.path
+            body = exchange.readText()
+            exchange.respondJson(
+                200,
+                """
+                {
+                  "id":"s1","title":"t","createdAt":1,"updatedAt":2,
+                  "messages":[
+                    {"id":"u1","role":"user","content":"hi","files":[],"createdAt":1},
+                    {"id":"a1","role":"assistant","status":"done","blocks":[],"createdAt":1}
+                  ]
+                }
+                """.trimIndent(),
+            )
+        }
+
+        val session = api.selectVersion("s1", "a1")
+
+        assertEquals("POST", method)
+        assertEquals("/api/sessions/s1/select", path)
+        assertTrue("请求体：$body", body!!.contains("\"messageId\":\"a1\""))
+        assertEquals("u1", session["rootMessageId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `uploadFile sends raw bytes with the encoded name and mime type`() = runBlocking {
+        var method: String? = null
+        var path: String? = null
+        var fileName: String? = null
+        var contentType: String? = null
+        var body: String? = null
+        server.handle("/api/files") { exchange ->
+            method = exchange.method
+            path = exchange.path
+            fileName = exchange.header("X-File-Name")
+            contentType = exchange.header("Content-Type")
+            body = exchange.readText()
+            exchange.respondEmpty(204)
+        }
+
+        api.uploadFile(
+            fileId = "f1",
+            name = "新 图.txt",
+            bytes = "hello".toByteArray(Charsets.UTF_8),
+            mimeType = "text/plain",
+        )
+
+        assertEquals("PUT", method)
+        assertEquals("/api/files/f1", path)
+        assertEquals("%E6%96%B0%20%E5%9B%BE.txt", fileName)
+        assertEquals("text/plain", contentType)
+        assertEquals("hello", body)
+    }
+
+    @Test
+    fun `downloadWorkspaceFile requests the path as a query parameter`() = runBlocking {
+        var requestedPath: String? = null
+        server.handle("/api/workspaces/s1/file") { exchange ->
+            requestedPath = ("http://x" + exchange.path).toHttpUrl().queryParameter("path")
+            exchange.respondJson(200, "file-bytes")
+        }
+
+        val bytes = api.downloadWorkspaceFile("s1", "charts/plot.png")
+
+        assertEquals("charts/plot.png", requestedPath)
+        assertEquals("file-bytes", bytes.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `downloadWorkspaceFile maps errors to typed exceptions`() = runBlocking {
+        server.handle("/api/workspaces/s1/file") { exchange ->
+            exchange.respondJson(404, """{"error":{"message":"文件不存在"}}""")
+        }
+
+        val error = runCatching { api.downloadWorkspaceFile("s1", "missing.txt") }
+            .exceptionOrNull()
+
+        assertTrue("实际异常：$error", error is ApiException.NotFound)
+        assertEquals("文件不存在", error?.message)
+    }
+
+    @Test
+    fun `url builders produce bearer friendly absolute urls`() {
+        assertEquals("${server.baseUrl}/api/files/f1", api.fileUrl("f1"))
+
+        val workspace = api.workspaceFileUrl("s1", "charts/plot.png")!!.toHttpUrl()
+        assertEquals("${server.baseUrl}/api/workspaces/s1/file", workspace.toString().substringBefore('?'))
+        assertEquals("charts/plot.png", workspace.queryParameter("path"))
+    }
+
+    @Test
+    fun `url builders return null before a server is configured`() {
+        val emptyApi = OkHttpChatApiClient(
+            ServerConfigStore(FakePreferencesDataStore(), FakeSecretCipher()),
+            client,
+        )
+
+        assertNull(emptyApi.fileUrl("f1"))
+        assertNull(emptyApi.workspaceFileUrl("s1", "a.txt"))
     }
 
     // -----------------------------------------------------------------------

@@ -10,6 +10,10 @@ import com.chatbot.android.data.ServerConfig
 import com.chatbot.android.data.ServerConfigStore
 import com.chatbot.android.data.normalizeServerUrl
 import com.chatbot.android.data.serverConfigDataStore
+import com.chatbot.android.data.cache.NoOpSessionCache
+import com.chatbot.android.data.cache.RoomSessionCache
+import com.chatbot.android.data.cache.SessionCache
+import com.chatbot.android.data.cache.SessionCacheDatabase
 import com.chatbot.android.domain.ChatSessionController
 import com.chatbot.android.ui.theme.ThemeMode
 import java.util.concurrent.TimeUnit
@@ -71,8 +75,9 @@ class AppCoordinator(
     private val configStore: ServerConfigStore,
     private val api: ChatApi,
     private val scope: CoroutineScope,
-    private val onAuthenticated: () -> Unit = {},
+    private val onAuthenticated: (offlineHint: Boolean) -> Unit = {},
     private val onSessionReset: () -> Unit = {},
+    private val cache: SessionCache = NoOpSessionCache,
 ) {
     private val _gate = MutableStateFlow<AuthGateState>(AuthGateState.Checking)
     val gate: StateFlow<AuthGateState> = _gate.asStateFlow()
@@ -103,6 +108,11 @@ class AppCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 断网但本地有登录态或会话缓存时直接进聊天页，先看缓存再等联网同步。
+                if (e is ApiException.Network && hasLocalData()) {
+                    enterReady(offlineHint = true)
+                    return@launch
+                }
                 _gate.value = AuthGateState.SetupLogin(
                     initialUrl = baseUrl,
                     needsPassword = false,
@@ -126,8 +136,9 @@ class AppCoordinator(
         val normalized = normalizeServerUrl(rawUrl)
             ?: return ProbeResult.Error("请输入有效的服务器地址")
         if (configStore.current.baseUrl != normalized) {
-            // 不要把旧服务器的令牌带给另一个地址。
+            // 不要把旧服务器的令牌或会话缓存带给另一个地址。
             clearTokenQuietly()
+            clearCacheQuietly()
         }
         val status = try {
             api.getStatus(normalized)
@@ -156,6 +167,9 @@ class AppCoordinator(
             val response = api.login(password, normalized)
             val token = response.token?.takeIf { it.isNotBlank() }
                 ?: return LoginResult.Error("服务器没有返回登录凭证")
+            if (configStore.current.baseUrl != normalized) {
+                clearCacheQuietly()
+            }
             configStore.setServerUrl(normalized)
             configStore.setToken(token, response.expiresAt)
             enterReady()
@@ -203,6 +217,7 @@ class AppCoordinator(
             } else {
                 clearTokenQuietly()
             }
+            clearCacheQuietly()
             onSessionReset()
             unauthorizedHandled.set(false)
             val baseUrl = if (clearServerUrl) null else configStore.current.baseUrl
@@ -214,10 +229,18 @@ class AppCoordinator(
         }
     }
 
-    private fun enterReady() {
+    private fun enterReady(offlineHint: Boolean = false) {
         unauthorizedHandled.set(false)
         _gate.value = AuthGateState.Ready
-        onAuthenticated()
+        onAuthenticated(offlineHint)
+    }
+
+    /** 断网时是否值得直接进聊天页：有登录态或缓存里已经有会话。 */
+    private suspend fun hasLocalData(): Boolean {
+        if (configStore.current.hasToken) {
+            return true
+        }
+        return runCatching { cache.getSummaries().isNotEmpty() }.getOrDefault(false)
     }
 
     private suspend fun clearTokenQuietly() {
@@ -237,6 +260,16 @@ class AppCoordinator(
             throw e
         } catch (e: Exception) {
             // 同上，不因本地存储异常卡在聊天页。
+        }
+    }
+
+    private suspend fun clearCacheQuietly() {
+        try {
+            cache.clear()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 缓存清不掉不影响退出登录。
         }
     }
 
@@ -290,15 +323,25 @@ class AppContainer(context: Context) {
 
     private val api = OkHttpChatApiClient(configStore, okHttpClient)
 
-    val controller = ChatSessionController(api, configStore, appScope)
+    private val cacheDatabase = SessionCacheDatabase.build(context)
+
+    private val sessionCache: SessionCache = RoomSessionCache(cacheDatabase)
+
+    val controller = ChatSessionController(
+        api = api,
+        configStore = configStore,
+        scope = appScope,
+        cache = sessionCache,
+    )
 
     init {
         coordinator = AppCoordinator(
             configStore = configStore,
             api = api,
             scope = appScope,
-            onAuthenticated = { controller.initialize() },
+            onAuthenticated = { offlineHint -> controller.initialize(offlineHint = offlineHint) },
             onSessionReset = { controller.reset() },
+            cache = sessionCache,
         )
         coordinator.bootstrap()
     }

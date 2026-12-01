@@ -7,6 +7,32 @@ import kotlin.math.floor
 /** 当前会话的流状态，与 conformance/fsm-model.ts 的 StreamState 一一对应。 */
 enum class StreamState { Idle, Sending, Streaming, Reconnecting }
 
+/** 草稿附件的上传状态；只有全部 [AttachmentUploadState.Done] 才能发送。 */
+sealed interface AttachmentUploadState {
+    data object Uploading : AttachmentUploadState
+
+    data object Done : AttachmentUploadState
+
+    data class Failed(
+        val message: String,
+        val retryable: Boolean = true,
+    ) : AttachmentUploadState
+}
+
+/**
+ * 还没发送的附件。[id] 同时是上传到 `/api/files/:id` 的文件 id；
+ * [localPreviewPath] 指向端侧压缩后的图片，供界面直接预览。
+ */
+data class DraftAttachment(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val isImage: Boolean,
+    val mimeType: String,
+    val localPreviewPath: String? = null,
+    val uploadState: AttachmentUploadState = AttachmentUploadState.Uploading,
+)
+
 /**
  * `ChatScreen` 订阅的唯一状态快照。`ChatSessionController` 只通过替换这个
  * 不可变对象来更新界面，界面不直接持有会话 JSON。
@@ -20,14 +46,19 @@ data class ChatUiState(
     val activeSessionTitle: String = "",
     /** 当前分支上的可见消息，用户消息与助手回复按顺序排列。 */
     val messages: List<Message> = emptyList(),
+    /** 当前会话里每条消息的兄弟版本信息，键是消息 id。 */
+    val messageVersions: Map<String, MessageVersions> = emptyMap(),
     val streamState: StreamState = StreamState.Idle,
     val activeTurnId: String? = null,
     val activeReplyId: String? = null,
     val draftText: String = "",
+    val draftAttachments: List<DraftAttachment> = emptyList(),
     val models: ModelsResponse? = null,
     val selectedModel: ModelRef? = null,
     val reasoningLevel: ReasoningLevel = ReasoningLevel.OFF,
     val webSearchEnabled: Boolean = false,
+    /** 最近一次请求因断网失败；恢复联网后任何成功的请求都会清掉它。 */
+    val isOffline: Boolean = false,
     val errorBanner: String? = null,
 ) {
     val isBusy: Boolean get() = streamState != StreamState.Idle
@@ -44,8 +75,12 @@ data class ChatUiState(
                 ?.firstOrNull { it.name == selected.name }
         }
 
+    /** 有文字或至少一个附件即可发送，但所有附件必须已经上传成功。 */
     val canSend: Boolean
-        get() = !isBusy && draftText.isNotBlank() && selectedModelInfo?.available == true
+        get() = !isBusy &&
+            selectedModelInfo?.available == true &&
+            (draftText.isNotBlank() || draftAttachments.isNotEmpty()) &&
+            draftAttachments.all { it.uploadState == AttachmentUploadState.Done }
 
     val filteredSessions: List<SessionSummary>
         get() {

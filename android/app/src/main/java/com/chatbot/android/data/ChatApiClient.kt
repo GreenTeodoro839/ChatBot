@@ -11,6 +11,7 @@ import com.chatbot.android.domain.LoginTokenResponse
 import com.chatbot.android.domain.ModelsResponse
 import com.chatbot.android.domain.ProtocolJson
 import com.chatbot.android.domain.RenameSessionRequest
+import com.chatbot.android.domain.SelectVersionRequest
 import com.chatbot.android.domain.SessionSummary
 import com.chatbot.android.domain.SessionTree
 import com.chatbot.android.domain.SessionsResponse
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -70,9 +72,26 @@ interface ChatApi {
 
     suspend fun getSession(sessionId: String): JsonObject
 
+    suspend fun selectVersion(sessionId: String, messageId: String): JsonObject
+
     suspend fun renameSession(sessionId: String, title: String)
 
     suspend fun deleteSession(sessionId: String)
+
+    suspend fun uploadFile(
+        fileId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String,
+    )
+
+    suspend fun downloadWorkspaceFile(sessionId: String, path: String): ByteArray
+
+    /** `/api/files/:id` 的完整地址，供 Coil 复用同一个带鉴权的 OkHttpClient。 */
+    fun fileUrl(fileId: String): String?
+
+    /** `/api/workspaces/:sessionId/file?path=...` 的完整地址，query 已编码。 */
+    fun workspaceFileUrl(sessionId: String, path: String): String?
 
     suspend fun stopTurn(turnId: String)
 
@@ -142,6 +161,21 @@ class OkHttpChatApiClient(
             )
         }
 
+    override suspend fun selectVersion(sessionId: String, messageId: String): JsonObject {
+        val body = ProtocolJson.lenient.encodeToString(
+            SelectVersionRequest.serializer(),
+            SelectVersionRequest(messageId = messageId),
+        )
+        val request = requestBuilder(endpoint(null, "api", "sessions", sessionId, "select"))
+            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return execute(request) { text ->
+            SessionTree.normalizeSession(
+                ProtocolJson.lenient.parseToJsonElement(text).jsonObject,
+            )
+        }
+    }
+
     override suspend fun renameSession(sessionId: String, title: String) {
         val body = ProtocolJson.lenient.encodeToString(
             RenameSessionRequest.serializer(),
@@ -159,6 +193,37 @@ class OkHttpChatApiClient(
             .build()
         execute(request) { Unit }
     }
+
+    override suspend fun uploadFile(
+        fileId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ) {
+        val request = requestBuilder(endpoint(null, "api", "files", fileId))
+            .header(HEADER_FILE_NAME, encodeUriComponent(name))
+            .put(bytes.toRequestBody(mimeType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE))
+            .build()
+        execute(request) { Unit }
+    }
+
+    override suspend fun downloadWorkspaceFile(sessionId: String, path: String): ByteArray {
+        val url = endpoint(null, "api", "workspaces", sessionId, "file").newBuilder()
+            .addQueryParameter("path", path)
+            .build()
+        return executeBytes(requestBuilder(url).get().build())
+    }
+
+    override fun fileUrl(fileId: String): String? =
+        runCatching { endpoint(null, "api", "files", fileId).toString() }.getOrNull()
+
+    override fun workspaceFileUrl(sessionId: String, path: String): String? =
+        runCatching {
+            endpoint(null, "api", "workspaces", sessionId, "file").newBuilder()
+                .addQueryParameter("path", path)
+                .build()
+                .toString()
+        }.getOrNull()
 
     override suspend fun stopTurn(turnId: String) {
         val request = requestBuilder(endpoint(null, "api", "chat", turnId, "stop"))
@@ -265,6 +330,21 @@ class OkHttpChatApiClient(
             }
         }
 
+    private suspend fun executeBytes(request: Request): ByteArray =
+        withContext(Dispatchers.IO) {
+            val response = try {
+                client.newCall(request).execute()
+            } catch (e: IOException) {
+                throw ApiException.Network(e)
+            }
+            response.use { result ->
+                if (!result.isSuccessful) {
+                    throw errorFrom(result.code, result.body?.string().orEmpty())
+                }
+                result.body?.bytes() ?: ByteArray(0)
+            }
+        }
+
     private fun errorFrom(statusCode: Int, body: String): ApiException {
         val error = parseApiError(body)
         val message = error.message.ifBlank { "HTTP $statusCode" }
@@ -286,6 +366,7 @@ class OkHttpChatApiClient(
         private const val HEADER_AUTH_MODE = "X-Auth-Mode"
         private const val AUTH_MODE_BEARER = "bearer"
         private const val HEADER_ACCEPT = "Accept"
+        private const val HEADER_FILE_NAME = "X-File-Name"
         private const val ACCEPT_SSE = "text/event-stream"
         private const val HTTP_UNAUTHORIZED = 401
         private const val HTTP_NOT_FOUND = 404
@@ -293,5 +374,26 @@ class OkHttpChatApiClient(
         private const val HTTP_TOO_MANY_REQUESTS = 429
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+
+        /** 与 JS 的 `encodeURIComponent` 一致：保留 `A-Za-z0-9-_.!~*'()`，其余按 UTF-8 百分号编码。 */
+        internal fun encodeUriComponent(value: String): String {
+            val hex = "0123456789ABCDEF"
+            return buildString {
+                for (byte in value.toByteArray(Charsets.UTF_8)) {
+                    val code = byte.toInt() and 0xFF
+                    val char = code.toChar()
+                    val unreserved = (code < 0x80 && char.isLetterOrDigit()) ||
+                        char in "-_.!~*'()"
+                    if (unreserved) {
+                        append(char)
+                    } else {
+                        append('%')
+                        append(hex[code shr 4])
+                        append(hex[code and 0x0F])
+                    }
+                }
+            }
+        }
     }
 }

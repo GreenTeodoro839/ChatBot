@@ -6,6 +6,7 @@ import com.chatbot.android.data.FakePreferencesDataStore
 import com.chatbot.android.data.FakeSecretCipher
 import com.chatbot.android.data.ServerConfigStore
 import com.chatbot.android.data.SseStreamItem
+import com.chatbot.android.data.cache.InMemorySessionCache
 import com.chatbot.android.domain.ChatCommand
 import com.chatbot.android.domain.LoginTokenResponse
 import com.chatbot.android.domain.ModelsResponse
@@ -115,6 +116,71 @@ class AppCoordinatorTest {
     }
 
     @Test
+    fun `cold start offline with a saved token goes ready with an offline hint`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("token")
+        val api = FakeApi(statusError = ApiException.Network(IOException("offline")))
+        var offlineHint = false
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            onAuthenticated = { offlineHint = it },
+            cache = InMemorySessionCache(),
+        )
+
+        coordinator.bootstrap()
+        advanceUntilIdle()
+
+        assertEquals(AuthGateState.Ready, coordinator.gate.value)
+        assertEquals(true, offlineHint)
+    }
+
+    @Test
+    fun `cold start offline with cached sessions goes ready with an offline hint`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        val api = FakeApi(statusError = ApiException.Network(IOException("offline")))
+        val cache = InMemorySessionCache()
+        cache.replaceSummaries(listOf(SessionSummary("s1", "缓存", 0, 1)))
+        var offlineHint = false
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            onAuthenticated = { offlineHint = it },
+            cache = cache,
+        )
+
+        coordinator.bootstrap()
+        advanceUntilIdle()
+
+        assertEquals(AuthGateState.Ready, coordinator.gate.value)
+        assertEquals(true, offlineHint)
+    }
+
+    @Test
+    fun `logout clears the local session cache`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("token")
+        val cache = InMemorySessionCache()
+        cache.replaceSummaries(listOf(SessionSummary("s1", "缓存", 0, 1)))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = FakeApi(),
+            scope = this,
+            cache = cache,
+        )
+
+        coordinator.logoutOrSwitchServer(clearServerUrl = false)
+        advanceUntilIdle()
+
+        assertEquals(emptyList<SessionSummary>(), cache.getSummaries())
+    }
+
+    @Test
     fun `unauthorized clears token resets session and returns to password setup`() = runTest {
         val store = store()
         store.setServerUrl(server)
@@ -170,7 +236,14 @@ class AppCoordinatorTest {
         val store = store()
         store.setServerUrl(server)
         store.setToken("token")
-        val coordinator = AppCoordinator(store, FakeApi(), this)
+        val cache = InMemorySessionCache()
+        cache.replaceSummaries(listOf(SessionSummary("s1", "缓存", 0, 1)))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = FakeApi(),
+            scope = this,
+            cache = cache,
+        )
 
         coordinator.logoutOrSwitchServer(clearServerUrl = true)
         advanceUntilIdle()
@@ -181,6 +254,28 @@ class AppCoordinatorTest {
         )
         assertNull(store.current.baseUrl)
         assertNull(store.current.token)
+        assertEquals(emptyList<SessionSummary>(), cache.getSummaries())
+    }
+
+    @Test
+    fun `probing a different server clears the local session cache`() = runTest {
+        val store = store()
+        store.setServerUrl("https://old.example.com")
+        val cache = InMemorySessionCache()
+        cache.replaceSummaries(listOf(SessionSummary("s1", "旧服务器", 0, 1)))
+        val api = FakeApi(status = StatusResponse(authRequired = false, loggedIn = false))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            cache = cache,
+        )
+
+        coordinator.probeServer("https://new.example.com")
+        advanceUntilIdle()
+
+        assertEquals("https://new.example.com", store.current.baseUrl)
+        assertEquals(emptyList<SessionSummary>(), cache.getSummaries())
     }
 
     @Test
@@ -308,9 +403,28 @@ class AppCoordinatorTest {
 
         override suspend fun getSession(sessionId: String): JsonObject = error("unused")
 
+        override suspend fun selectVersion(sessionId: String, messageId: String): JsonObject =
+            error("unused")
+
         override suspend fun renameSession(sessionId: String, title: String) = error("unused")
 
         override suspend fun deleteSession(sessionId: String) = error("unused")
+
+        override suspend fun uploadFile(
+            fileId: String,
+            name: String,
+            bytes: ByteArray,
+            mimeType: String,
+        ) = error("unused")
+
+        override suspend fun downloadWorkspaceFile(
+            sessionId: String,
+            path: String,
+        ): ByteArray = error("unused")
+
+        override fun fileUrl(fileId: String): String? = null
+
+        override fun workspaceFileUrl(sessionId: String, path: String): String? = null
 
         override suspend fun stopTurn(turnId: String) = error("unused")
 

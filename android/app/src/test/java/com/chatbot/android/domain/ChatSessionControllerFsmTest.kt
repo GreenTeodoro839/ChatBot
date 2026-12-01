@@ -708,6 +708,23 @@ private class FakeApi(private val server: FakeServer) : ChatApi {
 
     override suspend fun renameSession(sessionId: String, title: String) = Unit
 
+    override suspend fun selectVersion(sessionId: String, messageId: String): JsonObject =
+        error("unused")
+
+    override suspend fun uploadFile(
+        fileId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ) = error("unused")
+
+    override suspend fun downloadWorkspaceFile(sessionId: String, path: String): ByteArray =
+        error("unused")
+
+    override fun fileUrl(fileId: String): String? = null
+
+    override fun workspaceFileUrl(sessionId: String, path: String): String? = null
+
     override suspend fun deleteSession(sessionId: String) {
         server.sessions.remove(sessionId)
     }
