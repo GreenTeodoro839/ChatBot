@@ -125,6 +125,9 @@ private data class BottomGap(
  * 缓存推导结果和切好的块，最后一条流式输出时它们既不重新解析也不重组；
  * 正在生成的那条里，正文按打字机节奏逐帧变化，只有末尾那个块会重新排版。
  *
+ * 正文里表格的「放大查看」把表格交给 [onPreviewTable]，由外层全屏显示；
+ * 一并交出去的回调在点预览里的引用角标时打开来源列表。
+ *
  * 自动贴底只在用户没有主动上滑时生效，一旦用户拖动查看历史就立刻让出手指，
  * 直到滑回底部或点「回到底部」。贴底不是每帧跳到底，而是每帧追上差距的 35%，
  * 新的内容长出来时列表平滑地跟着走。
@@ -134,6 +137,7 @@ fun MessageList(
     state: ChatUiState,
     onCopied: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onPreviewTable: (MarkdownBlock.Table, onCitationClick: (Int) -> Unit) -> Unit = { _, _ -> },
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -269,6 +273,7 @@ fun MessageList(
                                     onCopied = onCopied,
                                     onOpenSources = openSources,
                                     onOpenUrl = openUrl,
+                                    onPreviewTable = onPreviewTable,
                                 )
                             }
                         }
@@ -324,6 +329,7 @@ private fun AssistantMessageItem(
     onCopied: (String) -> Unit,
     onOpenSources: (List<Source>, Int?) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onPreviewTable: (MarkdownBlock.Table, onCitationClick: (Int) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val message = reply.message
@@ -341,6 +347,12 @@ private fun AssistantMessageItem(
     // 模型还没开始输出：既没有思考也没有步骤。
     val waiting = streaming && view.steps.isEmpty() && answer == null && message.thinking != true
     val style = rememberBodyMarkdownStyle()
+    // 回调保持同一个实例，内容未变的块才能被整体跳过。
+    val openTable = remember(view.sources, onOpenSources, onPreviewTable) {
+        val onCitationClick = citationClick(view.sources, onOpenSources)
+        val open: (MarkdownBlock.Table) -> Unit = { table -> onPreviewTable(table, onCitationClick) }
+        open
+    }
     val copyText = remember(message, notice) {
         listOfNotNull(answer?.text, template?.text).joinToString("\n\n").ifEmpty { notice?.text.orEmpty() }
     }
@@ -365,8 +377,10 @@ private fun AssistantMessageItem(
             if (streaming) {
                 StreamingAnswer(
                     answer = answer,
+                    style = style,
                     sources = view.sources,
                     onOpenSources = onOpenSources,
+                    onPreviewTable = openTable,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             } else {
@@ -375,6 +389,7 @@ private fun AssistantMessageItem(
                     style = style,
                     sources = view.sources,
                     onOpenSources = onOpenSources,
+                    onPreviewTable = openTable,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
@@ -389,6 +404,7 @@ private fun AssistantMessageItem(
                 sources = emptyList(),
                 onOpenSources = onOpenSources,
                 modifier = Modifier.padding(top = if (answer == null) 0.dp else 8.dp),
+                onPreviewTable = openTable,
             )
         }
         if (errorNotice != null) {
@@ -418,11 +434,12 @@ private fun splitFinished(markdown: String): List<MarkdownBlock> =
 @Composable
 private fun StreamingAnswer(
     answer: ReplyAnswer,
+    style: MarkdownStyle,
     sources: List<Source>,
     onOpenSources: (List<Source>, Int?) -> Unit,
+    onPreviewTable: (MarkdownBlock.Table) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val style = rememberBodyMarkdownStyle()
     val splitter = remember { StreamingMarkdownSplitter() }
     val shown = rememberTypewriterText(answer.markdown, active = true)
     val blocks = remember(splitter, shown) { splitter.split(shown, isStreaming = true) }
@@ -434,10 +451,11 @@ private fun StreamingAnswer(
         textColor = MaterialTheme.colorScheme.onSurface,
         onCitationClick = onCitationClick,
         modifier = modifier,
+        onPreviewTable = onPreviewTable,
     )
 }
 
-/** 已经定稿的正文。 */
+/** 已经定稿的正文。[onPreviewTable] 为 null 时表格没有「放大查看」。 */
 @Composable
 private fun StaticMarkdown(
     blocks: List<MarkdownBlock>,
@@ -445,6 +463,7 @@ private fun StaticMarkdown(
     sources: List<Source>,
     onOpenSources: (List<Source>, Int?) -> Unit,
     modifier: Modifier = Modifier,
+    onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
 ) {
     MarkdownBlocks(
         blocks = blocks,
@@ -452,6 +471,7 @@ private fun StaticMarkdown(
         textColor = MaterialTheme.colorScheme.onSurface,
         onCitationClick = remember(sources, onOpenSources) { citationClick(sources, onOpenSources) },
         modifier = modifier,
+        onPreviewTable = onPreviewTable,
     )
 }
 

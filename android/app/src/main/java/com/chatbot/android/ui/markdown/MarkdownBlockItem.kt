@@ -3,7 +3,10 @@ package com.chatbot.android.ui.markdown
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -41,19 +45,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chatbot.android.ui.theme.LocalChatBotColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
@@ -117,6 +129,7 @@ fun rememberBodyMarkdownStyle(): MarkdownStyle {
                 citationWideWidth = 22.sp,
                 citationHeight = 15.sp,
                 citationFontSize = 9.5.sp,
+                mathFallbackColor = scheme.onSurfaceVariant,
             ),
         )
     }
@@ -154,6 +167,7 @@ fun rememberProcessMarkdownStyle(): MarkdownStyle {
                 citationWideWidth = 20.sp,
                 citationHeight = 13.sp,
                 citationFontSize = 8.5.sp,
+                mathFallbackColor = chatColors.labelTertiary,
             ),
         )
     }
@@ -163,7 +177,10 @@ fun rememberProcessMarkdownStyle(): MarkdownStyle {
 // 块渲染
 // ---------------------------------------------------------------------------
 
-/** 把一批顶层块从上到下排开，块间距取自 [style]。 */
+/**
+ * 把一批顶层块从上到下排开，块间距取自 [style]。
+ * [onPreviewTable] 不为 null 时表格右上角有「放大查看」，点了把这张表格交给它。
+ */
 @Composable
 fun MarkdownBlocks(
     blocks: List<MarkdownBlock>,
@@ -171,13 +188,14 @@ fun MarkdownBlocks(
     textColor: Color,
     onCitationClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(style.blockSpacing),
     ) {
         for (block in blocks) {
-            MarkdownBlockView(block, style, textColor, onCitationClick)
+            MarkdownBlockView(block, style, textColor, onCitationClick, onPreviewTable = onPreviewTable)
         }
     }
 }
@@ -194,6 +212,7 @@ fun MarkdownBlockView(
     textColor: Color,
     onCitationClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
 ) {
     when (block) {
         is MarkdownBlock.Paragraph ->
@@ -217,6 +236,10 @@ fun MarkdownBlockView(
         }
 
         is MarkdownBlock.CodeBlock -> CodeBlockCard(block, modifier)
+
+        is MarkdownBlock.MathBlock -> MathBlockView(block, style, textColor, modifier)
+
+        is MarkdownBlock.Table -> TableBlockView(block, style, textColor, onCitationClick, onPreviewTable, modifier)
 
         is MarkdownBlock.BlockQuote -> MarkdownText(
             text = block.text,
@@ -255,24 +278,162 @@ fun MarkdownBlockView(
     }
 }
 
-/** 一段带行内样式的文字；`[citation:N]` 在这里换成角标。 */
+/** 一行文字的度量（像素）：[ascent] 是行顶到基线的距离，[descent] 是基线到行底的距离。 */
+internal class LineMetrics(val ascent: Float, val descent: Float) {
+    /** 行的中线在基线上方多少像素。 */
+    val centerAboveBaseline: Float get() = (ascent - descent) / 2f
+}
+
+/**
+ * 一段带行内样式的文字：`[citation:N]` 在这里换成角标，行内公式换成画好的图片。
+ * 表格单元格里也用它，宽度和对齐由 [modifier]、[textAlign] 决定。
+ *
+ * 公式是异步渲染的：还没画好或者 LaTeX 有错的公式先显示成等宽字体的原文（能正常折行），
+ * 画好之后这一段重新排版。
+ */
 @Composable
-private fun MarkdownText(
+internal fun MarkdownText(
     text: String,
     textStyle: TextStyle,
     style: MarkdownStyle,
     textColor: Color,
     onCitationClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
 ) {
+    val mathTextSize = rememberMathTextSize(textStyle)
+    val line = rememberLineMetrics(textStyle)
+    val density = LocalDensity.current
+    val colorInt = textColor.toArgb()
     val parsed = remember(text, style.inline) { parseInlineMarkdownWithCitations(text, style.inline) }
-    val inlineContent = rememberCitationContent(parsed.citationNumbers, style.inline, onCitationClick)
+    val mathKeys = remember(parsed.inlineMath, mathTextSize, colorInt) {
+        parsed.inlineMath.entries.associate { (id, latex) ->
+            id to MathCacheKey(latex, mathTextSize, colorInt, displayMode = false)
+        }
+    }
+    // 哪些公式已经画好。这是可观察的状态，画好或者被缓存淘汰时这一段重新组合。
+    val renderedById by remember(mathKeys) {
+        derivedStateOf { mathKeys.mapValues { LatexRenderer.isRendered(it.value) } }
+    }
+    val allRendered = renderedById.values.all { it }
+    // 还没画全就来画。被淘汰之后 [allRendered] 变回 false，会再进来一次；
+    // 有画不出来的公式时键不再变化，不会反复重试。
+    LaunchedEffect(mathKeys, allRendered) {
+        if (!allRendered) mathKeys.values.forEach { LatexRenderer.ensure(it) }
+    }
+    // 没画好的公式不放占位，改成等宽字体的原文；全部画好了直接用第一次的解析结果。
+    val display = remember(text, style.inline, renderedById) {
+        if (renderedById.values.all { it }) {
+            parsed
+        } else {
+            parseInlineMarkdownWithCitations(text, style.inline) { renderedById[it] == true }
+        }
+    }
+    val citations = rememberCitationContent(display.citationNumbers, style.inline, onCitationClick)
+    val inlineContent = remember(citations, display.inlineMath, renderedById, line, density) {
+        citations + mathInlineContent(display.inlineMath.keys, mathKeys, renderedById, line, density)
+    }
     Text(
-        text = parsed.text,
+        text = display.text,
         modifier = modifier.fillMaxWidth(),
         style = textStyle,
         color = textColor,
         inlineContent = inlineContent,
+        textAlign = textAlign,
+    )
+}
+
+/** 公式画图用的字号（像素），跟着正文的字号和系统字体缩放走。 */
+@Composable
+private fun rememberMathTextSize(textStyle: TextStyle): Float {
+    val density = LocalDensity.current
+    return remember(textStyle.fontSize, density) {
+        mathTextSizePx(with(density) { textStyle.fontSize.toPx() })
+    }
+}
+
+/**
+ * 用 [textStyle] 排一行字，量出这一行的基线位置。行内公式靠它对齐到文字基线，
+ * 所以字体、字体缩放变了都会重新量。
+ */
+@Composable
+private fun rememberLineMetrics(textStyle: TextStyle): LineMetrics {
+    val measurer = rememberTextMeasurer()
+    return remember(measurer, textStyle) {
+        val layout = measurer.measure(text = AnnotatedString("x"), style = textStyle, softWrap = false)
+        val ascent = layout.firstBaseline
+        LineMetrics(ascent = ascent, descent = layout.size.height - ascent)
+    }
+}
+
+/**
+ * 每个画好的行内公式对应的行内内容，id 为 [mathInlineId]；没画好的不在这里（文字里是原文）。
+ */
+private fun mathInlineContent(
+    ids: Collection<String>,
+    mathKeys: Map<String, MathCacheKey>,
+    renderedById: Map<String, Boolean>,
+    line: LineMetrics,
+    density: Density,
+): Map<String, InlineTextContent> =
+    ids.filter { renderedById[it] == true }.mapNotNull { id ->
+        // 刚被缓存淘汰时取不到；这一帧文字里的占位没有内容，下一帧就换成原文。
+        val math = LatexRenderer.peek(mathKeys.getValue(id)) ?: return@mapNotNull null
+        id to mathInlineContent(math, line, density)
+    }.toMap()
+
+/**
+ * 行内公式在文字里的占位：公式的基线落在文字的基线上。
+ *
+ * 占位盒子以文字行的中线为中心（`PlaceholderVerticalAlign.Center`）：盒子比行矮时被行包住，
+ * 比行高时这一行向上向下各长出一半，上下两行都不受挤。图片在盒子里上下留白，留白多少见
+ * [inlineMathPlacement]。
+ */
+private fun mathInlineContent(math: RenderedMath, line: LineMetrics, density: Density): InlineTextContent {
+    val placement = inlineMathPlacement(math.widthPx, math.heightPx, math.baselinePx, line.centerAboveBaseline)
+    val width = with(density) { math.widthPx.toDp() }
+    val height = with(density) { math.heightPx.toDp() }
+    return InlineTextContent(
+        Placeholder(
+            width = with(density) { placement.widthPx.toSp() },
+            height = with(density) { placement.heightPx.toSp() },
+            placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+        ),
+    ) {
+        Image(
+            bitmap = math.bitmap,
+            contentDescription = null,
+            // 原始像素一个对一个地画出来，不再缩放。
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier
+                .offset(y = with(density) { placement.topPx.toDp() })
+                .size(width, height),
+        )
+    }
+}
+
+/** 行内公式占位盒子的大小，以及图片在盒子里离顶边多远（都是像素）。 */
+internal data class InlineMathPlacement(val widthPx: Int, val heightPx: Int, val topPx: Int)
+
+/**
+ * 算出行内公式占位盒子的上下留白。
+ *
+ * 盒子的中线要在公式基线上方 [lineCenterAboveBaseline] 像素（文字基线在行中线下方那么多）。
+ * 公式比文字行「更高」时图片贴着盒子顶边、下面留白；更深时贴着底边、上面留白。
+ */
+internal fun inlineMathPlacement(
+    imageWidthPx: Int,
+    imageHeightPx: Int,
+    baselinePx: Int,
+    lineCenterAboveBaseline: Float,
+): InlineMathPlacement {
+    val bottomMinusTop = 2f * baselinePx - 2f * lineCenterAboveBaseline - imageHeightPx
+    val padding = abs(bottomMinusTop).roundToInt().coerceAtLeast(0)
+    val top = if (bottomMinusTop >= 0f) 0 else padding
+    return InlineMathPlacement(
+        widthPx = imageWidthPx,
+        heightPx = imageHeightPx + padding,
+        topPx = top,
     )
 }
 
@@ -328,8 +489,82 @@ private fun Modifier.quoteBar(color: Color): Modifier = drawBehind {
 }
 
 // ---------------------------------------------------------------------------
+// 公式
+// ---------------------------------------------------------------------------
+
+/** 没画好的公式原文：等宽字体，颜色淡一档。 */
+private val LatexSourceText = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Normal,
+    fontSize = 13.sp,
+    lineHeight = 21.sp,
+)
+
+/**
+ * 块级公式，与 Web 的 `.katex-display` 一致：整块居中，上下各留 10dp，太宽时可以横向滚动。
+ *
+ * 公式闭合之后才开始渲染；闭合之前（流式中还在写）、还没画好或者 LaTeX 有错时，
+ * 显示等宽字体的原文，放在一个浅底的圆角框里。渲染按公式缓存，滚动回来时直接命中。
+ */
+@Composable
+private fun MathBlockView(
+    block: MarkdownBlock.MathBlock,
+    style: MarkdownStyle,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val mathTextSize = rememberMathTextSize(style.body)
+    val colorInt = textColor.toArgb()
+    val key = MathCacheKey(block.latex, mathTextSize, colorInt, displayMode = true)
+    val rendered = if (block.closed) rememberRenderedMath(key) else null
+    // 外面的盒子占满宽度并居中；里面的盒子只有公式那么宽，比屏幕宽时可以横向滚动到两头。
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            val math = rendered
+            if (math != null) {
+                val density = LocalDensity.current
+                Image(
+                    bitmap = math.bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.size(
+                        width = with(density) { math.widthPx.toDp() },
+                        height = with(density) { math.heightPx.toDp() },
+                    ),
+                )
+            } else if (block.latex.isNotEmpty()) {
+                // 刚开始写、还没有内容时不放框，免得闪出一个空的圆角块。
+                LatexSource(latex = block.latex)
+            }
+        }
+    }
+}
+
+/** 公式原文的浅底圆角框。 */
+@Composable
+private fun LatexSource(latex: String, modifier: Modifier = Modifier) {
+    val chatColors = LocalChatBotColors.current
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        text = latex,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(chatColors.inlineCode)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        style = LatexSourceText,
+        color = color,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // 引用角标
 // ---------------------------------------------------------------------------
+
 /**
  * 正文里每个引用角标对应的行内内容，id 为 [citationInlineId]。
  *

@@ -355,6 +355,25 @@ object ReplyIcons {
         }
     }
 
+    /**
+     * 「放大查看」：四个角向外撑开。Web 没有表格预览，`icons.tsx` 里也没有这种图标，
+     * 所以这一条不是原样搬来的；画法照着 `IconTerminalOutline16` 那一类（1.3 宽的圆头线）。
+     */
+    val Expand: ImageVector by lazy {
+        vector("Expand", 16, 16) {
+            addPath(
+                pathData = addPathNodes(
+                    """M6 1.65H3.65C2.54543 1.65 1.65 2.54543 1.65 3.65V6M10 1.65H12.35C13.4546 1.65 14.35 2.54543 14.35 3.65V6M14.35 10V12.35C14.35 13.4546 13.4546 14.35 12.35 14.35H10M6 14.35H3.65C2.54543 14.35 1.65 13.4546 1.65 12.35V10""",
+                ),
+                fill = null,
+                stroke = SolidColor(Ink),
+                strokeLineWidth = 1.3f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+    }
+
     /** IconSandboxOutline16 */
     val Sandbox: ImageVector by lazy {
         vector("Sandbox", 16, 16) {

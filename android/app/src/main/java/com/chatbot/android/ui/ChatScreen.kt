@@ -53,13 +53,20 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chatbot.android.domain.ChatSessionController
 import com.chatbot.android.domain.SessionSummary
+import com.chatbot.android.ui.markdown.MarkdownBlock
 import com.chatbot.android.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
+
+/** 全屏预览中的表格，以及点它里面的引用角标时打开来源列表的回调。 */
+private data class TablePreviewRequest(
+    val table: MarkdownBlock.Table,
+    val onCitationClick: (Int) -> Unit,
+)
 
 /**
  * 聊天主界面：侧滑抽屉 + 顶栏 + 消息列表 + 输入栏，以及模型/思考/会话操作弹层。
  *
- * 返回键严格按顺序分层：先关任意弹层，再关抽屉，再收键盘，最后交给系统。
+ * 返回键严格按顺序分层：先关表格全屏预览，再关任意弹层，再关抽屉，再收键盘，最后交给系统。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +91,17 @@ fun ChatScreen(
     var sessionMenuTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
+    var tablePreview by remember { mutableStateOf<TablePreviewRequest?>(null) }
+
+    // 保持同一个实例：消息列表靠它跳过内容没变的块。
+    val previewTable = remember {
+        { table: MarkdownBlock.Table, onCitationClick: (Int) -> Unit ->
+            // 预览盖在整个聊天页上面，先把键盘收起来。
+            focusManager.clearFocus()
+            keyboard?.hide()
+            tablePreview = TablePreviewRequest(table, onCitationClick)
+        }
+    }
 
     val anyOverlay = showModelPicker ||
         showReasoningSheet ||
@@ -212,6 +230,7 @@ fun ChatScreen(
                     state = state,
                     onCopied = copyAndNotify,
                     modifier = Modifier.weight(1f),
+                    onPreviewTable = previewTable,
                 )
             }
         }
@@ -339,6 +358,18 @@ fun ChatScreen(
                 }
             },
         )
+    }
+
+    // 放在最后组合：盖在聊天页上面，返回键也排在分层的第一位。
+    tablePreview?.let { preview ->
+        TablePreviewOverlay(
+            table = preview.table,
+            onCitationClick = preview.onCitationClick,
+            onDismiss = { tablePreview = null },
+        )
+    }
+    BackHandler(enabled = tablePreview != null) {
+        tablePreview = null
     }
 }
 

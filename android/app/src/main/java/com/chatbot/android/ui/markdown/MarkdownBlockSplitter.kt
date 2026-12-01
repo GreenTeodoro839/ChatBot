@@ -10,6 +10,9 @@ import com.chatbot.android.domain.stripPartialCitation
  * 快照里保持不变（可以逐块 `==` 比较），Compose 用稳定 key 就能跳过重组。
  *
  * 未闭合的围栏代码块在流式时立刻按 CodeBlock 输出，不会先闪成段落。
+ *
+ * 块级公式（`$$ … $$`、`\[ … \]`）与围栏一样可以跨过空行，见 [matchMathOpen]；
+ * GFM 表格在空行或别的块的开头处结束，见 [readTable]。
  */
 object MarkdownBlockSplitter {
 
@@ -33,8 +36,8 @@ object MarkdownBlockSplitter {
 /**
  * 流式期间的增量切分：末尾还在增长的文本每帧都要重新切分，全长重切会越来越慢。
  *
- * 以空行结尾、且不在围栏代码块里面的前缀已经定型：后面的文字不可能再改写它里面的块
- * （只有围栏能跨过空行）。于是把它冻结起来只解析一次，每帧只切空行之后的那一小段。
+ * 以空行结尾、且不在围栏代码块和多行公式里面的前缀已经定型：后面的文字不可能再改写
+ * 它里面的块（只有围栏和公式能跨过空行）。于是把它冻结起来只解析一次，每帧只切空行之后的那一小段。
  * 结果与对全文调用 [MarkdownBlockSplitter.split] 逐块相同；未变的块沿用上一次的实例，
  * Compose 据此跳过重组。结束后再调一次 `split(text, isStreaming = false)` 得到最终结果。
  */
@@ -44,6 +47,8 @@ class StreamingMarkdownSplitter {
     private var frozenEnd = 0
     private var scanEnd = 0
     private var fence: FenceInfo? = null
+    /** 没有闭合的多行公式；单行公式当行就结束，不记在这里。 */
+    private var math: MathOpen? = null
     private val frozen = ArrayList<MarkdownBlock>()
     private var last = emptyList<MarkdownBlock>()
 
@@ -64,15 +69,19 @@ class StreamingMarkdownSplitter {
             // 最后一行还没换行，它随时会变，等写完再看。
             if (lineEnd < 0) break
             val line = text.substring(i, lineEnd)
-            val open = fence
-            if (open == null) {
+            val openFence = fence
+            val openMath = math
+            if (openFence == null && openMath == null) {
                 if (line.isBlank()) {
                     prefixEnd = lineEnd + 1
                 } else {
                     matchFence(line)?.let { fence = it }
+                    matchMathOpen(line)?.let { if (!it.singleLine) math = it }
                 }
-            } else if (isClosingFence(line, open)) {
-                fence = null
+            } else if (openFence != null) {
+                if (isClosingFence(line, openFence)) fence = null
+            } else if (openMath != null && isMathClose(line, openMath)) {
+                math = null
             }
             i = lineEnd + 1
         }
@@ -98,6 +107,7 @@ class StreamingMarkdownSplitter {
         frozenEnd = 0
         scanEnd = 0
         fence = null
+        math = null
         frozen.clear()
     }
 
@@ -142,10 +152,12 @@ private class Parser(
             val lastLineBlank = completeLines.lastOrNull()?.isBlank() == true
             val open = streaming && when (last) {
                 is MarkdownBlock.CodeBlock -> !last.closed
+                is MarkdownBlock.MathBlock -> !last.closed
                 is MarkdownBlock.Paragraph,
                 is MarkdownBlock.BlockQuote,
                 is MarkdownBlock.BulletList,
-                is MarkdownBlock.OrderedList
+                is MarkdownBlock.OrderedList,
+                is MarkdownBlock.Table
                 -> !lastLineBlank
                 is MarkdownBlock.Heading -> false
                 MarkdownBlock.ThematicBreak -> false
@@ -189,6 +201,31 @@ private class Parser(
                         closed = closed,
                     )
                 )
+                i = j
+                continue
+            }
+
+            val math = matchMathOpen(line)
+            if (math != null) {
+                if (math.singleLine) {
+                    blocks.add(MarkdownBlock.MathBlock(math.latex, closed = true))
+                    i++
+                    continue
+                }
+                val body = ArrayList<String>()
+                if (math.latex.isNotEmpty()) body.add(math.latex)
+                var j = i + 1
+                var closed = false
+                while (j < lines.size) {
+                    if (isMathClose(lines[j], math)) {
+                        closed = true
+                        j++
+                        break
+                    }
+                    body.add(lines[j])
+                    j++
+                }
+                blocks.add(MarkdownBlock.MathBlock(body.joinToString("\n").trim(), closed = closed))
                 i = j
                 continue
             }
@@ -247,12 +284,20 @@ private class Parser(
                 continue
             }
 
+            if (isTableStart(lines, i)) {
+                val (table, next) = readTable(lines, i) { startsNewBlock(it) }
+                blocks.add(table)
+                i = next
+                continue
+            }
+
             val paragraphLines = ArrayList<String>()
             paragraphLines.add(line)
             i++
             while (i < lines.size) {
                 val next = lines[i]
-                if (next.isBlank() || startsNewBlock(next)) break
+                // 表格可以接在段落后面（不用空行隔开），所以这里要看下一行是不是分隔行。
+                if (next.isBlank() || startsNewBlock(next) || isTableStart(lines, i)) break
                 paragraphLines.add(next)
                 i++
             }
@@ -279,8 +324,33 @@ private class Parser(
                 }
             }
 
+            // 没闭合的公式把这一行接成新的一行内容；闭合行也要等换行之后才算数，
+            // 因为 `$$` 后面还可能跟着字，那就不是闭合行了。
+            is MarkdownBlock.MathBlock -> {
+                if (last.closed) {
+                    blocks.add(provisionalBlock(partial))
+                } else {
+                    val latex = if (last.latex.isEmpty()) partial else last.latex + "\n" + partial
+                    blocks[blocks.lastIndex] = last.copy(latex = latex, closed = false)
+                }
+            }
+
+            // 还在长的表格把这一行接成新的一行；确定的块开头会结束表格。
+            is MarkdownBlock.Table -> {
+                if (!last.closed && !isBlockStart(partial, complete = false)) {
+                    val columns = last.headers.size
+                    blocks[blocks.lastIndex] = last.copy(
+                        rows = last.rows + listOf(fitTableRow(splitTableCells(partial), columns)),
+                        closed = false,
+                    )
+                } else {
+                    blocks[blocks.lastIndex] = withClosed(last, true)
+                    blocks.add(provisionalBlock(partial))
+                }
+            }
+
             is MarkdownBlock.Paragraph -> {
-                if (!last.closed && !isBlockStart(partial)) {
+                if (!last.closed && !isBlockStart(partial, complete = false)) {
                     blocks[blocks.lastIndex] = last.copy(text = last.text + "\n" + partial)
                 } else {
                     blocks[blocks.lastIndex] = withClosed(last, true)
@@ -293,7 +363,7 @@ private class Parser(
                     !last.closed && isQuoteLine(partial) -> blocks[blocks.lastIndex] =
                         last.copy(text = last.text + "\n" + stripQuoteMarker(partial))
 
-                    !last.closed && !isBlockStart(partial) -> blocks[blocks.lastIndex] =
+                    !last.closed && !isBlockStart(partial, complete = false) -> blocks[blocks.lastIndex] =
                         last.copy(text = last.text + "\n" + partial)
 
                     else -> {
@@ -307,7 +377,7 @@ private class Parser(
                 val item = if (!last.closed) matchBulletItem(partial) else null
                 when {
                     item != null -> blocks[blocks.lastIndex] = last.copy(items = last.items + item)
-                    !last.closed && !isBlockStart(partial) -> {
+                    !last.closed && !isBlockStart(partial, complete = false) -> {
                         val continued = last.items.last() + "\n" + partial.trimStart()
                         blocks[blocks.lastIndex] = last.copy(
                             items = last.items.dropLast(1) + continued
@@ -327,7 +397,7 @@ private class Parser(
                     item != null -> blocks[blocks.lastIndex] =
                         last.copy(items = last.items + item.text)
 
-                    !last.closed && !isBlockStart(partial) -> {
+                    !last.closed && !isBlockStart(partial, complete = false) -> {
                         val continued = last.items.last() + "\n" + partial.trimStart()
                         blocks[blocks.lastIndex] = last.copy(
                             items = last.items.dropLast(1) + continued
@@ -352,6 +422,8 @@ private fun withClosed(block: MarkdownBlock, closed: Boolean): MarkdownBlock = w
     is MarkdownBlock.Paragraph -> block.copy(closed = closed)
     is MarkdownBlock.Heading -> block.copy(closed = closed)
     is MarkdownBlock.CodeBlock -> block.copy(closed = closed)
+    is MarkdownBlock.MathBlock -> block.copy(closed = closed)
+    is MarkdownBlock.Table -> block.copy(closed = closed)
     is MarkdownBlock.BlockQuote -> block.copy(closed = closed)
     is MarkdownBlock.BulletList -> block.copy(closed = closed)
     is MarkdownBlock.OrderedList -> block.copy(closed = closed)
@@ -430,23 +502,31 @@ private fun matchOrderedItem(line: String): OrderedItemInfo? {
 
 /** 完整的一行是否开启了新块（段落遇到它就结束）。 */
 private fun startsNewBlock(line: String): Boolean =
-    isThematicBreak(line) || isBlockStart(line)
+    isThematicBreak(line) || isBlockStart(line, complete = true)
 
 /**
- * 末尾半行是否是确定的块开头。
+ * 这一行是否开启了新块。
  *
- * 只收字符已经足够、后续追加内容不会改变块类型的写法（` ``` `、`# `、`> `、`- `、`1. `）；
- * 主题分隔线 `---` 不在内，因为它随时可能变成 `---x` 这样的正文。
+ * [complete] 为 true 时是一整行：围栏、引用、标题、列表项、块级公式都算，段落遇到它们就结束。
+ * 段落遇到表头加分隔行也结束，那个要看两行，由调用处用 [isTableStart] 另行判断。
+ *
+ * [complete] 为 false 时是流式末尾还没写完的半行，只收字符已经足够、后续追加内容不会改变
+ * 块类型的写法（` ``` `、`# `、`> `、`- `、`1. `、`\[`）。主题分隔线 `---` 不在内，因为它
+ * 随时可能变成 `---x` 这样的正文；`$$` 开头的也不在内，因为 `$$ E = mc^2 $$` 后面再跟几个字
+ * 就成了段落里的一行，要等这一行换行之后才能定。
  */
-private fun isBlockStart(line: String): Boolean =
+private fun isBlockStart(line: String, complete: Boolean): Boolean =
     matchFence(line) != null ||
         isQuoteLine(line) ||
         matchHeading(line, requireSpace = true) != null ||
         matchBulletItem(line) != null ||
-        matchOrderedItem(line) != null
+        matchOrderedItem(line) != null ||
+        (if (complete) matchMathOpen(line) != null else isSettledMathStart(line))
 
 private fun provisionalBlock(line: String): MarkdownBlock {
     matchFence(line)?.let { return MarkdownBlock.CodeBlock(it.language, "", closed = false) }
+    // 半行公式一律先当没闭合的公式显示；它后面再跟字变成段落时，这个块还没闭合，可以改。
+    matchMathOpen(line)?.let { return MarkdownBlock.MathBlock(it.latex, closed = false) }
     matchHeading(line, requireSpace = true)?.let {
         return MarkdownBlock.Heading(it.level, it.text, closed = false)
     }
