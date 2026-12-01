@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,7 +74,11 @@ fun ChatDrawer(
     }
 
     ModalDrawerSheet(
-        modifier = modifier,
+        // 默认宽度在 360dp 手机上会铺满全屏，右侧没有可以点掉的遮罩；留出 0.84 屏宽的
+        // 上限和 312dp 的绝对上限，任何屏幕都能露出一条遮罩。
+        modifier = modifier
+            .fillMaxWidth(0.84f)
+            .widthIn(max = 312.dp),
         drawerContainerColor = chatColors.sidebar,
         drawerContentColor = scheme.onSurface,
     ) {

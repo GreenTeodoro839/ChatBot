@@ -181,7 +181,12 @@ fun ChatScreen(
                 ChatInputBar(
                     state = state,
                     onDraftChange = controller::updateDraft,
-                    onSend = controller::send,
+                    onSend = {
+                        // 发出去之后马上收键盘和焦点，让回复占满屏幕。
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        controller.send()
+                    },
                     onStop = controller::stopGeneration,
                     onModelClick = { showModelPicker = true },
                     onReasoningClick = { showReasoningSheet = true },

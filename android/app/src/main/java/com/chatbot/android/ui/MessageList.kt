@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,13 +90,22 @@ fun MessageList(
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val autoFollow = remember(state.activeSessionId) { mutableStateOf(true) }
+    // 整份列表只保留这一个状态实例。之前按 activeSessionId 重建，切换会话后
+    // nestedScroll 和 LaunchedEffect 仍在改旧实例，界面读的是新实例，自动贴底就再也关不掉。
+    val autoFollow = remember { mutableStateOf(true) }
     val thinkingExpansion = remember(state.activeSessionId) { mutableStateMapOf<String, Boolean>() }
+    val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
+    val showScrollToBottom = !autoFollow.value && canScrollForward && state.messages.isNotEmpty()
 
     val nestedScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                // 手指向下拖 = 往历史方向滚。在 LazyColumn 消费这次拖动之前就让出自动贴底，
+                // 否则新到的流式增量会立刻把列表拉回底部，手指也被抢走。
+                if (source == NestedScrollSource.UserInput &&
+                    available.y > 0f &&
+                    listState.canScrollBackward
+                ) {
                     autoFollow.value = false
                 }
                 return Offset.Zero
@@ -113,8 +123,10 @@ fun MessageList(
     }
 
     // 首次载入、切换会话、新条目加入以及软键盘改变视口高度时贴底；scrollToItem
-    // 不带动画，避免 20fps 的流式更新堆积一串滚动动画。
+    // 不带动画，避免 20fps 的流式更新堆积一串滚动动画。切到新会话（包括首条消息让
+    // null 变成新会话 id）时重新打开自动贴底：用户刚发完消息，应该看到回复。
     LaunchedEffect(state.activeSessionId) {
+        autoFollow.value = true
         snapshotFlow {
             listState.layoutInfo.totalItemsCount to listState.layoutInfo.viewportSize.height
         }.collect { (count, viewportHeight) ->
@@ -185,7 +197,7 @@ fun MessageList(
         }
 
         AnimatedVisibility(
-            visible = !autoFollow.value && state.messages.isNotEmpty(),
+            visible = showScrollToBottom,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 16.dp),
