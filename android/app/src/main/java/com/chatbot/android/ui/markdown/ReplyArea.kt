@@ -52,11 +52,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -920,23 +922,26 @@ private fun Modifier.shimmer(active: Boolean, highlight: Color): Modifier {
         animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2_000, easing = FastOutSlowInEasing)),
         label = "shimmer-progress",
     )
-    return drawWithContent {
-        drawContent()
-        // 光带中心从宽度左侧一半处扫到右侧 1.5 倍处，两侧各 0.3 倍宽度内渐变。
-        val bandCenter = (progress * 2f - 0.5f) * size.width
-        drawRect(
-            brush = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.4f to Color.Transparent,
-                    0.5f to highlight.copy(alpha = 0.9f),
-                    0.6f to Color.Transparent,
-                    1f to Color.Transparent,
+    // 光带只盖在文字上（Web 的 `background-clip: text`）：离屏层里把文字当作目标，
+    // SrcAtop 保留文字形状、把光带颜色画进文字内部；透明处不碰窗口背景。
+    return graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            // 光带中心从宽度左侧一半处扫到右侧 1.5 倍处，两侧各 0.3 倍宽度内渐变。
+            val bandCenter = (progress * 2f - 0.5f) * size.width
+            drawRect(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Transparent,
+                        0.4f to Color.Transparent,
+                        0.5f to highlight.copy(alpha = 0.9f),
+                        0.6f to Color.Transparent,
+                        1f to Color.Transparent,
+                    ),
+                    start = Offset(bandCenter - 1.5f * size.width, 0f),
+                    end = Offset(bandCenter + 1.5f * size.width, 0f),
                 ),
-                start = Offset(bandCenter - 1.5f * size.width, 0f),
-                end = Offset(bandCenter + 1.5f * size.width, 0f),
-            ),
-            blendMode = BlendMode.SrcIn,
-        )
-    }
+                blendMode = BlendMode.SrcAtop,
+            )
+        }
 }
