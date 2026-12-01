@@ -114,6 +114,8 @@ private data class BottomGap(
     /** 最后一项的底边（连同列表底部留白）超出视口底部多少像素，负数表示还没到。 */
     val gap: Int,
     val scrolling: Boolean,
+    /** 视口自己的高度，键盘弹出、转屏、分屏时会变。 */
+    val viewportHeight: Int,
 )
 
 /**
@@ -188,10 +190,18 @@ fun MessageList(
         }
     }
 
-    LaunchedEffect(listState, autoFollow.value) {
+    // 追内容的高度变化（流式正文不断长高）只在生成中生效。生成结束后，展开/收起过程区
+    // 同样会改变条目高度，但那是用户在看内容，不能把列表拉回底部；这时只贴一次底
+    // （新消息加入、切换会话、生成收尾），以及视口自己变大变小时再贴一次（键盘、转屏）。
+    val messageCount = state.messages.size
+    LaunchedEffect(listState, autoFollow.value, state.isBusy, messageCount) {
         if (!autoFollow.value) {
             return@LaunchedEffect
         }
+        if (messageCount > 0) {
+            listState.scrollToItem(messageCount - 1, Int.MAX_VALUE)
+        }
+        var settledViewport = -1
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
@@ -204,10 +214,20 @@ fun MessageList(
                     last.offset + last.size + info.afterContentPadding - info.viewportEndOffset
                 },
                 scrolling = listState.isScrollInProgress,
+                viewportHeight = info.viewportEndOffset - info.viewportStartOffset,
             )
         }.collect { bottom ->
             // 手指或惯性滚动进行中不插手，免得把用户的滚动打断。
             if (!autoFollow.value || bottom.scrolling || bottom.itemCount == 0) {
+                return@collect
+            }
+            val viewportResized = settledViewport >= 0 && settledViewport != bottom.viewportHeight
+            settledViewport = bottom.viewportHeight
+            if (!state.isBusy) {
+                // 视口变矮（键盘弹出）时底部被遮住，变高时也要让最后一条回到视口底边。
+                if (viewportResized) {
+                    listState.scrollToItem(bottom.itemCount - 1, Int.MAX_VALUE)
+                }
                 return@collect
             }
             if (!bottom.finalVisible) {

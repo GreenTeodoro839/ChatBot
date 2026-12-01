@@ -235,7 +235,8 @@ fun SetupLoginScreen(
                                     errorText = null
                                 },
                                 placeholder = "请输入访问口令",
-                                enabled = !busy,
+                                enabled = true,
+                                readOnly = busy,
                                 visualTransformation = if (passwordVisible) {
                                     VisualTransformation.None
                                 } else {
@@ -330,6 +331,7 @@ private fun PillField(
     keyboardActions: KeyboardActions,
     onFocused: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    readOnly: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -362,6 +364,7 @@ private fun PillField(
                     onFocused(it.isFocused)
                 },
             enabled = enabled,
+            readOnly = readOnly,
             textStyle = FieldText.copy(color = scheme.onSurface),
             cursorBrush = SolidColor(scheme.primary),
             singleLine = true,

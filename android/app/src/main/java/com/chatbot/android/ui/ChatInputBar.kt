@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -44,11 +47,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.chatbot.android.domain.ChatUiState
 import com.chatbot.android.domain.ModelInfo
 import com.chatbot.android.domain.ReasoningLevel
+import com.chatbot.android.ui.markdown.ReplyIcons
 
 /**
  * 底部输入卡片：1~6 行自适应输入、横向可滚动的模型/思考/联网胶囊，以及发送/停止按钮。
@@ -130,6 +138,7 @@ fun ChatInputBar(
                             text = state.selectedModel?.name ?: "无可用模型",
                             active = false,
                             onClick = onModelClick,
+                            maxWidth = 104.dp,
                         )
 
                         val info = state.selectedModelInfo
@@ -147,15 +156,17 @@ fun ChatInputBar(
                                         onReasoningClick()
                                     }
                                 },
+                                icon = ReplyIcons.Think,
                             )
                         }
 
                         val webAvailable = state.models?.web?.available == true
                         Capsule(
-                            text = "联网搜索",
+                            text = "联网",
                             active = state.webSearchEnabled,
                             enabled = webAvailable,
                             onClick = onToggleWebSearch,
+                            icon = ReplyIcons.Globe,
                         )
                     }
 
@@ -176,36 +187,68 @@ fun ChatInputBar(
 
 private fun thinkingCapsuleLabel(info: ModelInfo, level: ReasoningLevel): String =
     if (level != ReasoningLevel.OFF && info.levels.size > 1) {
-        "思考 · ${reasoningLevelLabel(level)}"
+        "思考·${reasoningLevelLabel(level)}"
     } else {
         "深度思考"
     }
 
+private val CapsuleText = TextStyle(
+    fontWeight = FontWeight.Medium,
+    fontSize = 12.5.sp,
+    lineHeight = 16.sp,
+)
+
+/**
+ * 底部输入卡的胶囊。模型名用 [maxWidth] 截断，思考与联网胶囊带 14dp 图标；
+ * 选中时是半透明的品牌蓝底加一圈细蓝边，和 DeepSeek App 的开关一致。
+ */
 @Composable
 private fun Capsule(
     text: String,
     active: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
+    maxWidth: Dp? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val contentColor = if (active) scheme.primary else scheme.onSurfaceVariant
     Surface(
-        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier),
         shape = CircleShape,
-        color = if (active) scheme.primaryContainer else Color.Transparent,
-        contentColor = if (active) scheme.primary else scheme.onSurfaceVariant,
-        border = if (active) null else BorderStroke(1.dp, scheme.outlineVariant),
+        color = if (active) scheme.primary.copy(alpha = 0.10f) else Color.Transparent,
+        contentColor = contentColor,
+        border = BorderStroke(
+            1.dp,
+            if (active) scheme.primary.copy(alpha = 0.45f) else scheme.outlineVariant,
+        ),
     ) {
-        Text(
-            text = text,
+        Row(
             modifier = Modifier
+                .height(32.dp)
                 .clip(CircleShape)
                 .clickable(enabled = enabled, onClick = onClick)
-                .padding(horizontal = 11.dp, vertical = 7.dp),
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+                .padding(horizontal = if (icon == null) 10.dp else 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = contentColor,
+                )
+            }
+            Text(
+                text = text,
+                style = CapsuleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
