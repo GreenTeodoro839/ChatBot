@@ -39,7 +39,7 @@ class ChatSessionController(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val clientSettingsProvider: () -> ClientSettings = { ClientReminder.create() },
-    private val throttleMs: Long = 50L,
+    private val throttleMs: Long = 16L,
     private val reconnectDelayMs: Long = 1000L,
     private val maxReconnectAttempts: Int = 5,
 ) {
@@ -441,6 +441,9 @@ class ChatSessionController(
             _state.value.streamState == StreamState.Streaming
         ) {
             sessionEpoch += 1
+            // 退到后台前把缓冲的增量和内存里的回复写回会话 JSON，这是结构性边界。
+            flushDeltasNow()
+            syncStreamingReplyJson()
             cancelStream()
             _state.update { it.copy(streamState = StreamState.Reconnecting) }
         }
@@ -891,7 +894,8 @@ class ChatSessionController(
         for (event in events) {
             reply = ReplyReducer.applyEvent(reply, event, clock(), blockIndexes)
         }
-        setReplyInSession(reply)
+        // 流式增量走内存快路径：不重编码整份会话 JSON，也不在每帧重新解析全部消息。
+        updateStreamingReplyInState(reply)
     }
 
     private fun settleTerminal(status: ReplyStatus, error: ReplyError?) {
@@ -987,11 +991,36 @@ class ChatSessionController(
         }
     }
 
-    private fun setReplyInSession(reply: AssistantMessage) {
+    /**
+     * 流式期间的快路径：只在内存消息列表里替换这一条回复，
+     * 不做整份会话的 JSON 编码/解码，也不重新规范化消息树。
+     */
+    private fun updateStreamingReplyInState(reply: AssistantMessage) {
+        _state.update { current ->
+            current.copy(
+                messages = current.messages.map { if (it.id == reply.id) reply else it },
+            )
+        }
+    }
+
+    /** 结构性边界（收尾、停止、重放、切后台）才把回复写回会话 JSON。 */
+    private fun syncReplyIntoSessionJson(reply: AssistantMessage) {
         val json = currentSessionJson ?: return
-        val updated = replaceMessage(json, reply)
-        currentSessionJson = updated
-        _state.update { it.copy(messages = visibleMessagesOf(updated)) }
+        currentSessionJson = replaceMessage(json, reply)
+    }
+
+    /** 边界上的完整更新：内存里替换回复，同时写回会话 JSON，供后续分支操作使用。 */
+    private fun setReplyInSession(reply: AssistantMessage) {
+        updateStreamingReplyInState(reply)
+        syncReplyIntoSessionJson(reply)
+    }
+
+    /** 把当前流式回复写回会话 JSON。 */
+    private fun syncStreamingReplyJson() {
+        val reply = (streamingReplyId ?: _state.value.activeReplyId)
+            ?.let(::findAssistant)
+            ?: return
+        syncReplyIntoSessionJson(reply)
     }
 
     private fun findAssistant(replyId: String): AssistantMessage? =
