@@ -12,5 +12,8 @@ tmp/
 
 # chatbot: runtime data and local secrets
 data/
+# Android source packages named `data` are code, not runtime data
+!android/app/src/main/java/com/chatbot/android/data/
+!android/app/src/test/java/com/chatbot/android/data/
 server/config.local.yaml
 .playwright-mcp/
