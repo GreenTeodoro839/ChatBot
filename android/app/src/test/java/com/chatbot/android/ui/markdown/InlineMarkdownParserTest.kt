@@ -94,13 +94,50 @@ class InlineMarkdownParserTest {
     }
 
     @Test
-    fun `citation renders as a compact badge`() {
-        val annotated = parse("结果[citation:3]")
-        assertEquals("结果[3]", annotated.text)
-        assertEquals(styles.citationBg, annotated.styleAt("[3]")?.background)
-        assertEquals(styles.citationColor, annotated.styleAt("[3]")?.color)
+    fun `citation becomes an inline placeholder without brackets`() {
+        val parsed = parseInlineMarkdownWithCitations("结果[citation:3]", styles)
+
+        // 行内内容的备用文字是「[3]」，界面上由 cite:3 对应的角标替换。
+        assertEquals("结果[3]", parsed.text.text)
+        assertEquals(listOf("cite:3"), parsed.text.getStringAnnotations(0, parsed.text.length).map { it.item })
+        assertEquals(setOf(3), parsed.citationNumbers)
+        // 角标的样子全部由行内内容决定：文字本身不再带底色、也不再是亮蓝色。
+        assertTrue(
+            parsed.text.spanStyles.none {
+                it.item.background != Color.Unspecified || it.item.color != Color.Unspecified
+            },
+        )
         // 引用角标不应该被当成链接。
-        assertTrue(annotated.getLinkAnnotations(0, annotated.length).isEmpty())
+        assertTrue(parsed.text.getLinkAnnotations(0, parsed.text.length).isEmpty())
+        assertEquals("cite:3", citationInlineId(3))
+    }
+
+    @Test
+    fun `every citation number is collected in order`() {
+        val parsed = parseInlineMarkdownWithCitations(
+            "见[citation:12]与[citation:1]，再看[citation:1][citation:404]",
+            styles,
+        )
+        assertEquals(listOf(12, 1, 404), parsed.citationNumbers.toList())
+        assertEquals("见[12]与[1]，再看[1][404]", parsed.text.text)
+    }
+
+    @Test
+    fun `the convenience overload returns only the text`() {
+        assertEquals(
+            parseInlineMarkdownWithCitations("**粗体** [citation:2]", styles).text,
+            parseInlineMarkdown("**粗体** [citation:2]", styles),
+        )
+    }
+
+    @Test
+    fun `incomplete or malformed citations stay plain text`() {
+        // 流式中末尾半截的标记、位数溢出的编号都不是角标。
+        for (text in listOf("结果[citation:]", "结果[citation", "结果[citation:99999999999]", "[citation:-1]")) {
+            val parsed = parseInlineMarkdownWithCitations(text, styles)
+            assertTrue(text, parsed.citationNumbers.isEmpty())
+            assertEquals(text, parsed.text.text)
+        }
     }
 
     @Test

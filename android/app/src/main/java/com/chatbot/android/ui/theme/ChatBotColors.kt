@@ -18,6 +18,22 @@ data class ChatBotColors(
     val borderL1: Color,
     val borderL2: Color,
     val borderL3: Color,
+    /** 第三档文字：命令用时、失效的页面链接、已停止的图标。 */
+    val labelTertiary: Color,
+    /** 最弱的文字：输入框占位、页面链接的点状下划线。 */
+    val labelCaption: Color,
+    /** 步骤之间的细竖线。 */
+    val labelDimmed: Color,
+    /** 文件、关键词标签的底色。 */
+    val tag: Color,
+    /** 正文里引用角标的底色。 */
+    val citationBadge: Color,
+    /** 代码块顶栏。 */
+    val codeBlockBanner: Color,
+    /** 登录页的输入框。 */
+    val loginInput: Color,
+    /** 可点击的行按下时的背景。 */
+    val pressHighlight: Color,
 )
 
 val LightChatBotColors = ChatBotColors(
@@ -29,6 +45,14 @@ val LightChatBotColors = ChatBotColors(
     borderL1 = Color(ChatBotPalette.BorderL1Light),
     borderL2 = Color(ChatBotPalette.BorderL2Light),
     borderL3 = Color(ChatBotPalette.BorderL3Light),
+    labelTertiary = Color(ChatBotPalette.TextTertiaryLight),
+    labelCaption = Color(ChatBotPalette.TextCaptionLight),
+    labelDimmed = Color(ChatBotPalette.LabelDimmedLight),
+    tag = Color(ChatBotPalette.MarkdownTagLight),
+    citationBadge = Color(ChatBotPalette.MarkdownPlaceholderLight),
+    codeBlockBanner = Color(ChatBotPalette.CodeBlockBannerLight),
+    loginInput = Color(ChatBotPalette.LoginInputLight),
+    pressHighlight = Color(ChatBotPalette.InteractiveHoverLight),
 )
 
 val DarkChatBotColors = ChatBotColors(
@@ -40,6 +64,14 @@ val DarkChatBotColors = ChatBotColors(
     borderL1 = Color(ChatBotPalette.BorderL1Dark),
     borderL2 = Color(ChatBotPalette.BorderL2Dark),
     borderL3 = Color(ChatBotPalette.BorderL3Dark),
+    labelTertiary = Color(ChatBotPalette.TextTertiaryDark),
+    labelCaption = Color(ChatBotPalette.TextCaptionDark),
+    labelDimmed = Color(ChatBotPalette.LabelDimmedDark),
+    tag = Color(ChatBotPalette.MarkdownTagDark),
+    citationBadge = Color(ChatBotPalette.MarkdownPlaceholderDark),
+    codeBlockBanner = Color(ChatBotPalette.CodeBlockBannerDark),
+    loginInput = Color(ChatBotPalette.LoginInputDark),
+    pressHighlight = Color(ChatBotPalette.InteractiveHoverDark),
 )
 
 val LocalChatBotColors = staticCompositionLocalOf { LightChatBotColors }

@@ -1,11 +1,14 @@
 package com.chatbot.android.ui.markdown
 
+import androidx.compose.runtime.Immutable
+
 /**
  * 一段助手正文切出来的顶层 Markdown 块。
  *
  * [closed] 只在流式解析时有意义：为 true 表示这个块已经由「后面还跟着完整的一行」
  * 确定了边界，后续再来的字符不会再改写它。Compose 侧据此配合稳定 key 跳过重组。
  */
+@Immutable
 sealed interface MarkdownBlock {
     val closed: Boolean
 

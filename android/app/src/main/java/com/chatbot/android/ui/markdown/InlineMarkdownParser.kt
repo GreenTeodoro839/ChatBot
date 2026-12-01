@@ -1,5 +1,6 @@
 package com.chatbot.android.ui.markdown
 
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -12,29 +13,56 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 
-/** 行内 Markdown 用到的语义色，取值由主题在 Composable 里给出。 */
+/** 行内 Markdown 用到的语义色与尺寸，取值由主题在 Composable 里给出。 */
 data class InlineMarkdownStyles(
     val linkColor: Color,
     val inlineCodeBg: Color,
     val inlineCodeColor: Color,
+    /** 引用角标的底色与文字色。 */
     val citationBg: Color,
     val citationColor: Color,
+    /** 引用角标的细边框。 */
+    val citationBorder: Color = Color.Unspecified,
+    /** 一位数、两位数角标占位宽度（含左右留白）与高度；与 Web 的 `.ds-markdown-cite` 一致。 */
+    val citationWidth: TextUnit = 17.sp,
+    val citationWideWidth: TextUnit = 22.sp,
+    val citationHeight: TextUnit = 15.sp,
+    val citationFontSize: TextUnit = 9.5.sp,
 )
+
+/** 解析结果：带样式的文本，以及其中引用角标对应的来源编号（按出现顺序）。 */
+data class ParsedInlineMarkdown(
+    val text: AnnotatedString,
+    val citationNumbers: Set<Int>,
+)
+
+/** 行内内容 id 的前缀；第 [number] 个来源的角标 id 为 `cite:<number>`。 */
+const val CITATION_INLINE_PREFIX: String = "cite:"
+
+fun citationInlineId(number: Int): String = CITATION_INLINE_PREFIX + number
 
 /**
  * 解析行内 Markdown：行内代码、粗体、斜体、粗斜体、删除线、链接、`[citation:N]` 角标
- * 与反斜杠转义。
+ * 与反斜杠转义。返回 [ParsedInlineMarkdown]：`[citation:N]` 变成一个行内内容占位，
+ * id 为 [citationInlineId]，由界面换成角标。
  *
- * `_` 只在不贴着字母数字时才算强调（`snake_case_identifiers` 保持原样）；
- * 引用标记渲染成紧凑的 `[N]`。
+ * `_` 只在不贴着字母数字时才算强调（`snake_case_identifiers` 保持原样）。
  */
-fun parseInlineMarkdown(text: String, styles: InlineMarkdownStyles): AnnotatedString {
-    if (text.isEmpty()) return AnnotatedString("")
-    return buildAnnotatedString {
-        appendInline(this, text, 0, text.length, styles)
+fun parseInlineMarkdownWithCitations(text: String, styles: InlineMarkdownStyles): ParsedInlineMarkdown {
+    if (text.isEmpty()) return ParsedInlineMarkdown(AnnotatedString(""), emptySet())
+    val citations = LinkedHashSet<Int>()
+    val annotated = buildAnnotatedString {
+        appendInline(this, text, 0, text.length, styles, citations)
     }
+    return ParsedInlineMarkdown(annotated, citations)
 }
+
+/** 只需要文本时用的简写。 */
+fun parseInlineMarkdown(text: String, styles: InlineMarkdownStyles): AnnotatedString =
+    parseInlineMarkdownWithCitations(text, styles).text
 
 private val CITATION = Regex("""\[citation:(\d+)]""")
 private const val ESCAPABLE = "\\`*_{}[]()#+-.!|~>"
@@ -45,6 +73,7 @@ private fun appendInline(
     from: Int,
     to: Int,
     styles: InlineMarkdownStyles,
+    citations: MutableSet<Int>,
 ) {
     var i = from
     while (i < to) {
@@ -63,18 +92,10 @@ private fun appendInline(
 
             '[' -> {
                 val citation = CITATION.matchAt(text, i)
-                if (citation != null && citation.range.last < to) {
-                    builder.withStyle(
-                        SpanStyle(
-                            background = styles.citationBg,
-                            color = styles.citationColor,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    ) {
-                        append("[")
-                        append(citation.groupValues[1])
-                        append("]")
-                    }
+                val number = citation?.groupValues?.get(1)?.toIntOrNull()
+                if (citation != null && citation.range.last < to && number != null) {
+                    citations += number
+                    builder.appendInlineContent(id = citationInlineId(number), alternateText = "[$number]")
                     i = citation.range.last + 1
                 } else {
                     val link = matchLink(text, i, to)
@@ -86,7 +107,7 @@ private fun appendInline(
                             )
                         )
                         builder.withLink(LinkAnnotation.Url(link.url, linkStyle)) {
-                            appendInline(this, text, link.labelStart, link.labelEnd, styles)
+                            appendInline(this, text, link.labelStart, link.labelEnd, styles, citations)
                         }
                         i = link.end
                     } else {
@@ -97,7 +118,7 @@ private fun appendInline(
             }
 
             '*' -> {
-                val end = tryEmphasis(builder, text, i, to, styles, '*', false)
+                val end = tryEmphasis(builder, text, i, to, styles, '*', false, citations)
                 if (end > i) {
                     i = end
                 } else {
@@ -107,7 +128,7 @@ private fun appendInline(
             }
 
             '_' -> {
-                val end = tryEmphasis(builder, text, i, to, styles, '_', true)
+                val end = tryEmphasis(builder, text, i, to, styles, '_', true, citations)
                 if (end > i) {
                     i = end
                 } else {
@@ -117,7 +138,7 @@ private fun appendInline(
             }
 
             '~' -> {
-                val end = tryStrikethrough(builder, text, i, to, styles)
+                val end = tryStrikethrough(builder, text, i, to, styles, citations)
                 if (end > i) {
                     i = end
                 } else {
@@ -232,6 +253,7 @@ private fun tryEmphasis(
     styles: InlineMarkdownStyles,
     marker: Char,
     underscore: Boolean,
+    citations: MutableSet<Int>,
 ): Int {
     val run = countRun(text, start, to, marker).coerceAtMost(3)
     val candidates = when (run) {
@@ -255,7 +277,7 @@ private fun tryEmphasis(
             else -> SpanStyle(fontStyle = FontStyle.Italic)
         }
         builder.withStyle(style) {
-            appendInline(this, text, start + length, closing, styles)
+            appendInline(this, text, start + length, closing, styles, citations)
         }
         return closing + length
     }
@@ -268,6 +290,7 @@ private fun tryStrikethrough(
     start: Int,
     to: Int,
     styles: InlineMarkdownStyles,
+    citations: MutableSet<Int>,
 ): Int {
     if (start + 1 >= to || text[start + 1] != '~') return -1
     if (start + 2 >= to || text[start + 2].isWhitespace()) return -1
@@ -275,7 +298,7 @@ private fun tryStrikethrough(
     if (closing < 0 || closing <= start + 2) return -1
     if (text[closing - 1].isWhitespace()) return -1
     builder.withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-        appendInline(this, text, start + 2, closing, styles)
+        appendInline(this, text, start + 2, closing, styles, citations)
     }
     return closing + 2
 }

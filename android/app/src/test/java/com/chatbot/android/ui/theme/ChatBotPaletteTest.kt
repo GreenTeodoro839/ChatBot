@@ -1,5 +1,6 @@
 package com.chatbot.android.ui.theme
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -30,6 +31,30 @@ class ChatBotPaletteTest {
         assertEquals(0xFFADB2B8L, ChatBotPalette.TextTertiaryDark)
         assertEquals(0xFF81858CL, ChatBotPalette.TextCaptionDark)
         assertEquals(0xFFF25A5AL, ChatBotPalette.ErrorDark)
+    }
+
+    @Test
+    fun `process timeline and citation colors match theme css`() {
+        assertEquals(0xFFE1E5EEL, ChatBotPalette.LabelDimmedLight)
+        assertEquals(0xFF2B2B2EL, ChatBotPalette.LabelDimmedDark)
+        assertEquals(0xFFF1F3F5L, ChatBotPalette.MarkdownTagLight)
+        assertEquals(0xFF2C2C2EL, ChatBotPalette.MarkdownTagDark)
+        // 引用角标的底色是 markdown-placeholder。
+        assertEquals(0xFFF5F6F7L, ChatBotPalette.MarkdownPlaceholderLight)
+        assertEquals(0xFF2C2C2EL, ChatBotPalette.MarkdownPlaceholderDark)
+        assertEquals(0xFFF9FAFBL, ChatBotPalette.CodeBlockBannerLight)
+        assertEquals(0xFF2C2C2EL, ChatBotPalette.CodeBlockBannerDark)
+        assertEquals(0xFFF9FAFBL, ChatBotPalette.LoginInputLight)
+        assertEquals(0xFF1B1B1CL, ChatBotPalette.LoginInputDark)
+        assertEquals(0x0F263148L, ChatBotPalette.InteractiveHoverLight)
+        assertEquals(0x1A263148L, ChatBotPalette.InteractiveActiveLight)
+        assertEquals(0x14FFFFFFL, ChatBotPalette.InteractiveHoverDark)
+        assertEquals(0x24FFFFFFL, ChatBotPalette.InteractiveActiveDark)
+
+        assertEquals(Color(ChatBotPalette.MarkdownPlaceholderLight), LightChatBotColors.citationBadge)
+        assertEquals(Color(ChatBotPalette.MarkdownTagDark), DarkChatBotColors.tag)
+        assertEquals(Color(ChatBotPalette.TextTertiaryLight), LightChatBotColors.labelTertiary)
+        assertEquals(Color(ChatBotPalette.TextCaptionDark), DarkChatBotColors.labelCaption)
     }
 
     @Test

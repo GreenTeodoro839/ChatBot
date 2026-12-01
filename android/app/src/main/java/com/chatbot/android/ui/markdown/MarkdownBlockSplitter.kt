@@ -14,12 +14,107 @@ import com.chatbot.android.domain.stripPartialCitation
 object MarkdownBlockSplitter {
 
     fun split(markdown: String, isStreaming: Boolean): List<MarkdownBlock> {
-        if (markdown.isEmpty()) return emptyList()
-        val normalized = markdown.replace("\r\n", "\n").replace('\r', '\n')
-        // 流式时隐藏末尾写了一半的 `[citation:...`，避免半截标记闪现。
-        val text = if (isStreaming) stripPartialCitation(normalized) else normalized
+        val text = prepare(markdown, isStreaming)
         if (text.isEmpty()) return emptyList()
-        return Parser(text, isStreaming).parse()
+        return parse(text, isStreaming)
+    }
+
+    /** 换行统一成 `\n`；流式时隐藏末尾写了一半的 `[citation:...`，避免半截标记闪现。 */
+    internal fun prepare(markdown: String, isStreaming: Boolean): String {
+        val normalized = markdown.replace("\r\n", "\n").replace('\r', '\n')
+        return if (isStreaming) stripPartialCitation(normalized) else normalized
+    }
+
+    /** 切分已经由 [prepare] 处理过的文本。 */
+    internal fun parse(text: String, isStreaming: Boolean): List<MarkdownBlock> =
+        if (text.isEmpty()) emptyList() else Parser(text, isStreaming).parse()
+}
+
+/**
+ * 流式期间的增量切分：末尾还在增长的文本每帧都要重新切分，全长重切会越来越慢。
+ *
+ * 以空行结尾、且不在围栏代码块里面的前缀已经定型：后面的文字不可能再改写它里面的块
+ * （只有围栏能跨过空行）。于是把它冻结起来只解析一次，每帧只切空行之后的那一小段。
+ * 结果与对全文调用 [MarkdownBlockSplitter.split] 逐块相同；未变的块沿用上一次的实例，
+ * Compose 据此跳过重组。结束后再调一次 `split(text, isStreaming = false)` 得到最终结果。
+ */
+class StreamingMarkdownSplitter {
+    private var scanned = ""
+    private var prefixEnd = 0
+    private var frozenEnd = 0
+    private var scanEnd = 0
+    private var fence: FenceInfo? = null
+    private val frozen = ArrayList<MarkdownBlock>()
+    private var last = emptyList<MarkdownBlock>()
+
+    fun split(markdown: String, isStreaming: Boolean): List<MarkdownBlock> {
+        if (!isStreaming) {
+            last = MarkdownBlockSplitter.split(markdown, isStreaming = false)
+            return last
+        }
+        val text = MarkdownBlockSplitter.prepare(markdown, isStreaming = false)
+        // 文本不是在原来的基础上变长（换了内容或变短）时从头再来。
+        if (text.length < scanEnd || !text.regionMatches(0, scanned, 0, scanEnd)) {
+            reset()
+        }
+
+        var i = scanEnd
+        while (true) {
+            val lineEnd = text.indexOf('\n', i)
+            // 最后一行还没换行，它随时会变，等写完再看。
+            if (lineEnd < 0) break
+            val line = text.substring(i, lineEnd)
+            val open = fence
+            if (open == null) {
+                if (line.isBlank()) {
+                    prefixEnd = lineEnd + 1
+                } else {
+                    matchFence(line)?.let { fence = it }
+                }
+            } else if (isClosingFence(line, open)) {
+                fence = null
+            }
+            i = lineEnd + 1
+        }
+        scanEnd = i
+
+        if (prefixEnd > frozenEnd) {
+            frozen += MarkdownBlockSplitter.parse(text.substring(frozenEnd, prefixEnd), false)
+            frozenEnd = prefixEnd
+        }
+        val tail = MarkdownBlockSplitter.prepare(text.substring(prefixEnd), isStreaming = true)
+
+        val result = ArrayList<MarkdownBlock>(frozen.size + 4)
+        result += frozen
+        result += MarkdownBlockSplitter.parse(tail, true)
+        last = stabilized(result, last)
+        scanned = text
+        return last
+    }
+
+    private fun reset() {
+        scanned = ""
+        prefixEnd = 0
+        frozenEnd = 0
+        scanEnd = 0
+        fence = null
+        frozen.clear()
+    }
+
+    /** 与上一次相同位置的块相等时沿用旧实例，内容未变的块就不会触发重组。 */
+    private fun stabilized(
+        blocks: ArrayList<MarkdownBlock>,
+        previous: List<MarkdownBlock>,
+    ): List<MarkdownBlock> {
+        var identical = blocks.size == previous.size
+        for (index in blocks.indices) {
+            val old = previous.getOrNull(index)
+            val block = blocks[index]
+            if (old === block) continue
+            identical = false
+            if (old == block) blocks[index] = old
+        }
+        return if (identical) previous else blocks
     }
 }
 

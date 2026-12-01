@@ -40,6 +40,18 @@ object ChatBotPalette {
     const val TextTertiaryDark: Long = 0xFFADB2B8 // neutral-bluish-400
     const val TextCaptionDark: Long = 0xFF81858C // neutral-bluish-600
 
+    // Process timeline, markdown tags and citation badges (theme.css aliases)
+    const val LabelDimmedLight: Long = 0xFFE1E5EE // --dsw-alias-label-dimmed (neutral-bluish-200)
+    const val LabelDimmedDark: Long = 0xFF2B2B2E // --dsw-alias-label-dimmed (neutral-bluish-750)
+    const val MarkdownTagLight: Long = 0xFFF1F3F5 // --dsw-alias-markdown-tag (neutral-bluish-75)
+    const val MarkdownTagDark: Long = 0xFF2C2C2E // --dsw-alias-markdown-tag (neutral-bluish-850)
+    const val MarkdownPlaceholderLight: Long = 0xFFF5F6F7 // --dsw-alias-markdown-placeholder (neutral-bluish-60)
+    const val MarkdownPlaceholderDark: Long = 0xFF2C2C2E // --dsw-alias-markdown-placeholder (neutral-bluish-850)
+    const val CodeBlockBannerLight: Long = 0xFFF9FAFB // --dsw-alias-markdown-code-block-banner (neutral-bluish-50)
+    const val CodeBlockBannerDark: Long = 0xFF2C2C2E // --dsw-alias-markdown-code-block-banner (neutral-bluish-850)
+    const val LoginInputLight: Long = 0xFFF9FAFB // --dsw-specific-login-input (neutral-bluish-50)
+    const val LoginInputDark: Long = 0xFF1B1B1C // --dsw-specific-login-input (neutral-bluish-900)
+
     // Borders (theme.css uses rgba)
     const val BorderL1Light: Long = 0x0A000000 // rgba(0, 0, 0, 0.04)
     const val BorderL2Light: Long = 0x1A000000 // rgba(0, 0, 0, 0.10)
@@ -47,6 +59,10 @@ object ChatBotPalette {
     const val BorderL1Dark: Long = 0x0FFFFFFF // rgba(255, 255, 255, 0.06)
     const val BorderL2Dark: Long = 0x1FFFFFFF // rgba(255, 255, 255, 0.12)
     const val BorderL3Dark: Long = 0x29FFFFFF // rgba(255, 255, 255, 0.16)
+    const val InteractiveHoverLight: Long = 0x0F263148 // --dsw-alias-interactive-bg-hover rgba(38, 49, 72, 0.06)
+    const val InteractiveActiveLight: Long = 0x1A263148 // --dsw-alias-interactive-bg-active rgba(38, 49, 72, 0.1)
+    const val InteractiveHoverDark: Long = 0x14FFFFFF // rgba(255, 255, 255, 0.08)
+    const val InteractiveActiveDark: Long = 0x24FFFFFF // rgba(255, 255, 255, 0.14)
 
     // States and extra neutral steps used by the Material 3 scheme
     const val ErrorLight: Long = 0xFFEC1313 // static-red-600
