@@ -131,7 +131,8 @@ fun ChatBotTheme(
     }
 }
 
-private fun Context.findActivity(): Activity? = when (this) {
+/** 往外找到拥有这个 Context 的 Activity。 */
+internal fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

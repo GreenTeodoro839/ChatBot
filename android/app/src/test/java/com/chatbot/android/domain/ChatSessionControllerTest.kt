@@ -743,6 +743,9 @@ class ChatSessionControllerTest {
             path: String,
         ): ByteArray = error("unused")
 
+        override suspend fun downloadFile(fileId: String): ByteArray = error("unused")
+
+
         override fun fileUrl(fileId: String): String? = null
 
         override fun workspaceFileUrl(sessionId: String, path: String): String? = null

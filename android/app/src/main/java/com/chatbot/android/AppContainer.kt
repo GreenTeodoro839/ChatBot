@@ -1,7 +1,10 @@
 package com.chatbot.android
 
 import android.content.Context
+import coil3.ImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.chatbot.android.data.AndroidKeystoreCipher
+import com.chatbot.android.data.AttachmentHelper
 import com.chatbot.android.data.ApiException
 import com.chatbot.android.data.AuthInterceptor
 import com.chatbot.android.data.ChatApi
@@ -312,6 +315,8 @@ class AppContainer(context: Context) {
                 coordinator.handleUnauthorized()
             }
         },
+        // 令牌只发给这个服务器。同一个 OkHttpClient 还要给 Coil 加载第三方站点图标和外链图片。
+        baseUrlProvider = { configStore.current.baseUrl },
     )
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -321,7 +326,19 @@ class AppContainer(context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val api = OkHttpChatApiClient(configStore, okHttpClient)
+    /** 界面通过它取附件和工作区文件的地址、下载产出文件。 */
+    val api: ChatApi = OkHttpChatApiClient(configStore, okHttpClient)
+
+    /**
+     * 全应用共用的图片加载器（`ChatBotApplication` 把它交给 Coil 的单例）。
+     * 网络请求走上面那个带鉴权的 OkHttpClient：服务器上的图片自动带令牌，
+     * 第三方地址（站点图标、外链图片）原样请求，不会带上令牌。
+     */
+    val imageLoader: ImageLoader = ImageLoader.Builder(context)
+        .components {
+            add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+        }
+        .build()
 
     private val cacheDatabase = SessionCacheDatabase.build(context)
 
@@ -340,10 +357,23 @@ class AppContainer(context: Context) {
             api = api,
             scope = appScope,
             onAuthenticated = { offlineHint -> controller.initialize(offlineHint = offlineHint) },
-            onSessionReset = { controller.reset() },
+            onSessionReset = {
+                controller.reset()
+                clearImageCache()
+            },
             cache = sessionCache,
         )
+        // 草稿不跨启动保留，上一次留下的暂存文件用不着了。
+        runCatching { AttachmentHelper.clearCache(context) }
         coordinator.bootstrap()
+    }
+
+    /** 退出登录或切换服务器时把缓存的图片也清掉：它们属于上一个账号或服务器。 */
+    private fun clearImageCache() {
+        appScope.launch(Dispatchers.IO) {
+            imageLoader.memoryCache?.clear()
+            imageLoader.diskCache?.clear()
+        }
     }
 
     val gate: StateFlow<AuthGateState> get() = coordinator.gate

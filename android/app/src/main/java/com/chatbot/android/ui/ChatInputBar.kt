@@ -3,13 +3,15 @@ package com.chatbot.android.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -19,7 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,18 +52,33 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chatbot.android.domain.AttachmentUploadState
 import com.chatbot.android.domain.ChatUiState
+import com.chatbot.android.domain.DraftAttachment
 import com.chatbot.android.domain.ModelInfo
 import com.chatbot.android.domain.ReasoningLevel
 import com.chatbot.android.ui.markdown.ReplyIcons
+import com.chatbot.android.ui.theme.LocalChatBotColors
+import java.io.File
+
+/** 草稿缩略图的边长（Web 的 `.attachment` 是 64px）。 */
+private val DRAFT_THUMBNAIL = 64.dp
+private val DRAFT_THUMBNAIL_SHAPE = RoundedCornerShape(12.dp)
+
+/** 模型胶囊最宽这么多，放不下时名字用省略号截断。 */
+private val MODEL_CAPSULE_MAX_WIDTH = 88.dp
 
 /**
- * 底部输入卡片：1~6 行自适应输入、横向可滚动的模型/思考/联网胶囊，以及发送/停止按钮。
+ * 底部输入卡片：草稿附件条、1~6 行自适应输入、模型/思考/联网胶囊，以及附件和发送/停止按钮。
  * 不自动聚焦，避免冷启动时抢走键盘。
+ *
+ * 底部一行在 360dp 宽的屏幕上要放得下三个胶囊加两个按钮，所以模型胶囊排在最后让位：
+ * 思考与联网胶囊先按自然宽度占位，剩下的宽度才归模型胶囊，不够时名字用省略号截断，
+ * 谁都不会被切掉半个字。
  */
 @Composable
 fun ChatInputBar(
@@ -74,6 +92,10 @@ fun ChatInputBar(
     onToggleWebSearch: () -> Unit,
     onInputFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onAddAttachment: () -> Unit = {},
+    onRetryAttachment: (String) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onPreviewAttachment: (DraftAttachment) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -91,14 +113,26 @@ fun ChatInputBar(
             color = scheme.surfaceContainer,
             border = BorderStroke(1.dp, scheme.outlineVariant),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
+            // 横向留白分开放在输入区和底部一行上：附件条要一直滚到卡片两边。
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (state.draftAttachments.isNotEmpty()) {
+                    DraftAttachmentStrip(
+                        attachments = state.draftAttachments,
+                        onRetry = onRetryAttachment,
+                        onRemove = onRemoveAttachment,
+                        onPreview = onPreviewAttachment,
+                        // 下面输入区自己还有 10dp 的上留白，合起来正好是 Web 的 12px。
+                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                    )
+                }
+
                 BasicTextField(
                     value = state.draftText,
                     onValueChange = onDraftChange,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(top = 10.dp)
                         .onFocusChanged { onInputFocusChanged(it.isFocused) },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                     cursorBrush = SolidColor(scheme.primary),
@@ -124,22 +158,28 @@ fun ChatInputBar(
                 Spacer(Modifier.height(8.dp))
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Capsule(
-                            text = state.selectedModel?.name ?: "无可用模型",
-                            active = false,
-                            onClick = onModelClick,
-                            maxWidth = 104.dp,
-                        )
+                        // weight(fill = false)：思考与联网胶囊先量，剩下的宽度才轮到它。
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .widthIn(max = MODEL_CAPSULE_MAX_WIDTH),
+                        ) {
+                            Capsule(
+                                text = state.selectedModel?.name ?: "无可用模型",
+                                active = false,
+                                onClick = onModelClick,
+                            )
+                        }
 
                         val info = state.selectedModelInfo
                         if (info != null && info.levels.isNotEmpty()) {
@@ -170,7 +210,11 @@ fun ChatInputBar(
                         )
                     }
 
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
+
+                    AddAttachmentButton(onClick = onAddAttachment)
+
+                    Spacer(Modifier.width(6.dp))
 
                     SendStopButton(
                         isBusy = state.isBusy,
@@ -184,6 +228,172 @@ fun ChatInputBar(
         }
     }
 }
+
+/**
+ * 草稿附件条（Web 的 `DraftAttachments`）：图片显示 64dp 的缩略图，其余显示文件卡片，
+ * 横向排开放不下时滚动。
+ */
+@Composable
+private fun DraftAttachmentStrip(
+    attachments: List<DraftAttachment>,
+    onRetry: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onPreview: (DraftAttachment) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        items(attachments, key = { it.id }, contentType = { if (it.isImage) "image" else "document" }) { attachment ->
+            if (attachment.isImage) {
+                DraftImage(
+                    attachment = attachment,
+                    onRetry = { onRetry(attachment.id) },
+                    onRemove = { onRemove(attachment.id) },
+                    onPreview = { onPreview(attachment) },
+                )
+            } else {
+                val failed = attachment.uploadState as? AttachmentUploadState.Failed
+                FileCard(
+                    name = attachment.name,
+                    size = attachment.size,
+                    status = when (attachment.uploadState) {
+                        AttachmentUploadState.Uploading -> FileStatus.Uploading
+                        AttachmentUploadState.Done -> FileStatus.Done
+                        is AttachmentUploadState.Failed -> FileStatus.Error
+                    },
+                    error = failed?.message,
+                    onRetry = failed?.takeIf { it.retryable }?.let { { onRetry(attachment.id) } },
+                    onRemove = { onRemove(attachment.id) },
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 草稿里的图片（Web 的 `AttachmentItem`）：本地预览，右上角常显删除按钮。
+ * 上传中盖一层半透明黑和转圈；可重试的失败是红描边、深色蒙层和重试图标；
+ * 不可重试的失败蒙层更浅，原因贴在底部，删除按钮变红。上传完成之后点图片打开大图。
+ */
+@Composable
+private fun DraftImage(
+    attachment: DraftAttachment,
+    onRetry: () -> Unit,
+    onRemove: () -> Unit,
+    onPreview: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val chatColors = LocalChatBotColors.current
+    val uploadState = attachment.uploadState
+    val failed = uploadState as? AttachmentUploadState.Failed
+    val preview = attachment.localPreviewPath?.let(::File)
+    Box(
+        modifier = Modifier
+            .size(DRAFT_THUMBNAIL)
+            .clip(DRAFT_THUMBNAIL_SHAPE)
+            .background(chatColors.skeleton)
+            .border(1.dp, if (failed != null) scheme.error else chatColors.borderL2, DRAFT_THUMBNAIL_SHAPE)
+            .then(
+                if (uploadState == AttachmentUploadState.Done) {
+                    Modifier.clickable(onClick = onPreview)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        ChatImage(
+            model = preview,
+            contentDescription = attachment.name,
+            modifier = Modifier.fillMaxSize(),
+        )
+        when (uploadState) {
+            AttachmentUploadState.Uploading -> Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                LoadingRing(
+                    diameter = 16.dp,
+                    stroke = 2.dp,
+                    track = Color.White.copy(alpha = 0.4f),
+                    indicator = Color.White,
+                )
+            }
+
+            is AttachmentUploadState.Failed -> {
+                // 「上传失败」只显示重试图标，其余原因写在图标下面。
+                val reason = uploadState.message.takeIf { it.isNotBlank() && it != UPLOAD_FAILED }
+                if (uploadState.retryable) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .clickable(onClick = onRetry)
+                            .semantics { contentDescription = "上传失败，点击重试" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = ReplyIcons.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = Color.White,
+                            )
+                            if (reason != null) FailureReason(reason)
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        if (reason != null) {
+                            FailureReason(reason, modifier = Modifier.padding(bottom = 7.dp))
+                        }
+                    }
+                }
+            }
+
+            AttachmentUploadState.Done -> Unit
+        }
+        // 删除按钮压在卡片右上角（Web 的 top/right 4px）；触控热区比看起来大。
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(28.dp)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            RemoveButton(
+                invalid = failed != null && !failed.retryable,
+                onClick = onRemove,
+                modifier = Modifier.padding(4.dp),
+            )
+        }
+    }
+}
+
+private const val UPLOAD_FAILED = "上传失败"
+
+/** 失败原因（Web 的 `.failedReason`）：11sp 的白字，居中，最多两行。 */
+@Composable
+private fun FailureReason(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        modifier = modifier.padding(horizontal = 3.dp),
+        style = FailureReasonText,
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+private val FailureReasonText = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp)
 
 private fun thinkingCapsuleLabel(info: ModelInfo, level: ReasoningLevel): String =
     if (level != ReasoningLevel.OFF && info.levels.size > 1) {
@@ -199,7 +409,7 @@ private val CapsuleText = TextStyle(
 )
 
 /**
- * 底部输入卡的胶囊。模型名用 [maxWidth] 截断，思考与联网胶囊带 14dp 图标；
+ * 底部输入卡的胶囊。模型名在放不下时用省略号截断，思考与联网胶囊带 14dp 图标；
  * 选中时是半透明的品牌蓝底加一圈细蓝边，和 DeepSeek App 的开关一致。
  */
 @Composable
@@ -209,14 +419,11 @@ private fun Capsule(
     onClick: () -> Unit,
     enabled: Boolean = true,
     icon: ImageVector? = null,
-    maxWidth: Dp? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val contentColor = if (active) scheme.primary else scheme.onSurfaceVariant
     Surface(
-        modifier = Modifier
-            .alpha(if (enabled) 1f else 0.45f)
-            .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier),
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
         shape = CircleShape,
         color = if (active) scheme.primary.copy(alpha = 0.10f) else Color.Transparent,
         contentColor = contentColor,
@@ -247,6 +454,45 @@ private fun Capsule(
                 style = CapsuleText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** 发送按钮左边的「+」附件按钮：34dp 的圆，和旁边的胶囊同一圈细边。 */
+@Composable
+private fun AddAttachmentButton(onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val content = scheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .border(1.dp, scheme.outlineVariant, CircleShape)
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = "添加附件"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(18.dp)) {
+            val w = size.width
+            val h = size.height
+            val stroke = 1.8.dp.toPx()
+            drawLine(
+                color = content,
+                start = Offset(w * 0.5f, h * 0.12f),
+                end = Offset(w * 0.5f, h * 0.88f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = content,
+                start = Offset(w * 0.12f, h * 0.5f),
+                end = Offset(w * 0.88f, h * 0.5f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
             )
         }
     }

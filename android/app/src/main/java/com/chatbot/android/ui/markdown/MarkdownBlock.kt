@@ -69,6 +69,17 @@ sealed interface MarkdownBlock {
         override val closed: Boolean,
     ) : MarkdownBlock
 
+    /**
+     * 独占一行的图片 `![alt](src)`。[alt] 是行内原文（转义原样保留），[src] 是括号里的地址
+     * （尖括号已去掉、标题已丢掉），换成什么地址去加载由显示的时候决定。
+     * 这一行还没换行时 [closed] 为 false：它后面再跟几个字就成了段落里的一行。
+     */
+    data class Image(
+        val alt: String,
+        val src: String,
+        override val closed: Boolean,
+    ) : MarkdownBlock
+
     /** `- ` / `* ` / `+ ` 开头的连续条目。 */
     data class BulletList(
         val items: List<String>,

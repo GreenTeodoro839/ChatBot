@@ -1,8 +1,5 @@
 package com.chatbot.android.ui
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chatbot.android.domain.Source
+import com.chatbot.android.ui.markdown.SiteLogo
 import com.chatbot.android.ui.theme.LocalChatBotColors
 import java.time.Instant
 import java.time.LocalDate
@@ -52,9 +50,9 @@ private val BadgeText = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.
 
 /**
  * 搜索结果与引用来源的列表，对应 Web 的 `SourceCard.tsx`。
- * 站点图标换成灰底的编号，与正文里的引用角标对得上；
+ * 每一条左边是与正文引用角标对应的编号，站点名前面是站点图标（Web 的 `SourceCard`）；
  * 从某个角标点进来时，[focusIndex] 对应的那一条高亮并排在最前面。
- * 点任意一条用系统浏览器打开。
+ * 点任意一条用系统浏览器打开（Chrome Custom Tabs）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,8 +128,11 @@ private fun SourceCard(source: Source, highlighted: Boolean, onClick: () -> Unit
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             val date = formatPublishedAt(source.publishedAt)
-            if (source.siteName.isNotEmpty() || date.isNotEmpty()) {
+            // 没有站名和日期时也把站点图标露出来（Web 的 SourceCard 只要有元数据就显示这一行）。
+            if (source.siteName.isNotEmpty() || date.isNotEmpty() || !source.siteIcon.isNullOrEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    SiteLogo(url = source.siteIcon, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     if (source.siteName.isNotEmpty()) {
                         Text(
                             text = source.siteName,
@@ -184,13 +185,6 @@ private fun SourceCard(source: Source, highlighted: Boolean, onClick: () -> Unit
                 )
             }
         }
-    }
-}
-
-/** 在系统浏览器里打开网页；没有能打开的应用时什么也不做。 */
-fun openInBrowser(context: Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 

@@ -58,6 +58,26 @@ class ChatBotPaletteTest {
     }
 
     @Test
+    fun `attachment colors match theme css`() {
+        assertEquals(0x0A000000L, ChatBotPalette.SkeletonLight)
+        assertEquals(0x14FFFFFFL, ChatBotPalette.SkeletonDark)
+        assertEquals(0xFF61666BL, ChatBotPalette.ContrastFillLight)
+        assertEquals(0xFFF9FAFBL, ChatBotPalette.ContrastFillDark)
+        assertEquals(0xFFFFFFFFL, ChatBotPalette.LabelInvertedLight)
+        assertEquals(0xFF353638L, ChatBotPalette.LabelInvertedDark)
+        assertEquals(0xFFFFFFFFL, ChatBotPalette.LabelForeground)
+        assertEquals(0xFFEBEEF2L, ChatBotPalette.MarkdownCitationLight)
+        assertEquals(0xFF353638L, ChatBotPalette.MarkdownCitationDark)
+
+        assertEquals(Color(ChatBotPalette.SkeletonLight), LightChatBotColors.skeleton)
+        assertEquals(Color(ChatBotPalette.SkeletonDark), DarkChatBotColors.skeleton)
+        assertEquals(Color(ChatBotPalette.ContrastFillDark), DarkChatBotColors.contrastFill)
+        assertEquals(Color(ChatBotPalette.LabelInvertedDark), DarkChatBotColors.labelInverted)
+        assertEquals(Color(ChatBotPalette.MarkdownCitationLight), LightChatBotColors.markdownCitation)
+        assertEquals(Color(ChatBotPalette.MarkdownCitationDark), DarkChatBotColors.markdownCitation)
+    }
+
+    @Test
     fun `text levels stay distinct in both themes`() {
         val lightLevels = setOf(
             ChatBotPalette.TextPrimaryLight,

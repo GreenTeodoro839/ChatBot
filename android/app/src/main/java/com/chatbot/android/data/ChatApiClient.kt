@@ -87,6 +87,9 @@ interface ChatApi {
 
     suspend fun downloadWorkspaceFile(sessionId: String, path: String): ByteArray
 
+    /** 已上传的附件原件（`GET /api/files/:id`）：消息里的文件卡片点了之后下载下来打开。 */
+    suspend fun downloadFile(fileId: String): ByteArray
+
     /** `/api/files/:id` 的完整地址，供 Coil 复用同一个带鉴权的 OkHttpClient。 */
     fun fileUrl(fileId: String): String?
 
@@ -213,6 +216,9 @@ class OkHttpChatApiClient(
             .build()
         return executeBytes(requestBuilder(url).get().build())
     }
+
+    override suspend fun downloadFile(fileId: String): ByteArray =
+        executeBytes(requestBuilder(endpoint(null, "api", "files", fileId)).get().build())
 
     override fun fileUrl(fileId: String): String? =
         runCatching { endpoint(null, "api", "files", fileId).toString() }.getOrNull()

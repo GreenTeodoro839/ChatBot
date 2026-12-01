@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 能分享的路径。只放开确实要交给别的应用的两处缓存目录：
+  camera 是拍照的临时文件（交给相机写入），downloads 是下载后用系统应用打开或分享的工作区文件。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="camera"
+        path="camera/" />
+    <cache-path
+        name="downloads"
+        path="downloads/" />
+    <!-- Android 9 及以下没有公共「下载」目录的写权限，下载的文件放在应用自己的外部目录里 -->
+    <external-files-path
+        name="external_downloads"
+        path="Download/" />
+</paths>

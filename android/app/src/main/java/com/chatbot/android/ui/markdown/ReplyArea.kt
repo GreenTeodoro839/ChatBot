@@ -60,15 +60,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chatbot.android.domain.AssistantMessage
@@ -83,6 +80,7 @@ import com.chatbot.android.domain.Source
 import com.chatbot.android.domain.StepStatus
 import com.chatbot.android.domain.stripCitationMentions
 import com.chatbot.android.domain.stripPartialCitation
+import com.chatbot.android.ui.FlowLayout
 import com.chatbot.android.ui.theme.LocalChatBotColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -379,10 +377,15 @@ private fun SearchRow(step: ReplyStep.Search, isLast: Boolean, context: StepCont
                 SearchStepText.Stopped -> SmallText("搜索已停止")
                 SearchStepText.Failed -> SmallText(SEARCH_FAILED)
                 is SearchStepText.NoResult -> SmallText(searchNoResultLabel(text.deep))
-                is SearchStepText.Results -> SmallText(
-                    text = searchResultsLabel(text.count, text.deep),
-                    tabular = true,
-                )
+                is SearchStepText.Results -> {
+                    SmallText(
+                        text = searchResultsLabel(text.count, text.deep),
+                        tabular = true,
+                    )
+                    // 「已阅读 N 个网页」后面跟着前几个站点的图标，与 Web 的 SearchRow 一致。
+                    Spacer(Modifier.width(6.dp))
+                    SiteThumbnails(sources = step.results)
+                }
             }
         }
     }
@@ -832,55 +835,6 @@ private fun OutputBox(output: String) {
             .collect { max -> if (follow) scroll.scrollTo(max) }
     }
     CodeBox(text = output, scroll = scroll)
-}
-
-/**
- * 从左到右依次排开，放不下就换到下一行，行与行之间留 [lineGap]；
- * 同一行里高度不同的内容垂直居中（对应 Web 的 `flex-wrap: wrap; align-items: center`）。
- */
-@Composable
-private fun FlowLayout(
-    modifier: Modifier = Modifier,
-    lineGap: Dp,
-    content: @Composable () -> Unit,
-) {
-    Layout(content = content, modifier = modifier) { measurables, constraints ->
-        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
-        val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
-        val lineOf = IntArray(placeables.size)
-        val lefts = IntArray(placeables.size)
-        val lineHeights = ArrayList<Int>()
-        var left = 0
-        var lineStart = 0
-        placeables.forEachIndexed { index, placeable ->
-            if (left > 0 && left + placeable.width > width) {
-                lineHeights += placeables.subList(lineStart, index).maxOf { it.height }
-                left = 0
-                lineStart = index
-            }
-            lineOf[index] = lineHeights.size
-            lefts[index] = left
-            left += placeable.width
-        }
-        if (lineStart < placeables.size) {
-            lineHeights += placeables.subList(lineStart, placeables.size).maxOf { it.height }
-        }
-        val lineTops = IntArray(lineHeights.size)
-        for (line in 1 until lineHeights.size) {
-            lineTops[line] = lineTops[line - 1] + lineHeights[line - 1] + lineGap.roundToPx()
-        }
-        val contentWidth = if (constraints.hasBoundedWidth) width else left
-        val height = if (lineHeights.isEmpty()) 0 else lineTops.last() + lineHeights.last()
-        layout(contentWidth, height) {
-            placeables.forEachIndexed { index, placeable ->
-                val line = lineOf[index]
-                placeable.placeRelative(
-                    lefts[index],
-                    lineTops[line] + (lineHeights[line] - placeable.height) / 2,
-                )
-            }
-        }
-    }
 }
 
 /** 步骤之间的细竖线：在图标中心的正下方（x = 8dp），1dp 宽。 */

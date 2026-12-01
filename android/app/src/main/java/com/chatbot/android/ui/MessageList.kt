@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,24 +69,29 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chatbot.android.data.isImageFileName
+import com.chatbot.android.data.resolveMarkdownImageSrc
 import com.chatbot.android.domain.AssistantMessage
 import com.chatbot.android.domain.ChatUiState
+import com.chatbot.android.domain.FileAttachment
 import com.chatbot.android.domain.ReplyAnswer
 import com.chatbot.android.domain.ReplyStopReason
 import com.chatbot.android.domain.Source
+import com.chatbot.android.domain.OutputFile
 import com.chatbot.android.domain.UserMessage
 import com.chatbot.android.domain.describeReply
 import com.chatbot.android.ui.markdown.AssistantReply
 import com.chatbot.android.ui.markdown.MarkdownBlock
 import com.chatbot.android.ui.markdown.MarkdownBlocks
+import com.chatbot.android.ui.markdown.MarkdownImageContext
 import com.chatbot.android.ui.markdown.MarkdownBlockSplitter
 import com.chatbot.android.ui.markdown.MarkdownStyle
 import com.chatbot.android.ui.markdown.ReplyArea
 import com.chatbot.android.ui.markdown.ReplyIcons
 import com.chatbot.android.ui.markdown.ReplyModelCache
+import com.chatbot.android.ui.markdown.SiteThumbnails
 import com.chatbot.android.ui.markdown.StreamingMarkdownSplitter
 import com.chatbot.android.ui.markdown.rememberBodyMarkdownStyle
 import com.chatbot.android.ui.markdown.rememberTypewriterText
@@ -102,6 +109,36 @@ private const val FOLLOW_FRACTION = 0.35f
 
 private val NoticeText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 22.sp)
 private val SummaryText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 24.sp)
+
+/**
+ * 消息里的图片和工作区文件要用到的几样东西，由聊天页提供（它拿着接口客户端）。
+ * 实例保持不变，内容没变的块才能被整体跳过。
+ */
+@Stable
+class MessageFiles(
+    private val baseUrl: String?,
+    private val attachmentUrl: (fileId: String) -> String?,
+    private val workspaceFileUrl: (sessionId: String, path: String) -> String?,
+    val onOpenImage: (model: Any, name: String) -> Unit,
+    val onOpenWorkspaceFile: (sessionId: String, file: OutputFile) -> Unit,
+    val onOpenAttachmentFile: (file: FileAttachment) -> Unit,
+) {
+    /** 用户消息里附件（`/api/files/:id`）的地址。 */
+    fun attachment(fileId: String): String? = attachmentUrl(fileId)
+
+    /** 这一轮产出文件（`/api/workspaces/:sessionId/file`）的地址；没有会话时为 null。 */
+    fun workspaceFile(sessionId: String?, path: String): String? =
+        if (sessionId == null) null else workspaceFileUrl(sessionId, path)
+
+    /** 正文里 Markdown 图片地址的解析；没有会话时工作区图片解析不出来。 */
+    fun imageResolver(sessionId: String?): (src: String) -> String? = { src ->
+        if (sessionId == null) {
+            null
+        } else {
+            resolveMarkdownImageSrc(src, sessionId, baseUrl, workspaceFileUrl)
+        }
+    }
+}
 
 /** 要打开的来源列表；[focusIndex] 是从正文角标点进来时对应的那一条。 */
 private data class SourcesRequest(val sources: List<Source>, val focusIndex: Int?)
@@ -128,6 +165,10 @@ private data class BottomGap(
  * 正文里表格的「放大查看」把表格交给 [onPreviewTable]，由外层全屏显示；
  * 一并交出去的回调在点预览里的引用角标时打开来源列表。
  *
+ * 图片和工作区文件走 [files]：用户附件、回复里的图片点开全屏预览，消息里的文件卡片点了下载并打开；
+ * [downloading] 里是正在下载的文件（产出文件按路径，附件按 [attachmentDownloadKey]）。不传 [files] 时
+ * 图片不加载、文件点了没反应。
+ *
  * 自动贴底只在用户没有主动上滑时生效，一旦用户拖动查看历史就立刻让出手指，
  * 直到滑回底部或点「回到底部」。贴底不是每帧跳到底，而是每帧追上差距的 35%，
  * 新的内容长出来时列表平滑地跟着走。
@@ -138,6 +179,8 @@ fun MessageList(
     onCopied: (String) -> Unit,
     modifier: Modifier = Modifier,
     onPreviewTable: (MarkdownBlock.Table, onCitationClick: (Int) -> Unit) -> Unit = { _, _ -> },
+    files: MessageFiles? = null,
+    downloading: Set<String> = emptySet(),
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -153,6 +196,11 @@ fun MessageList(
         { sources, focusIndex -> sourcesRequest = SourcesRequest(sources, focusIndex) }
     }
     val openUrl: (String) -> Unit = remember(context) { { url -> openInBrowser(context, url) } }
+    val sessionId = state.activeSessionId
+    // 生成中的正文不解析图片（Web 也是等这一段写完再加载），所以这里只在定稿的回复里用。
+    val images = remember(files, sessionId) {
+        files?.let { MarkdownImageContext(resolve = it.imageResolver(sessionId), onOpen = it.onOpenImage) }
+    }
 
     val nestedScroll = remember {
         object : NestedScrollConnection {
@@ -260,7 +308,14 @@ fun MessageList(
                 state.messages.forEach { message ->
                     when (message) {
                         is UserMessage -> item(key = message.id, contentType = "user") {
-                            UserMessageItem(message = message, onCopied = onCopied)
+                            UserMessageItem(
+                                message = message,
+                                onCopied = onCopied,
+                                fileUrl = files?.let { holder -> { fileId -> holder.attachment(fileId) } },
+                                onOpenImage = files?.onOpenImage,
+                                onOpenFile = files?.onOpenAttachmentFile,
+                                downloading = downloading,
+                            )
                         }
 
                         is AssistantMessage -> {
@@ -270,10 +325,14 @@ fun MessageList(
                                 AssistantMessageItem(
                                     reply = reply,
                                     streaming = streaming,
+                                    sessionId = sessionId,
                                     onCopied = onCopied,
                                     onOpenSources = openSources,
                                     onOpenUrl = openUrl,
                                     onPreviewTable = onPreviewTable,
+                                    images = images,
+                                    files = files,
+                                    downloading = downloading,
                                 )
                             }
                         }
@@ -319,17 +378,21 @@ private class JumpMarker {
 }
 
 /**
- * 一条助手回复：过程时间线、正文、提示、搜索汇总与操作行，
+ * 一条助手回复：过程时间线、正文、提示、本轮产出的文件、搜索汇总与操作行，
  * 与 Web 的 `AssistantMessage.tsx` 一一对应。
  */
 @Composable
 private fun AssistantMessageItem(
     reply: AssistantReply,
     streaming: Boolean,
+    sessionId: String?,
     onCopied: (String) -> Unit,
     onOpenSources: (List<Source>, Int?) -> Unit,
     onOpenUrl: (String) -> Unit,
     onPreviewTable: (MarkdownBlock.Table, onCitationClick: (Int) -> Unit) -> Unit,
+    images: MarkdownImageContext?,
+    files: MessageFiles?,
+    downloading: Set<String>,
     modifier: Modifier = Modifier,
 ) {
     val message = reply.message
@@ -356,6 +419,9 @@ private fun AssistantMessageItem(
     val copyText = remember(message, notice) {
         listOfNotNull(answer?.text, template?.text).joinToString("\n\n").ifEmpty { notice?.text.orEmpty() }
     }
+    // 回调保持同一个实例：产出文件的地址只随会话变，下载进度由调用方按路径查。
+    val workspaceFileUrl = remember(files, sessionId) { { path: String -> files?.workspaceFile(sessionId, path) } }
+    val outputFiles = message.files.orEmpty()
 
     Column(
         modifier = modifier
@@ -390,6 +456,7 @@ private fun AssistantMessageItem(
                     sources = view.sources,
                     onOpenSources = onOpenSources,
                     onPreviewTable = openTable,
+                    images = images,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
@@ -410,10 +477,21 @@ private fun AssistantMessageItem(
         if (errorNotice != null) {
             Notice(text = errorNotice.text, modifier = Modifier.padding(top = 8.dp))
         }
+        // 本轮产出的工作区文件排在提示之后、搜索汇总之前，与 Web 一致。
+        if (outputFiles.isNotEmpty()) {
+            WorkspaceFilesSection(
+                files = outputFiles,
+                workspaceFileUrl = if (sessionId == null) null else workspaceFileUrl,
+                downloading = downloading,
+                onOpenImage = { model, name -> files?.onOpenImage(model, name) },
+                onOpenFile = { file -> sessionId?.let { files?.onOpenWorkspaceFile(it, file) } },
+            )
+        }
         if (!streaming && !refused && view.searchResults.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
             SearchSummary(
                 count = view.searchResults.size,
+                sources = view.searchResults,
                 onClick = { onOpenSources(view.searchResults, null) },
             )
         }
@@ -455,7 +533,7 @@ private fun StreamingAnswer(
     )
 }
 
-/** 已经定稿的正文。[onPreviewTable] 为 null 时表格没有「放大查看」。 */
+/** 已经定稿的正文。[onPreviewTable] 为 null 时表格没有「放大查看」，[images] 为 null 时图片只列出地址。 */
 @Composable
 private fun StaticMarkdown(
     blocks: List<MarkdownBlock>,
@@ -464,6 +542,7 @@ private fun StaticMarkdown(
     onOpenSources: (List<Source>, Int?) -> Unit,
     modifier: Modifier = Modifier,
     onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
+    images: MarkdownImageContext? = null,
 ) {
     MarkdownBlocks(
         blocks = blocks,
@@ -472,6 +551,7 @@ private fun StaticMarkdown(
         onCitationClick = remember(sources, onOpenSources) { citationClick(sources, onOpenSources) },
         modifier = modifier,
         onPreviewTable = onPreviewTable,
+        images = images,
     )
 }
 
@@ -537,9 +617,9 @@ private fun Notice(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** 回答下方的搜索汇总：「已阅读 N 个网页」，点开是来源列表。 */
+/** 回答下方的搜索汇总：搜索图标、前几个站点的图标和「N 个网页」，点开是来源列表（Web 的 `.summary`）。 */
 @Composable
-private fun SearchSummary(count: Int, onClick: () -> Unit) {
+private fun SearchSummary(count: Int, sources: List<Source>, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val chatColors = LocalChatBotColors.current
     val shape = RoundedCornerShape(100.dp)
@@ -561,6 +641,8 @@ private fun SearchSummary(count: Int, onClick: () -> Unit) {
                 modifier = Modifier.size(14.dp),
                 tint = scheme.onSurfaceVariant,
             )
+            Spacer(Modifier.width(6.dp))
+            SiteThumbnails(sources = sources)
             Spacer(Modifier.width(6.dp))
             Text(
                 text = if (count == 1) "1 个网页" else "$count 个网页",
@@ -595,12 +677,25 @@ private fun CopyAction(onClick: () -> Unit) {
     }
 }
 
-/** 用户消息：靠右的圆角气泡，长按复制。 */
+/** 消息里图片的边长（Web 的 `--message-file-image-size`）：纯图片 120，与文件混排时 64。 */
+private val USER_IMAGE_SIZE = 120.dp
+private val USER_IMAGE_SIZE_MIXED = 64.dp
+private val USER_IMAGE_SHAPE = RoundedCornerShape(14.dp)
+private val USER_MESSAGE_FILE_GAP = 10.dp
+
+/**
+ * 用户消息：靠右的圆角气泡，长按复制。有附件时先在气泡上方靠右排开图片和文件卡片，
+ * 间距 10dp、底边对齐（Web 的 `UserMessage.module.css`）；没有文字时不画气泡。
+ */
 @Composable
 private fun UserMessageItem(
     message: UserMessage,
     onCopied: (String) -> Unit,
     modifier: Modifier = Modifier,
+    fileUrl: ((fileId: String) -> String?)? = null,
+    onOpenImage: ((model: Any, name: String) -> Unit)? = null,
+    onOpenFile: ((file: FileAttachment) -> Unit)? = null,
+    downloading: Set<String> = emptySet(),
 ) {
     val context = LocalContext.current
     val chatColors = LocalChatBotColors.current
@@ -610,28 +705,92 @@ private fun UserMessageItem(
             .padding(horizontal = 16.dp),
     ) {
         val maxBubbleWidth = maxWidth - 68.dp
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalAlignment = Alignment.End,
         ) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = chatColors.bubble,
-                modifier = Modifier.widthIn(max = maxBubbleWidth),
-            ) {
-                Text(
-                    text = message.content,
+            if (message.files.isNotEmpty()) {
+                UserFiles(
+                    files = message.files,
+                    fileUrl = fileUrl,
+                    onOpenImage = onOpenImage,
+                    onOpenFile = onOpenFile,
+                    downloading = downloading,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            if (message.content.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = chatColors.bubble,
+                    modifier = Modifier.widthIn(max = maxBubbleWidth),
+                ) {
+                    Text(
+                        text = message.content,
+                        modifier = Modifier
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    copyToClipboard(context, message.content)
+                                    onCopied("已复制")
+                                },
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** [downloading] 里用来标记一个正在下载的附件卡片，与产出文件的路径区分开。 */
+internal fun attachmentDownloadKey(fileId: String): String = "attachment/$fileId"
+
+/**
+ * 用户消息里的附件（Web 的 `MessageFile.tsx`）：图片是缩略图，点了全屏预览；
+ * 文件是名字和大小的卡片，点了下载并用系统应用打开（Web 上它是指向原件的链接）。
+ */
+@Composable
+private fun UserFiles(
+    files: List<FileAttachment>,
+    fileUrl: ((fileId: String) -> String?)?,
+    onOpenImage: ((model: Any, name: String) -> Unit)?,
+    onOpenFile: ((file: FileAttachment) -> Unit)?,
+    downloading: Set<String> = emptySet(),
+) {
+    val chatColors = LocalChatBotColors.current
+    val imageSide = if (files.any { !isImageFileName(it.name) }) USER_IMAGE_SIZE_MIXED else USER_IMAGE_SIZE
+    FlowLayout(
+        modifier = Modifier.fillMaxWidth(),
+        lineGap = USER_MESSAGE_FILE_GAP,
+        itemSpacing = USER_MESSAGE_FILE_GAP,
+        lineAlignment = Alignment.End,
+        itemAlignment = Alignment.Bottom,
+    ) {
+        files.forEach { file ->
+            if (isImageFileName(file.name)) {
+                val url = fileUrl?.invoke(file.id)
+                ChatImage(
+                    model = url,
+                    contentDescription = file.name,
                     modifier = Modifier
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                copyToClipboard(context, message.content)
-                                onCopied("已复制")
-                            },
-                        )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                        .size(imageSide)
+                        .clip(USER_IMAGE_SHAPE)
+                        .background(chatColors.skeleton)
+                        .border(1.dp, chatColors.borderL2, USER_IMAGE_SHAPE)
+                        .clickable(enabled = url != null && onOpenImage != null) {
+                            if (url != null) onOpenImage?.invoke(url, file.name)
+                        },
+                )
+            } else {
+                FileCard(
+                    name = file.name,
+                    size = file.size,
+                    modifier = Modifier.width(240.dp),
+                    downloading = attachmentDownloadKey(file.id) in downloading,
+                    onClick = onOpenFile?.let { open -> { open(file) } },
                 )
             }
         }

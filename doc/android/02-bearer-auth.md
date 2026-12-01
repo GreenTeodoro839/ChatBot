@@ -68,9 +68,9 @@ export type LoginTokenResponse = {
 ## Android 端令牌处理
 
 - 令牌存入由 Android Keystore 保护的本地加密存储，**绝不写入日志、崩溃栈或导出的文本**。
-- `OkHttpClient` 挂载 `AuthInterceptor`：当 `token != null` 时写入 `Authorization: Bearer <token>`。
+- `OkHttpClient` 挂载 `AuthInterceptor`：当 `token != null` 时，只给发往所配置服务器（协议、主机、端口一致）的请求写入 `Authorization: Bearer <token>`，`/api/auth/login` 除外。站点图标、正文外链图片这类第三方地址走同一个客户端，但不带令牌。
 - 图片加载（Coil 加载 `/api/files/:id` 和 `/api/workspaces/:sessionId/file`）与 SSE 客户端（`POST /api/chat`、`GET /api/sessions/:id/stream`）复用同一个带拦截器的 `OkHttpClient`。
-- 任一接口返回 HTTP 401 时，清除本地令牌并引导用户重新输入口令（不清除已配置好的服务器地址）。
+- 本服务器的接口（`/api/status`、`/api/auth/login` 除外）返回 HTTP 401 时，清除本地令牌并引导用户重新输入口令（不清除已配置好的服务器地址）；第三方地址的 401 不算。
 - 临近过期（例如剩余不足 7 天且应用在前台）或返回 401 时提示重新登录；若后端未设口令（`authRequired: false`），跳过登录页直接进入会话。
 
 ## 验证项
@@ -82,3 +82,5 @@ export type LoginTokenResponse = {
 3. 携带有效 Bearer Token 可正常访问 `GET /api/status`（`loggedIn: true`）、`GET /api/models`、`GET /api/sessions`、`POST /api/chat`（SSE）、`GET /api/files/:id`、`GET /api/workspaces/:sessionId/file`。
 4. 伪造、篡改或过期的 Bearer Token 返回 `401`；口令错误照常触发限速返回 `429`。
 5. 未配口令时 `mode: 'bearer'` 返回 `{ token: null, expiresAt: null }`，不带头也能正常调用全部接口。
+
+Android 端在 `android/app/src/test/java/com/chatbot/android/data/AuthInterceptorTest.kt` 里证明：第三方地址（如 `https://www.google.com/s2/favicons`）永远收不到 Bearer 头，被重定向到别的源时不转发，它们的 401 也不会触发登出。

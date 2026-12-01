@@ -43,7 +43,13 @@ class ChatApiClientTest {
         server = TestHttpServer()
         configStore = ServerConfigStore(FakePreferencesDataStore(), FakeSecretCipher())
         client = OkHttpClient.Builder()
-            .addInterceptor(AuthInterceptor({ configStore.current.token }, {}))
+            .addInterceptor(
+                AuthInterceptor(
+                    tokenProvider = { configStore.current.token },
+                    onUnauthorized = {},
+                    baseUrlProvider = { configStore.current.baseUrl },
+                ),
+            )
             .build()
         api = OkHttpChatApiClient(configStore, client)
         runBlocking {
@@ -361,6 +367,23 @@ class ChatApiClientTest {
         val bytes = api.downloadWorkspaceFile("s1", "charts/plot.png")
 
         assertEquals("charts/plot.png", requestedPath)
+        assertEquals("file-bytes", bytes.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `downloadFile requests the attachment with the bearer token`() = runBlocking {
+        var authorization: String? = null
+        var method: String? = null
+        server.handle("/api/files/f1") { exchange ->
+            authorization = exchange.header("Authorization")
+            method = exchange.method
+            exchange.respondJson(200, "file-bytes")
+        }
+
+        val bytes = api.downloadFile("f1")
+
+        assertEquals("GET", method)
+        assertEquals("Bearer tok", authorization)
         assertEquals("file-bytes", bytes.toString(Charsets.UTF_8))
     }
 

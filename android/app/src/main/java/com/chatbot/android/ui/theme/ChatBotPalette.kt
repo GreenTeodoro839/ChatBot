@@ -64,6 +64,17 @@ object ChatBotPalette {
     const val InteractiveHoverDark: Long = 0x14FFFFFF // rgba(255, 255, 255, 0.08)
     const val InteractiveActiveDark: Long = 0x24FFFFFF // rgba(255, 255, 255, 0.14)
 
+    // Attachments: file cards, upload thumbnails, remove buttons and site icons
+    const val SkeletonLight: Long = 0x0A000000 // --dsw-alias-bg-skeleton rgba(0, 0, 0, 0.04)
+    const val SkeletonDark: Long = 0x14FFFFFF // --dsw-alias-bg-skeleton rgba(255, 255, 255, 0.08)
+    const val ContrastFillLight: Long = 0xFF61666B // --dsw-alias-button-contrast-fill (neutral-bluish-700)
+    const val ContrastFillDark: Long = 0xFFF9FAFB // --dsw-alias-button-contrast-fill (neutral-bluish-50)
+    const val LabelInvertedLight: Long = 0xFFFFFFFF // --dsw-alias-label-primary-inverted (neutral-bluish-00)
+    const val LabelInvertedDark: Long = 0xFF353638 // --dsw-alias-label-primary-inverted (neutral-bluish-800)
+    const val LabelForeground: Long = 0xFFFFFFFF // --dsw-alias-label-primary-foreground (neutral-bluish-00)
+    const val MarkdownCitationLight: Long = 0xFFEBEEF2 // --dsw-alias-markdown-citation (neutral-bluish-100)
+    const val MarkdownCitationDark: Long = 0xFF353638 // --dsw-alias-markdown-citation (neutral-bluish-800)
+
     // States and extra neutral steps used by the Material 3 scheme
     const val ErrorLight: Long = 0xFFEC1313 // static-red-600
     const val ErrorDark: Long = 0xFFF25A5A // static-red-400

@@ -159,6 +159,8 @@ private class Parser(
                 is MarkdownBlock.OrderedList,
                 is MarkdownBlock.Table
                 -> !lastLineBlank
+                // 独占一行的图片换行之后就定了。
+                is MarkdownBlock.Image -> false
                 is MarkdownBlock.Heading -> false
                 MarkdownBlock.ThematicBreak -> false
             }
@@ -281,6 +283,13 @@ private class Parser(
                     i++
                 }
                 blocks.add(MarkdownBlock.OrderedList(start, items, closed = true))
+                continue
+            }
+
+            val image = matchImageLine(line)
+            if (image != null) {
+                blocks.add(MarkdownBlock.Image(image.alt, image.src, closed = true))
+                i++
                 continue
             }
 
@@ -413,6 +422,8 @@ private class Parser(
 
             is MarkdownBlock.Heading -> blocks.add(provisionalBlock(partial))
 
+            is MarkdownBlock.Image -> blocks.add(provisionalBlock(partial))
+
             MarkdownBlock.ThematicBreak -> blocks.add(provisionalBlock(partial))
         }
     }
@@ -427,6 +438,7 @@ private fun withClosed(block: MarkdownBlock, closed: Boolean): MarkdownBlock = w
     is MarkdownBlock.BlockQuote -> block.copy(closed = closed)
     is MarkdownBlock.BulletList -> block.copy(closed = closed)
     is MarkdownBlock.OrderedList -> block.copy(closed = closed)
+    is MarkdownBlock.Image -> block.copy(closed = closed)
     MarkdownBlock.ThematicBreak -> block
 }
 
@@ -439,6 +451,8 @@ private class FenceInfo(val marker: Char, val length: Int, val language: String?
 private class HeadingInfo(val level: Int, val text: String)
 
 private class OrderedItemInfo(val number: Int, val text: String)
+
+internal class ImageInfo(val alt: String, val src: String)
 
 private val FENCE_OPEN = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 private val HEADING = Regex("^ {0,3}(#{1,6})(?:[ \\t]+(.*?))?[ \\t]*$")
@@ -513,7 +527,8 @@ private fun startsNewBlock(line: String): Boolean =
  * [complete] 为 false 时是流式末尾还没写完的半行，只收字符已经足够、后续追加内容不会改变
  * 块类型的写法（` ``` `、`# `、`> `、`- `、`1. `、`\[`）。主题分隔线 `---` 不在内，因为它
  * 随时可能变成 `---x` 这样的正文；`$$` 开头的也不在内，因为 `$$ E = mc^2 $$` 后面再跟几个字
- * 就成了段落里的一行，要等这一行换行之后才能定。
+ * 就成了段落里的一行，要等这一行换行之后才能定。独占一行的图片也是这样：`![a](b.png)` 后面
+ * 再跟几个字就成了段落里的一行，所以半行不把它当成新块的开头。
  */
 private fun isBlockStart(line: String, complete: Boolean): Boolean =
     matchFence(line) != null ||
@@ -521,9 +536,76 @@ private fun isBlockStart(line: String, complete: Boolean): Boolean =
         matchHeading(line, requireSpace = true) != null ||
         matchBulletItem(line) != null ||
         matchOrderedItem(line) != null ||
+        (complete && matchImageLine(line) != null) ||
         (if (complete) matchMathOpen(line) != null else isSettledMathStart(line))
 
+/**
+ * 这一整行只有一张图片（`![alt](src)`，可以带标题）时返回它的说明和地址。
+ * 地址两边的尖括号去掉、标题丢掉；CommonMark 规定不带尖括号的地址里不能有空白。
+ */
+internal fun matchImageLine(line: String): ImageInfo? {
+    val text = line.trimEnd()
+    var start = 0
+    while (start < 4 && start < text.length && text[start] == ' ') start++
+    if (start > 3 || !text.startsWith("![", start)) return null
+    val altEnd = closingBracket(text, start + 2, '[', ']') ?: return null
+    val openParen = altEnd + 1
+    if (openParen >= text.length || text[openParen] != '(') return null
+    val closeParen = closingBracket(text, openParen + 1, '(', ')') ?: return null
+    // 右括号后面不能再有字，否则这一行不是只有一张图片。
+    if (text.substring(closeParen + 1).isNotBlank()) return null
+    // 括号里是「地址 可选的标题」。地址可以用尖括号包起来（里面允许空白），不包时到第一个空白为止。
+    val inner = text.substring(openParen + 1, closeParen).trim()
+    val source: String
+    val title: String
+    if (inner.startsWith("<")) {
+        val close = inner.indexOf('>')
+        if (close == -1) return null
+        source = inner.substring(1, close)
+        title = inner.substring(close + 1).trim()
+        if (source.isEmpty() || source.any { it == '<' || it == '>' }) return null
+    } else {
+        val space = inner.indexOfFirst { it == ' ' || it == '\t' }
+        source = if (space == -1) inner else inner.substring(0, space)
+        title = if (space == -1) "" else inner.substring(space).trim()
+    }
+    if (source.isEmpty()) return null
+    if (title.isNotEmpty()) {
+        val validTitle = (title.first() == '"' && title.last() == '"') ||
+            (title.first() == '\'' && title.last() == '\'') ||
+            (title.first() == '(' && title.last() == ')')
+        if (title.length < 2 || !validTitle) return null
+    }
+    return ImageInfo(alt = text.substring(start + 2, altEnd), src = source)
+}
+
+/** 从 [from] 起找到与 [open] 配对的那一个 [close] 的下标；转义的字符和嵌套的同名括号都跳过。 */
+private fun closingBracket(text: String, from: Int, open: Char, close: Char): Int? {
+    var depth = 0
+    var index = from
+    while (index < text.length) {
+        when (text[index]) {
+            '\\' -> index += 2
+            open -> {
+                depth++
+                index++
+            }
+
+            close -> {
+                if (depth == 0) return index
+                depth--
+                index++
+            }
+
+            else -> index++
+        }
+    }
+    return null
+}
+
 private fun provisionalBlock(line: String): MarkdownBlock {
+    // 写完的图片写法先按图片显示；这一行后面再跟字时会改回段落，所以它还没闭合。
+    matchImageLine(line)?.let { return MarkdownBlock.Image(it.alt, it.src, closed = false) }
     matchFence(line)?.let { return MarkdownBlock.CodeBlock(it.language, "", closed = false) }
     // 半行公式一律先当没闭合的公式显示；它后面再跟字变成段落时，这个块还没闭合，可以改。
     matchMathOpen(line)?.let { return MarkdownBlock.MathBlock(it.latex, closed = false) }

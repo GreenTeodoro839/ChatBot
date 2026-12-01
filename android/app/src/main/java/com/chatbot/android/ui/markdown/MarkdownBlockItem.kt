@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,19 +50,29 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.chatbot.android.ui.theme.LocalChatBotColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -178,8 +188,24 @@ fun rememberProcessMarkdownStyle(): MarkdownStyle {
 // ---------------------------------------------------------------------------
 
 /**
+ * 正文里的 Markdown 图片怎么显示（Web 的 `ImageAsLink`）。
+ *
+ * [resolve] 把地址换成能加载的地址（工作区文件换成下载接口的地址，http / https 原样），
+ * 不该显示成图片的（data: 等）返回 null，只列出地址。[onOpen] 在点了图片时打开大图预览。
+ *
+ * 为 null 时不加载图片：过程文字里的图片，以及生成中的正文（Web 也是等这一段写完再加载，
+ * 免得去取一个还没写完的文件）。
+ */
+@Immutable
+class MarkdownImageContext(
+    val resolve: (src: String) -> String?,
+    val onOpen: (url: String, name: String) -> Unit,
+)
+
+/**
  * 把一批顶层块从上到下排开，块间距取自 [style]。
- * [onPreviewTable] 不为 null 时表格右上角有「放大查看」，点了把这张表格交给它。
+ * [onPreviewTable] 不为 null 时表格右上角有「放大查看」，点了把这张表格交给它；
+ * [images] 不为 null 时独占一行的图片直接显示出来。
  */
 @Composable
 fun MarkdownBlocks(
@@ -189,13 +215,21 @@ fun MarkdownBlocks(
     onCitationClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
     onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
+    images: MarkdownImageContext? = null,
 ) {
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(style.blockSpacing),
     ) {
         for (block in blocks) {
-            MarkdownBlockView(block, style, textColor, onCitationClick, onPreviewTable = onPreviewTable)
+            MarkdownBlockView(
+                block,
+                style,
+                textColor,
+                onCitationClick,
+                onPreviewTable = onPreviewTable,
+                images = images,
+            )
         }
     }
 }
@@ -213,6 +247,7 @@ fun MarkdownBlockView(
     onCitationClick: (Int) -> Unit,
     modifier: Modifier = Modifier,
     onPreviewTable: ((MarkdownBlock.Table) -> Unit)? = null,
+    images: MarkdownImageContext? = null,
 ) {
     when (block) {
         is MarkdownBlock.Paragraph ->
@@ -240,6 +275,8 @@ fun MarkdownBlockView(
         is MarkdownBlock.MathBlock -> MathBlockView(block, style, textColor, modifier)
 
         is MarkdownBlock.Table -> TableBlockView(block, style, textColor, onCitationClick, onPreviewTable, modifier)
+
+        is MarkdownBlock.Image -> ImageBlockView(block, images, style, textColor, modifier)
 
         is MarkdownBlock.BlockQuote -> MarkdownText(
             text = block.text,
@@ -277,6 +314,112 @@ fun MarkdownBlockView(
         )
     }
 }
+
+/** 正文里图片的最高高度；再高的图（长截图）缩到这个高度以内。 */
+private val MARKDOWN_IMAGE_MAX_HEIGHT = 400.dp
+
+/** 图片尺寸知道之前先占一块这么高的骨架。 */
+private val MARKDOWN_IMAGE_PLACEHOLDER_HEIGHT = 160.dp
+
+/** 正文里图片的圆角。 */
+private val MARKDOWN_IMAGE_SHAPE = RoundedCornerShape(12.dp)
+
+/**
+ * 独占一行的工作区图片：直接显示，点了在页内预览（Web 的 `MarkdownImage`）。
+ *
+ * 图片不超过正文宽度，也不超过 [MARKDOWN_IMAGE_MAX_HEIGHT]；比这两者都小的图片按原来的像素数显示，
+ * 不放大。解不出来的时候退回一个指向地址的链接。
+ */
+@Composable
+private fun ImageBlockView(
+    block: MarkdownBlock.Image,
+    images: MarkdownImageContext?,
+    style: MarkdownStyle,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val url = images?.let { remember(it, block.src) { it.resolve(block.src) } }
+    var intrinsic by remember(url) { mutableStateOf<Size?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+    if (images == null || url == null || failed) {
+        ImageSourceLink(src = block.src, style = style, textColor = textColor, modifier = modifier)
+        return
+    }
+
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val chatColors = LocalChatBotColors.current
+    val maxHeight = MARKDOWN_IMAGE_MAX_HEIGHT
+    BoxWithConstraints(modifier = modifier) {
+        val maxHeightPx = with(density) { maxHeight.roundToPx() }
+        val requestWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else maxHeightPx
+    // 预览顶栏里的名字：有说明用说明，没有就用地址的最后一段。
+    val displayName = block.alt.ifEmpty { block.src.substringAfterLast('/').substringBefore('?').ifEmpty { block.src } }
+        // 解码目标固定成「正文宽 × 最高高度」，不跟着占位块的尺寸变：长图不会被先按占位高度解小一次。
+        val request = remember(url, requestWidth, maxHeightPx) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(requestWidth, maxHeightPx)
+                .precision(Precision.INEXACT)
+                .crossfade(true)
+                .build()
+        }
+        val sized = intrinsic?.let { size ->
+            with(density) {
+                val width = size.width.toDp()
+                val height = size.height.toDp()
+                val factor = minOf(1f, maxWidth / width, maxHeight / height)
+                Modifier.size(width * factor, height * factor)
+            }
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = block.alt.ifEmpty { null },
+            onSuccess = { intrinsic = it.painter.intrinsicSize },
+            onError = { failed = true },
+            modifier = (sized ?: Modifier.fillMaxWidth().height(MARKDOWN_IMAGE_PLACEHOLDER_HEIGHT))
+                .clip(MARKDOWN_IMAGE_SHAPE)
+                .background(chatColors.skeleton)
+                .clickable { images.onOpen(url, displayName) },
+            contentScale = ContentScale.FillBounds,
+        )
+    }
+}
+
+/** 画不了图的时候只给一个指向图片地址的链接（Web 的 `ImageUrlLink`）；不是 http / https 地址时只有文字。 */
+@Composable
+private fun ImageSourceLink(
+    src: String,
+    style: MarkdownStyle,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val linkColor = scheme.primary
+    val text = remember(src, linkColor) {
+        val web = src.startsWith("http://", ignoreCase = true) || src.startsWith("https://", ignoreCase = true)
+        if (web) {
+            // 与行内解析里的链接同一种写法：整段地址是一个可点的链接。
+            buildAnnotatedString {
+                withLink(LinkAnnotation.Url(src, linkStyle(linkColor))) { append(src) }
+            }
+        } else {
+            AnnotatedString(src)
+        }
+    }
+    Text(
+        text = text,
+        modifier = modifier.fillMaxWidth(),
+        style = style.body,
+        color = textColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** 正文里链接的样式：品牌蓝加下划线，与行内解析里的链接一致。 */
+private fun linkStyle(color: Color): TextLinkStyles =
+    TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.Underline))
 
 /** 一行文字的度量（像素）：[ascent] 是行顶到基线的距离，[descent] 是基线到行底的距离。 */
 internal class LineMetrics(val ascent: Float, val descent: Float) {

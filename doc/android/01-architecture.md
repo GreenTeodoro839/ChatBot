@@ -47,7 +47,7 @@ ChatBot/
 ### 1. `data/`（网络与持久化）
 
 - **`ServerConfigStore`**：保存当前服务器 `baseUrl`（如 `https://chat.example.com` 或内网/Tailscale 地址）、`token`（加密存储）、用户偏好（选中模型、思考档位、联网开关、主题模式）。
-- **`AuthInterceptor`**：对除 `/api/status`、`/api/auth/login` 外的请求自动附加 `Authorization: Bearer <token>`；遇到 401 时触发统一未登录状态回调，回到登录/配置页。
+- **`AuthInterceptor`**：只给发往当前服务器的请求（协议、主机、端口都与 `baseUrl` 一致）自动附加 `Authorization: Bearer <token>`，`/api/auth/login` 除外。Coil 用同一个 `OkHttpClient` 加载站点图标、正文外链图片，这些第三方请求原样发出，不带令牌。本服务器的接口遇到 401 时触发统一未登录状态回调，回到登录/配置页（`/api/status`、`/api/auth/login` 自己的 401 除外）。
 - **`ChatApiClient`**：封装 `GET /api/status`、`POST /api/auth/login`、`GET /api/models`、`GET /api/sessions`、`GET /api/sessions/:id`、`POST /api/sessions/:id/select`、`PATCH /api/sessions/:id`、`DELETE /api/sessions/:id`、`PUT /api/files/:id`、`POST /api/chat/:turnId/stop`、`/api/memory/*` 以及两条 SSE 流（`POST /api/chat` 与 `GET /api/sessions/:id/stream`）。
 - **`SessionCacheDao`（Room）**：
   - `session_summaries` 表：缓存会话列表元数据（id、title、createdAt、updatedAt）。

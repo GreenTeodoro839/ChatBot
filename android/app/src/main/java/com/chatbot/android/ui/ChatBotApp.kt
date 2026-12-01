@@ -37,6 +37,7 @@ fun ChatBotApp(container: AppContainer) {
 
             AuthGateState.Ready -> ChatScreen(
                 controller = container.controller,
+                api = container.api,
                 baseUrl = config.baseUrl,
                 themeMode = config.themeMode,
                 onThemeModeChange = container::setThemeMode,

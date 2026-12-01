@@ -34,6 +34,16 @@ data class ChatBotColors(
     val loginInput: Color,
     /** 可点击的行按下时的背景。 */
     val pressHighlight: Color,
+    /** 图片和缩略图加载前的底色。 */
+    val skeleton: Color,
+    /** 缩略图右上角删除按钮的底色。 */
+    val contrastFill: Color,
+    /** 删除按钮里的图标色。 */
+    val labelInverted: Color,
+    /** 红底按钮上的图标色。 */
+    val labelForeground: Color,
+    /** 站点图标的底色。 */
+    val markdownCitation: Color,
 )
 
 val LightChatBotColors = ChatBotColors(
@@ -53,6 +63,11 @@ val LightChatBotColors = ChatBotColors(
     codeBlockBanner = Color(ChatBotPalette.CodeBlockBannerLight),
     loginInput = Color(ChatBotPalette.LoginInputLight),
     pressHighlight = Color(ChatBotPalette.InteractiveHoverLight),
+    skeleton = Color(ChatBotPalette.SkeletonLight),
+    contrastFill = Color(ChatBotPalette.ContrastFillLight),
+    labelInverted = Color(ChatBotPalette.LabelInvertedLight),
+    labelForeground = Color(ChatBotPalette.LabelForeground),
+    markdownCitation = Color(ChatBotPalette.MarkdownCitationLight),
 )
 
 val DarkChatBotColors = ChatBotColors(
@@ -72,6 +87,11 @@ val DarkChatBotColors = ChatBotColors(
     codeBlockBanner = Color(ChatBotPalette.CodeBlockBannerDark),
     loginInput = Color(ChatBotPalette.LoginInputDark),
     pressHighlight = Color(ChatBotPalette.InteractiveHoverDark),
+    skeleton = Color(ChatBotPalette.SkeletonDark),
+    contrastFill = Color(ChatBotPalette.ContrastFillDark),
+    labelInverted = Color(ChatBotPalette.LabelInvertedDark),
+    labelForeground = Color(ChatBotPalette.LabelForeground),
+    markdownCitation = Color(ChatBotPalette.MarkdownCitationDark),
 )
 
 val LocalChatBotColors = staticCompositionLocalOf { LightChatBotColors }

@@ -15,6 +15,17 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ChatBot">
 
+        <!-- 拍照的临时文件，以及下载后交给系统应用打开或分享的文件；路径范围见 res/xml/file_paths.xml -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -21,7 +21,8 @@ sealed interface AttachmentUploadState {
 
 /**
  * 还没发送的附件。[id] 同时是上传到 `/api/files/:id` 的文件 id；
- * [localPreviewPath] 指向端侧压缩后的图片，供界面直接预览。
+ * [localPreviewPath] 是端侧准备好的本地文件：图片压缩后就是它，界面直接拿它预览；
+ * 非图片附件也记着它，附件从草稿里删掉时把这个文件清掉。
  */
 data class DraftAttachment(
     val id: String,

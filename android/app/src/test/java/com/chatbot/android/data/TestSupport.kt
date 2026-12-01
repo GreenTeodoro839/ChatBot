@@ -175,6 +175,12 @@ class TestExchange(
         output.flush()
     }
 
+    /** 302 到另一个地址，由客户端决定跟不跟、带不带请求头。 */
+    fun respondRedirect(location: String) {
+        writeHead(302, mapOf("Location" to location, "Content-Length" to "0"))
+        output.flush()
+    }
+
     /** 依次写出 SSE 帧后由调用方关闭连接，客户端看到的是正常 EOF。 */
     fun respondSse(frames: List<String>) {
         beginSse()
@@ -208,6 +214,7 @@ class TestExchange(
         val reason = when (status) {
             200 -> "OK"
             204 -> "No Content"
+            302 -> "Found"
             401 -> "Unauthorized"
             404 -> "Not Found"
             409 -> "Conflict"
