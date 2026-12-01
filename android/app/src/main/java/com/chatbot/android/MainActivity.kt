@@ -10,8 +10,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val container = (application as ChatBotApplication).container
         setContent {
-            ChatBotApp()
+            ChatBotApp(container = container)
         }
     }
 }
