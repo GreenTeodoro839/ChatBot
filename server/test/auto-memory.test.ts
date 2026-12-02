@@ -400,7 +400,8 @@ test('抽取器剔除思考和工具输出，助手回复截断到 180 字，附
   assert.deepEqual(slice.userMessages, ['看看这个文件\n[附件: spec.pdf]'])
   assert.equal(slice.assistantSummary, '结'.repeat(ASSISTANT_SUMMARY_LIMIT))
   assert.equal(slice.assistantSummary.includes('secret'), false)
-  assert.equal(slice.chars, [...'看看这个文件\n[附件: spec.pdf]'].length + [...long].length)
+  // chars 按实际送给蒸馏器的内容计：用户原话 + 截断后的助手摘要，不算未截断的长回复
+  assert.equal(slice.chars, [...'看看这个文件\n[附件: spec.pdf]'].length + ASSISTANT_SUMMARY_LIMIT)
 })
 
 test('旧对话续聊只抽增量，附续聊锚点和续聊前最后一条用户发言', () => {
@@ -426,6 +427,10 @@ test('旧对话续聊只抽增量，附续聊锚点和续聊前最后一条用�
   assert.deepEqual(slice.userMessages, ['我又把板子翻出来了'])
   assert.equal(slice.assistantSummary, '这次先检查供电')
   assert.equal(slice.bridgeLine, '半年前在调 STM32')
+  assert.equal(
+    slice.chars,
+    [...'我又把板子翻出来了'].length + [...'这次先检查供电'].length + [...'半年前在调 STM32'].length
+  )
   assert.equal(slice.date, '2026-11-30')
   assert.deepEqual(slice.watermark, {
     lastMessageId: 'a2',

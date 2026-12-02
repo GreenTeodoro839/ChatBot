@@ -45,7 +45,7 @@ export type SessionSlice = {
   watermark: SessionWatermark
   /** 会话的 updatedAt，调度器用它排序和算冷却。 */
   updatedAt: number
-  /** 本次新增的纯文本字符数，用来算定量触发。 */
+  /** 实际送进蒸馏器的切片字数（用户原话 + 截断后的助手摘要 + 续聊桥接句），用来算定量触发和单批上限。 */
   chars: number
 }
 
@@ -218,7 +218,11 @@ export const extractSessionSlice = (
   const lastAssistant = [...fresh].reverse().find((entry) => entry.role === 'assistant')
   const assistantSummary =
     lastAssistant === undefined ? '' : truncateText(lastAssistant.text, assistantLimit)
-  const chars = fresh.reduce((sum, entry) => sum + textLength(entry.text), 0)
+  // 按实际送给蒸馏器的内容计字数，不计入被截断或丢弃的助手长回复
+  const chars =
+    userMessages.reduce((sum, text) => sum + textLength(text), 0) +
+    textLength(assistantSummary) +
+    (range.bridgeLine === null ? 0 : textLength(range.bridgeLine))
   return {
     sessionId: session.id,
     title: session.title,
