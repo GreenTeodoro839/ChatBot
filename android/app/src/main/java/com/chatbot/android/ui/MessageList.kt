@@ -111,7 +111,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /** 消息与消息之间的距离。 */
-private val TURN_SPACING = 20.dp
+private val TURN_SPACING = 22.dp
 private val MESSAGE_PADDING = PaddingValues(top = 12.dp, bottom = 16.dp)
 
 /** 每一帧追上剩余差距的这个比例：再大像跳，再小跟不上打字机。 */
@@ -713,7 +713,7 @@ private fun AssistantMessageItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 18.dp)
             .combinedClickable(
                 // 长按弹出操作菜单。点一下没有反应，所以不画点按的反馈。
                 interactionSource = null,
@@ -1013,7 +1013,7 @@ private fun UserMessageItem(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 18.dp),
     ) {
         val maxBubbleWidth = maxWidth - 68.dp
         Column(
@@ -1045,7 +1045,7 @@ private fun UserMessageItem(
                                 onLongClick = { actions.onMenu(message) },
                             )
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }

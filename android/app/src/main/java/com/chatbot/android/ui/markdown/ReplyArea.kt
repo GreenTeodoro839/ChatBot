@@ -639,7 +639,7 @@ private val CodeLine = TextStyle(
     lineHeight = 22.sp,
 )
 private val CodeLineTabular = CodeLine.copy(fontFeatureSettings = "tnum")
-private val TitleText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 28.sp)
+private val TitleText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 24.sp)
 
 /** 工具行里的文字：14sp / 24sp，第二档文字色，只占一行。 */
 @Composable

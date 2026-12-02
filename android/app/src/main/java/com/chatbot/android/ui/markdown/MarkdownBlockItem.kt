@@ -107,11 +107,11 @@ data class MarkdownStyle(
 private val CodeText = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontWeight = FontWeight.Normal,
-    fontSize = 13.sp,
-    lineHeight = 22.sp,
+    fontSize = 13.5.sp,
+    lineHeight = 23.sp,
 )
 
-/** 助手正文：15.5sp / 24sp，引用角标 14dp 宽、15dp 高。 */
+/** 助手正文：16.5sp / 29sp，引用角标 18sp 宽、16sp 高。 */
 @Composable
 fun rememberBodyMarkdownStyle(): MarkdownStyle {
     val scheme = MaterialTheme.colorScheme
@@ -121,13 +121,13 @@ fun rememberBodyMarkdownStyle(): MarkdownStyle {
         MarkdownStyle(
             body = base,
             strong = base.copy(fontWeight = FontWeight.SemiBold),
-            h1 = base.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 30.sp),
-            h2 = base.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 28.sp),
-            h3 = base.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 26.sp),
-            blockSpacing = 8.dp,
-            headingTopSpacing = 8.dp,
-            listItemSpacing = 4.dp,
-            ruleSpacing = 8.dp,
+            h1 = base.copy(fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 34.sp),
+            h2 = base.copy(fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 31.sp),
+            h3 = base.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 29.sp),
+            blockSpacing = 14.dp,
+            headingTopSpacing = 12.dp,
+            listItemSpacing = 10.dp,
+            ruleSpacing = 12.dp,
             inline = InlineMarkdownStyles(
                 linkColor = scheme.primary,
                 inlineCodeBg = chatColors.inlineCode,
@@ -135,17 +135,17 @@ fun rememberBodyMarkdownStyle(): MarkdownStyle {
                 citationBg = chatColors.citationBadge,
                 citationColor = chatColors.labelTertiary,
                 citationBorder = chatColors.borderL1,
-                citationWidth = 17.sp,
-                citationWideWidth = 22.sp,
-                citationHeight = 15.sp,
-                citationFontSize = 9.5.sp,
+                citationWidth = 18.sp,
+                citationWideWidth = 23.sp,
+                citationHeight = 16.sp,
+                citationFontSize = 10.sp,
                 mathFallbackColor = scheme.onSurfaceVariant,
             ),
         )
     }
 }
 
-/** 过程文字：小一号（13.5sp / 21sp），引用角标也相应小一号。 */
+/** 过程文字：小一号（14.5sp / 24sp），引用角标也相应小一号。 */
 @Composable
 fun rememberProcessMarkdownStyle(): MarkdownStyle {
     val scheme = MaterialTheme.colorScheme
@@ -153,18 +153,18 @@ fun rememberProcessMarkdownStyle(): MarkdownStyle {
     return remember(scheme, chatColors) {
         val body = TextStyle(
             fontWeight = FontWeight.Normal,
-            fontSize = 13.5.sp,
-            lineHeight = 21.sp,
+            fontSize = 14.5.sp,
+            lineHeight = 24.sp,
         )
         MarkdownStyle(
             body = body,
             strong = body.copy(fontWeight = FontWeight.SemiBold),
-            h1 = body.copy(fontWeight = FontWeight.Bold),
-            h2 = body.copy(fontWeight = FontWeight.Bold),
-            h3 = body.copy(fontWeight = FontWeight.Bold),
-            blockSpacing = 6.dp,
+            h1 = body.copy(fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 26.sp),
+            h2 = body.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 25.sp),
+            h3 = body.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 24.sp),
+            blockSpacing = 10.dp,
             headingTopSpacing = 6.dp,
-            listItemSpacing = 2.dp,
+            listItemSpacing = 6.dp,
             ruleSpacing = 8.dp,
             inline = InlineMarkdownStyles(
                 linkColor = scheme.primary,
@@ -173,10 +173,10 @@ fun rememberProcessMarkdownStyle(): MarkdownStyle {
                 citationBg = chatColors.citationBadge,
                 citationColor = chatColors.labelTertiary,
                 citationBorder = chatColors.borderL1,
-                citationWidth = 15.sp,
-                citationWideWidth = 20.sp,
-                citationHeight = 13.sp,
-                citationFontSize = 8.5.sp,
+                citationWidth = 16.sp,
+                citationWideWidth = 21.sp,
+                citationHeight = 14.sp,
+                citationFontSize = 9.sp,
                 mathFallbackColor = chatColors.labelTertiary,
             ),
         )
@@ -789,7 +789,7 @@ private fun CitationBadge(number: Int, styles: InlineMarkdownStyles, onClick: ()
 
 /**
  * 代码块，与 Web 的 `.md-code-block` 一致：12dp 圆角、顶栏放语言名和复制按钮、
- * 代码 13sp / 22sp 等宽并自动换行。着色结果按代码缓存，流式时随末尾一起更新。
+ * 代码 13.5sp / 23sp 等宽并自动换行。着色结果按代码缓存，流式时随末尾一起更新。
  */
 @Composable
 private fun CodeBlockCard(block: MarkdownBlock.CodeBlock, modifier: Modifier) {

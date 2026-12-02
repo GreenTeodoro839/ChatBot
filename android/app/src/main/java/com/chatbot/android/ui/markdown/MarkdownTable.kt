@@ -63,9 +63,9 @@ internal class TableLayout(
     val horizontalInset: Dp,
 )
 
-private val TableCellText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp)
+private val TableCellText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 25.sp)
 
-/** 正文里的表格：Web 是 15px / 25px、表头 500 字重，这里按正文的字号比例缩小一点。 */
+/** 正文里的表格：与 Web 的 `--dsw-font-markdown-table` 一致，15px / 25px、表头 500 字重。 */
 internal val InlineTableLayout = TableLayout(
     cell = TableCellText,
     header = TableCellText.copy(fontWeight = FontWeight.Medium),
@@ -75,10 +75,10 @@ internal val InlineTableLayout = TableLayout(
     horizontalInset = 12.dp,
 )
 
-/** 全屏预览里的表格：字大一号，单元格可以更宽。 */
+/** 全屏预览里的表格：比正文大一号，单元格可以更宽。 */
 internal val PreviewTableLayout = TableLayout(
-    cell = TableCellText.copy(fontSize = 15.sp, lineHeight = 23.sp),
-    header = TableCellText.copy(fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 23.sp),
+    cell = TableCellText.copy(fontSize = 16.sp, lineHeight = 26.sp),
+    header = TableCellText.copy(fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 26.sp),
     cellPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     minColumnWidth = 96.dp,
     maxColumnWidth = 360.dp,
