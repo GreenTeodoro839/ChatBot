@@ -2,8 +2,10 @@ import type { Api, Model, Models } from '@earendil-works/pi-ai'
 import type { SessionSlice } from './extractor.ts'
 import { formatDate, monthOf } from './time.ts'
 import {
+  buildCompressUserPrompt,
   buildDistillUserPrompt,
   buildReanchorUserPrompt,
+  COMPRESS_SYSTEM_PROMPT,
   currentMonthDigestText,
   DISTILL_SYSTEM_PROMPT,
   REANCHOR_SYSTEM_PROMPT,
@@ -15,8 +17,11 @@ import type { Digest } from './types.ts'
  * 提示词见 doc/plan/26-memory-prompts.md；触发条件见 doc/plan/25-auto-memory.md。
  */
 
-/** 画像超过这么多字时，蒸馏完成后自动补跑一次压缩校准。 */
-export const PROFILE_COMPRESS_THRESHOLD = 700
+/**
+ * 画像超过这么多字符（含英文技术词和 Markdown 标记）时，自动补跑一次独立精简压缩。
+ * 与 600 字软目标留出 ~250 字滞回空间，避免中英混排画像在 680–780 字稳态区间反复触发压缩。
+ */
+export const PROFILE_COMPRESS_THRESHOLD = 850
 
 /** 一次模型调用的抽象：给系统提示词和 user prompt，返回纯文本回复。 */
 export type CompleteFn = (input: { system: string; user: string }) => Promise<string>
@@ -95,26 +100,24 @@ export const distillOnce = async (
   const digests = digest === null ? [...input.digests] : mergeDigest(input.digests, digest)
   let profile = parsed.profile
   if (textLength(profile) > PROFILE_COMPRESS_THRESHOLD) {
-    profile = await compressProfile(profile, digests, complete, input.now)
+    profile = await compressProfile(profile, complete)
   }
   return { profile, digest, digests }
 }
 
-/** 把超长画像压回 600 字以内，复用重锚定提示词。 */
-export const compressProfile = async (
-  profile: string,
-  digests: readonly Digest[],
-  complete: CompleteFn,
-  now: number = Date.now()
-): Promise<string> => {
-  const user = buildReanchorUserPrompt({
-    date: formatDate(now),
-    currentProfile: profile,
-    digests,
-    compress: true,
-  })
-  const raw = await complete({ system: REANCHOR_SYSTEM_PROMPT, user })
-  return cleanProfile(raw)
+/**
+ * 把超长画像压回 600 字以内，使用独立的纯精简提示词（不传历史 digest，避免边补细节边压缩）。
+ * 若模型返回空串或反而比原画像更长，保留原画像。
+ */
+export const compressProfile = async (profile: string, complete: CompleteFn): Promise<string> => {
+  const currentChars = textLength(profile)
+  const user = buildCompressUserPrompt({ profile, currentChars })
+  const raw = await complete({ system: COMPRESS_SYSTEM_PROMPT, user })
+  const compressed = cleanProfile(raw)
+  if (compressed === '' || textLength(compressed) >= currentChars) {
+    return profile
+  }
+  return compressed
 }
 
 export type ReanchorInput = {
@@ -123,7 +126,7 @@ export type ReanchorInput = {
   now: number
 }
 
-/** 季度重锚定：只回画像，不动月度账本。 */
+/** 季度重锚定：只回画像，不动月度账本；重锚定后若仍超长同样压缩一次。 */
 export const reanchorOnce = async (
   input: ReanchorInput,
   complete: CompleteFn
@@ -134,7 +137,11 @@ export const reanchorOnce = async (
     digests: input.digests,
   })
   const raw = await complete({ system: REANCHOR_SYSTEM_PROMPT, user })
-  return { profile: cleanProfile(raw) }
+  let profile = cleanProfile(raw)
+  if (textLength(profile) > PROFILE_COMPRESS_THRESHOLD) {
+    profile = await compressProfile(profile, complete)
+  }
+  return { profile }
 }
 
 export type CompleterOptions = {

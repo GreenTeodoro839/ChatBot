@@ -872,3 +872,61 @@ test('三个工具接到真实会话库：先搜索再读正文和月度摘要',
     store.close()
   }
 })
+
+test('历史检索工具自动排除当前进行中的会话，read_chat 也不重复读取当前会话', async () => {
+  const root = makeRoot()
+  const store = createSessionStore(userDir(root))
+  try {
+    const at = localNoon(2026, 11, 29)
+    store.save(
+      makeSession('old-session', {
+        title: '旧的 STM32 讨论',
+        updatedAt: at - 10_000,
+        messages: [userMessage('u1', 'STM32 PA9 接哪里')],
+      })
+    )
+    store.save(
+      makeSession('current-session', {
+        title: 'STM32 选型提问',
+        updatedAt: at,
+        messages: [userMessage('u1', 'STM32 之前讨论的 PA9 接哪里')],
+      })
+    )
+    // limit=1 且排除当前会话时，应把额度留给历史会话，不浪费名额
+    const direct = store.searchChats('STM32 PA9', 1, { excludeSessionId: 'current-session' })
+    assert.deepEqual(
+      direct.map((item) => item.sessionId),
+      ['old-session']
+    )
+
+    const tools = createMemoryTools({
+      currentSessionId: 'current-session',
+      searchChats: store.searchChats,
+      readChat: store.readChat,
+      readMonthlyDigests: () => [],
+    })
+    const search = tools.find((tool) => tool.name === 'search_chats')
+    const read = tools.find((tool) => tool.name === 'read_chat')
+    assert.ok(search)
+    assert.ok(read)
+
+    const found = await search.execute(
+      toolCall('search_chats', { query: 'STM32 PA9' }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(found.status, 'done')
+    assert.equal(found.content.includes('session_id: old-session'), true)
+    assert.equal(found.content.includes('session_id: current-session'), false)
+
+    const selfRead = await read.execute(
+      toolCall('read_chat', { session_id: 'current-session' }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(selfRead.status, 'done')
+    assert.match(selfRead.content, /当前正在进行的对话/)
+  } finally {
+    store.close()
+  }
+})

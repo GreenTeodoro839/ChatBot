@@ -355,6 +355,11 @@ const buildSnippet = (body: string, query: string): string => {
   }`
 }
 
+export type ChatSearchOptions = {
+  /** 排除正在进行的当前会话，避免搜到用户刚发出的这条提问 */
+  excludeSessionId?: string
+}
+
 /**
  * 按关键词检索历史会话。相关度用 bm25（标题 3 倍权重），同分时更新时间晚的在前。
  * 片段从原始正文里取，不用 FTS 里切好的词元，读起来才是正常中文。
@@ -362,21 +367,35 @@ const buildSnippet = (body: string, query: string): string => {
 export const searchChats = (
   db: DatabaseSync,
   query: string,
-  limit?: number
+  limit?: number,
+  options?: ChatSearchOptions
 ): ChatSearchResult[] => {
   const match = buildFtsMatchQuery(query)
   if (match === null) {
     return []
   }
-  const rows = db
-    .prepare(
-      `SELECT session_id, -${BM25_SCORE} AS score
-       FROM chats_fts
-       WHERE chats_fts MATCH ?
-       ORDER BY ${BM25_SCORE}, updated_at DESC
-       LIMIT ?`
-    )
-    .all(match, normalizeLimit(limit))
+  const excluded = options?.excludeSessionId
+  const normalizedLimit = normalizeLimit(limit)
+  const rows =
+    excluded !== undefined && excluded !== ''
+      ? db
+          .prepare(
+            `SELECT session_id, -${BM25_SCORE} AS score
+             FROM chats_fts
+             WHERE chats_fts MATCH ? AND session_id != ?
+             ORDER BY ${BM25_SCORE}, updated_at DESC
+             LIMIT ?`
+          )
+          .all(match, excluded, normalizedLimit)
+      : db
+          .prepare(
+            `SELECT session_id, -${BM25_SCORE} AS score
+             FROM chats_fts
+             WHERE chats_fts MATCH ?
+             ORDER BY ${BM25_SCORE}, updated_at DESC
+             LIMIT ?`
+          )
+          .all(match, normalizedLimit)
   const sessionStatement = db.prepare('SELECT title, updated_at, data FROM sessions WHERE id = ?')
   const results: ChatSearchResult[] = []
   for (const row of rows) {

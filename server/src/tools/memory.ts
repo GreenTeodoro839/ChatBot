@@ -1,6 +1,7 @@
 import {
   DEFAULT_SEARCH_LIMIT,
   MAX_SEARCH_LIMIT,
+  type ChatSearchOptions,
   type ChatSearchResult,
   type ChatTranscript,
 } from '../storage/fts.ts'
@@ -24,10 +25,12 @@ export type MonthlyDigest = {
 
 /** 三个工具的数据来源；接会话库时传 store.searchChats、store.readChat。 */
 export type MemoryToolDeps = {
-  searchChats: (query: string, limit?: number) => ChatSearchResult[]
+  searchChats: (query: string, limit?: number, options?: ChatSearchOptions) => ChatSearchResult[]
   readChat: (sessionId: string) => ChatTranscript | null
   /** 读取全部月度摘要；还没有摘要时返回空数组 */
   readMonthlyDigests: () => Promise<readonly MonthlyDigest[]> | readonly MonthlyDigest[]
+  /** 正在进行的当前会话 id；提供时 search_chats 自动排除它，read_chat 也不重复读取它 */
+  currentSessionId?: string
 }
 
 export const MEMORY_TOOL_NAMES = ['search_chats', 'read_chat', 'read_monthly_digests'] as const
@@ -163,7 +166,13 @@ export const createMemoryTools = (deps: MemoryToolDeps): ChatTool[] => {
         return failure('search_chats', `limit 必须是 1 到 ${MAX_SEARCH_LIMIT} 的整数`, ctx)
       }
       try {
-        return success(ctx.redact(formatSearchResults(deps.searchChats(query, limit))))
+        const searchOptions =
+          deps.currentSessionId !== undefined && deps.currentSessionId !== ''
+            ? { excludeSessionId: deps.currentSessionId }
+            : undefined
+        return success(
+          ctx.redact(formatSearchResults(deps.searchChats(query, limit, searchOptions)))
+        )
       } catch (error) {
         if (ctx.signal.aborted) {
           throw error
@@ -194,6 +203,9 @@ export const createMemoryTools = (deps: MemoryToolDeps): ChatTool[] => {
         typeof call.arguments.session_id === 'string' ? call.arguments.session_id.trim() : ''
       if (sessionId === '') {
         return failure('read_chat', 'session_id 必须是非空字符串', ctx)
+      }
+      if (deps.currentSessionId !== undefined && sessionId === deps.currentSessionId) {
+        return success('这是当前正在进行的对话，内容已经在你的上下文中，不需要用 read_chat 读取。')
       }
       try {
         const transcript = deps.readChat(sessionId)

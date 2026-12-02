@@ -16,6 +16,7 @@ import {
   readChat as readChatFromDb,
   searchChats as searchChatsInDb,
   updateChatTitle,
+  type ChatSearchOptions,
   type ChatSearchResult,
   type ChatTranscript,
 } from './fts.ts'
@@ -202,7 +203,7 @@ export type SessionStore = {
   /** 整份会话；不存在时返回 null */
   get: (id: string) => Session | null
   /** 按关键词检索历史会话，按相关度排序 */
-  searchChats: (query: string, limit?: number) => ChatSearchResult[]
+  searchChats: (query: string, limit?: number, options?: ChatSearchOptions) => ChatSearchResult[]
   /** 读取会话的日期、标题和纯文本消息；不存在时返回 null */
   readChat: (sessionId: string) => ChatTranscript | null
   /** 写入整份会话：摘要列和附件引用在同一个事务里更新 */
@@ -662,7 +663,7 @@ export const createSessionStore = (userDir: string): SessionStore => {
   return {
     list,
     get,
-    searchChats: (query, limit) => searchChatsInDb(db, query, limit),
+    searchChats: (query, limit, options) => searchChatsInDb(db, query, limit, options),
     readChat: (sessionId) => readChatFromDb(db, sessionId),
     save,
     saveReply,

@@ -12,15 +12,20 @@ import {
   STATE_FILE,
 } from '../src/memory/auto-store.ts'
 import {
+  compressProfile,
   distillOnce,
   mergeDigest,
   parseDistillOutput,
   PROFILE_COMPRESS_THRESHOLD,
+  reanchorOnce,
 } from '../src/memory/distiller.ts'
 import {
   ASSISTANT_SUMMARY_LIMIT,
   extractSessionSlice,
   sessionWatermark,
+  SLICE_MAX_USER_CHARS,
+  truncateHeadTail,
+  USER_MESSAGE_LIMIT,
   type SessionSlice,
 } from '../src/memory/extractor.ts'
 import { buildDistillUserPrompt, buildMemorySection, formatSlice } from '../src/memory/prompts.ts'
@@ -631,11 +636,43 @@ test('蒸馏 user prompt 带上现有画像、当月旧摘要和切片数量', (
   assert.match(prompt, /共 1 条/)
 })
 
-test('蒸馏画像超过 700 字时自动补跑一次压缩', async () => {
-  const systems: string[] = []
-  const complete = async ({ system }: { system: string; user: string }): Promise<string> => {
-    systems.push(system)
-    if (systems.length === 1) {
+test('抽取器截断超长单条用户发言并保留首尾，超长会话也受单切片预算约束', () => {
+  const head = '开头意图说明：'
+  const tail = '：结尾排查结论'
+  const oversized = `${head}${'日'.repeat(USER_MESSAGE_LIMIT + 500)}${tail}`
+  const shortened = truncateHeadTail(oversized, USER_MESSAGE_LIMIT)
+  assert.equal([...shortened].length, USER_MESSAGE_LIMIT)
+  assert.equal(shortened.startsWith(head), true)
+  assert.equal(shortened.endsWith(tail), true)
+  assert.match(shortened, /中间内容过长已省略/)
+
+  const single = extractSessionSlice(
+    session('s-huge', [user('u1', oversized), assistant('a1', text('收到'))], 1000)
+  )
+  assert.ok(single)
+  assert.equal([...single.userMessages[0]].length, USER_MESSAGE_LIMIT)
+  assert.equal(single.chars, USER_MESSAGE_LIMIT + [...'收到'].length)
+
+  // 多轮超大用户发言：保留第一条和末尾若干条，总用户字数不超过 SLICE_MAX_USER_CHARS
+  const manyMessages: (UserMessage | AssistantMessage)[] = []
+  for (let index = 0; index < 8; index += 1) {
+    manyMessages.push(user(`u${index}`, `第${index}条-${'料'.repeat(1800)}`))
+    manyMessages.push(assistant(`a${index}`, text(`回复${index}`)))
+  }
+  const mega = extractSessionSlice(session('s-mega', manyMessages, 2000))
+  assert.ok(mega)
+  const totalUserChars = mega.userMessages.reduce((sum, item) => sum + [...item].length, 0)
+  assert.ok(totalUserChars <= SLICE_MAX_USER_CHARS)
+  assert.match(mega.userMessages[0], /^第0条-/)
+  assert.match(mega.userMessages.at(-1) ?? '', /^第7条-/)
+  assert.ok(mega.userMessages.some((item) => item.includes('中间省略')))
+})
+
+test('蒸馏画像超过压缩阈值时用独立精简提示词补跑一次压缩，不重新喂历史摘要', async () => {
+  const calls: { system: string; user: string }[] = []
+  const complete = async (input: { system: string; user: string }): Promise<string> => {
+    calls.push(input)
+    if (calls.length === 1) {
       const tooLong = '长'.repeat(PROFILE_COMPRESS_THRESHOLD + 50)
       return `<profile>${tooLong}</profile><digest>[2026-11] 本月摘要</digest>`
     }
@@ -646,20 +683,49 @@ test('蒸馏画像超过 700 字时自动补跑一次压缩', async () => {
     {
       slices: [makeSlice('s1', now - 2 * DAY_MS, 10)],
       currentProfile: '',
-      digests: [{ month: '2026-10', text: '[2026-10] 旧摘要' }],
+      digests: [{ month: '2026-10', text: '[2026-10] 早期旧摘要' }],
       now,
     },
     complete
   )
-  assert.equal(systems.length, 2)
-  assert.match(systems[0], /分层长期用户画像蒸馏器/)
-  assert.match(systems[1], /重锚定/)
+  assert.equal(calls.length, 2)
+  assert.match(calls[0].system, /分层长期用户画像蒸馏器/)
+  assert.match(calls[1].system, /用户画像精简器/)
+  assert.doesNotMatch(calls[1].system, /重锚定/)
+  assert.match(calls[1].user, new RegExp(`当前画像共 ${PROFILE_COMPRESS_THRESHOLD + 50} 字`))
+  assert.equal(calls[1].user.includes('早期旧摘要'), false)
   assert.equal(output.profile, '压缩后的画像')
   assert.deepEqual(output.digest, { month: '2026-11', text: '[2026-11] 本月摘要' })
   assert.deepEqual(
     output.digests.map((digest) => digest.month),
     ['2026-10', '2026-11']
   )
+})
+
+test('compressProfile 不会把画像压空或压得更长；reanchorOnce 超长时也会自动压缩', async () => {
+  const original = '原'.repeat(PROFILE_COMPRESS_THRESHOLD + 20)
+  assert.equal(await compressProfile(original, async () => ''), original)
+  assert.equal(
+    await compressProfile(original, async () => '更'.repeat(PROFILE_COMPRESS_THRESHOLD + 40)),
+    original
+  )
+
+  const calls: string[] = []
+  const reanchored = await reanchorOnce(
+    {
+      currentProfile: '旧画像',
+      digests: [{ month: '2026-10', text: '[2026-10] 摘要' }],
+      now: Date.UTC(2026, 10, 30),
+    },
+    async ({ system }) => {
+      calls.push(system)
+      return calls.length === 1 ? '膨'.repeat(PROFILE_COMPRESS_THRESHOLD + 30) : '重锚后压短的画像'
+    }
+  )
+  assert.equal(calls.length, 2)
+  assert.match(calls[0], /重锚定/)
+  assert.match(calls[1], /用户画像精简器/)
+  assert.equal(reanchored.profile, '重锚后压短的画像')
 })
 
 /* ---------- 系统注入 ---------- */

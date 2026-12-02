@@ -20,12 +20,20 @@ import type { SessionWatermark } from './types.ts'
 export const ASSISTANT_SUMMARY_LIMIT = 180
 /** 续聊桥接最多保留多少个字符。 */
 export const BRIDGE_LIMIT = 120
+/** 单条用户发言最多保留多少个字符（超出时保留首尾，省略中间粘贴的大段日志/正文）。 */
+export const USER_MESSAGE_LIMIT = 2000
+/** 单份切片的用户发言总字数上限，防止单个超长会话撑爆单批上限（12,000 字）。 */
+export const SLICE_MAX_USER_CHARS = 10_000
+
+const OMITTED_MIDDLE = '\n…（中间内容过长已省略）…\n'
 
 export type ExtractOptions = {
   /** 上次消费到的水位；没有时按整份新会话抽。 */
   watermark?: SessionWatermark
   assistantLimit?: number
   bridgeLimit?: number
+  userLimit?: number
+  sliceUserLimit?: number
 }
 
 /** 一份可以直接喂给蒸馏器的会话切片。 */
@@ -63,6 +71,69 @@ const textLength = (text: string): number => [...text].length
 export const truncateText = (text: string, limit: number): string => {
   const characters = [...text]
   return characters.length > limit ? characters.slice(0, limit).join('') : text
+}
+
+/**
+ * 超长单条消息做首尾截断（前 60%、后 40%），既保留开头意图，也保留末尾结论或追问。
+ * 总码点数严格不超过 limit。
+ */
+export const truncateHeadTail = (text: string, limit: number): string => {
+  const characters = [...text]
+  if (characters.length <= limit) {
+    return text
+  }
+  const markerLength = textLength(OMITTED_MIDDLE)
+  if (limit <= markerLength + 2) {
+    return characters.slice(0, Math.max(limit, 0)).join('')
+  }
+  const budget = limit - markerLength
+  const head = Math.ceil(budget * 0.6)
+  const tail = budget - head
+  return `${characters.slice(0, head).join('')}${OMITTED_MIDDLE}${characters
+    .slice(characters.length - tail)
+    .join('')}`
+}
+
+/**
+ * 限制单条用户发言长度及整份切片的用户发言总字数。
+ * 超过切片总预算时保留首条发言（开篇意图）和尽可能多的末尾发言，中间放一条省略提示。
+ */
+const capUserMessages = (
+  messages: readonly string[],
+  userLimit: number,
+  sliceUserLimit: number
+): string[] => {
+  const capped = messages.map((text) => truncateHeadTail(text, userLimit))
+  const total = capped.reduce((sum, text) => sum + textLength(text), 0)
+  if (total <= sliceUserLimit) {
+    return capped
+  }
+  if (capped.length === 1) {
+    return [truncateHeadTail(capped[0], sliceUserLimit)]
+  }
+  const first = truncateHeadTail(capped[0], Math.min(userLimit, sliceUserLimit))
+  const remaining = sliceUserLimit - textLength(first)
+  const tail: string[] = []
+  let tailChars = 0
+  for (let index = capped.length - 1; index >= 1; index -= 1) {
+    const message = capped[index]
+    const skipped = index - 1
+    const markerLength = skipped > 0 ? textLength(`…（中间省略 ${skipped} 条用户发言）…`) : 0
+    if (tailChars + textLength(message) + markerLength > remaining) {
+      break
+    }
+    tail.unshift(message)
+    tailChars += textLength(message)
+  }
+  const skipped = capped.length - 1 - tail.length
+  if (skipped <= 0) {
+    return [first, ...tail]
+  }
+  const marker = `…（中间省略 ${skipped} 条用户发言）…`
+  if (textLength(first) + textLength(marker) + tailChars <= sliceUserLimit) {
+    return [first, marker, ...tail]
+  }
+  return [first, ...tail]
 }
 
 /** 把换行、制表符等非空格空白压成单个空格，保证一句话占一行。 */
@@ -203,6 +274,8 @@ export const extractSessionSlice = (
 ): SessionSlice | null => {
   const assistantLimit = options.assistantLimit ?? ASSISTANT_SUMMARY_LIMIT
   const bridgeLimit = options.bridgeLimit ?? BRIDGE_LIMIT
+  const userLimit = options.userLimit ?? USER_MESSAGE_LIMIT
+  const sliceUserLimit = options.sliceUserLimit ?? SLICE_MAX_USER_CHARS
   const messages = getVisibleMessages(session)
   const entries = collectTextEntries(messages)
   const range = rangeFor(messages, entries, options.watermark, bridgeLimit)
@@ -210,11 +283,12 @@ export const extractSessionSlice = (
     return null
   }
   const fresh = entries.slice(range.start)
-  const userMessages = fresh.filter((entry) => entry.role === 'user').map((entry) => entry.text)
-  if (userMessages.length === 0) {
+  const rawUserMessages = fresh.filter((entry) => entry.role === 'user').map((entry) => entry.text)
+  if (rawUserMessages.length === 0) {
     // 只有助手消息没有新的用户发言，不值得单独成片
     return null
   }
+  const userMessages = capUserMessages(rawUserMessages, userLimit, sliceUserLimit)
   const lastAssistant = [...fresh].reverse().find((entry) => entry.role === 'assistant')
   const assistantSummary =
     lastAssistant === undefined ? '' : truncateText(lastAssistant.text, assistantLimit)

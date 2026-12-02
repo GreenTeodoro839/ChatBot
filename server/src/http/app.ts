@@ -617,7 +617,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
               ? [
                   ...createTools(),
                   ...createMemoryTools({
-                    searchChats: (query, limit) => sessions.searchChats(query, limit),
+                    currentSessionId: command.sessionId,
+                    searchChats: (query, limit, options) =>
+                      sessions.searchChats(query, limit, options),
                     readChat: (sessionId) => sessions.readChat(sessionId),
                     readMonthlyDigests: async () => (await autoMemory.state()).digests,
                   }),

@@ -63,6 +63,24 @@ ${SHARED_PROFILE_RULES}
 
 请直接输出重锚定校准后的 Markdown 用户画像（≤ 600 字，不要代码块或额外解释）：`
 
+/**
+ * 专门用于超长画像的纯精简提示词：不喂历史 digest 账本，严禁补充新事实，
+ * 避免像重锚定那样一边补细节一边要求压缩导致字数反复压不下去。
+ */
+export const COMPRESS_SYSTEM_PROMPT = `你是一个用户画像精简器。
+你的唯一任务是把一份超出篇幅上限的 Markdown 用户画像压缩到 **550 字以内（严格不超过 600 字）**。
+
+### 严格要求
+1. **只删改、绝不新增**：严禁补充原文里没有的新信息或细节。
+2. **保留结构**：严格保留以下三个二级标题：
+## 长期稳定事实与背景
+## 近期在做与关注
+## 沟通与回答偏好
+3. **压缩手法**：合并重复或相近条目，删去琐碎细节与次要修饰语，用紧凑短句保留核心事实、当前主力设备、核心技术栈、近期主线（最多 4 条，保留年月）和关键沟通偏好（保留年月）。
+4. **字数硬目标**：输出总字数必须 **≤ 550 字**（绝不超过 600 字）。
+
+请直接输出压缩后的 Markdown 用户画像，不要代码块或任何额外解释：`
+
 /** 一条切片按 26-memory-prompts.md 的模板排版。 */
 export const formatSlice = (slice: SessionSlice): string => {
   const lines = [
@@ -116,18 +134,16 @@ export type ReanchorPromptInput = {
   date: string
   currentProfile: string
   digests: readonly Digest[]
-  /** 只因画像超长而补跑的压缩，额外点明目标。 */
-  compress?: boolean
 }
 
-/** 季度重锚定和超长压缩共用的 user prompt。 */
+/** 季度重锚定的 user prompt。 */
 export const buildReanchorUserPrompt = (input: ReanchorPromptInput): string => {
   const profile = input.currentProfile.trim()
   const digests =
     input.digests.length === 0
       ? '（无）'
       : input.digests.map((digest) => `- ${digest.text}`).join('\n')
-  const lines = [
+  return [
     `当前日期：${input.date}。`,
     '',
     '## 当前画像',
@@ -135,13 +151,24 @@ export const buildReanchorUserPrompt = (input: ReanchorPromptInput): string => {
     '',
     '## 历史全部月度摘要账本',
     digests,
-  ]
-  if (input.compress === true) {
-    lines.push('', '当前画像超出了 600 字的篇幅上限，请在不丢关键事实的前提下压缩到 600 字以内。')
-  }
-  lines.push('', '请直接输出校准后的 Markdown 用户画像：')
-  return lines.join('\n')
+    '',
+    '请直接输出校准后的 Markdown 用户画像：',
+  ].join('\n')
 }
+
+export type CompressPromptInput = {
+  profile: string
+  currentChars: number
+}
+
+/** 超长画像纯精简的 user prompt，明确告知当前字数。 */
+export const buildCompressUserPrompt = (input: CompressPromptInput): string =>
+  [
+    `当前画像共 ${input.currentChars} 字，已超过 600 字上限。`,
+    '请在不丢核心事实、不新增内容、不改变三个二级标题的前提下，将其压缩到 550 字以内（严格不超过 600 字）：',
+    '',
+    input.profile.trim(),
+  ].join('\n')
 
 /** 系统提示词里「关于用户」这一节的开场白，逐字取自 26-memory-prompts.md。 */
 export const MEMORY_SECTION_NOTE =
