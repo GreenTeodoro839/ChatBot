@@ -620,7 +620,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
                     currentSessionId: command.sessionId,
                     searchChats: (query, limit, options) =>
                       sessions.searchChats(query, limit, options),
-                    readChat: (sessionId) => sessions.readChat(sessionId),
+                    readChat: (sessionId, options) => sessions.readChat(sessionId, options),
                     readMonthlyDigests: async () => (await autoMemory.state()).digests,
                   }),
                 ]

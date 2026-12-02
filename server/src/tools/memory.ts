@@ -4,6 +4,7 @@ import {
   type ChatSearchOptions,
   type ChatSearchResult,
   type ChatTranscript,
+  type ReadChatOptions,
 } from '../storage/fts.ts'
 import type { ChatTool, ToolContext, ToolOutcome } from './index.ts'
 
@@ -26,7 +27,7 @@ export type MonthlyDigest = {
 /** 三个工具的数据来源；接会话库时传 store.searchChats、store.readChat。 */
 export type MemoryToolDeps = {
   searchChats: (query: string, limit?: number, options?: ChatSearchOptions) => ChatSearchResult[]
-  readChat: (sessionId: string) => ChatTranscript | null
+  readChat: (sessionId: string, options?: ReadChatOptions) => ChatTranscript | null
   /** 读取全部月度摘要；还没有摘要时返回空数组 */
   readMonthlyDigests: () => Promise<readonly MonthlyDigest[]> | readonly MonthlyDigest[]
   /** 正在进行的当前会话 id；提供时 search_chats 自动排除它，read_chat 也不重复读取它 */
@@ -98,6 +99,17 @@ const formatSearchResults = (results: readonly ChatSearchResult[]): string => {
   return `找到 ${results.length} 个历史会话：\n\n${entries.join('\n\n')}`
 }
 
+/** offset 缺省为 undefined（从头开始）；传入时必须是整数（负数表示从末尾倒数）。 */
+const parseOffset = (value: unknown): { ok: true; offset: number | undefined } | { ok: false } => {
+  if (value === undefined) {
+    return { ok: true, offset: undefined }
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    return { ok: false }
+  }
+  return { ok: true, offset: value }
+}
+
 const formatTranscript = (transcript: ChatTranscript): string => {
   const title = transcript.title.trim() === '' ? '（无标题）' : transcript.title
   const lines = [
@@ -105,15 +117,37 @@ const formatTranscript = (transcript: ChatTranscript): string => {
     `日期：${transcript.date}`,
     `session_id: ${transcript.sessionId}`,
   ]
+  const total = transcript.totalMessages
+  const start = transcript.offset ?? 0
   if (transcript.messages.length === 0) {
+    if (total !== undefined && total > 0 && start >= total) {
+      lines.push(
+        '',
+        `offset 超出范围（这个会话共 ${total} 条纯文本消息，有效范围 0 到 ${total - 1}，也可传负数如 -6 查看末尾）。`
+      )
+      return lines.join('\n')
+    }
     lines.push('', '这个会话里没有可读的纯文本内容。')
     return lines.join('\n')
+  }
+  const from = start + 1
+  const to = start + transcript.messages.length
+  if (total !== undefined && (start > 0 || to < total)) {
+    lines.push(`消息范围：第 ${from}–${to} 条（共 ${total} 条）`)
   }
   for (const message of transcript.messages) {
     lines.push('', message.role === 'user' ? '用户：' : '助手：', message.text)
   }
   if (transcript.truncated) {
-    lines.push('', '（会话内容过长，已截断）')
+    const next = transcript.nextOffset
+    if (next !== undefined && next !== null && total !== undefined) {
+      lines.push(
+        '',
+        `（会话内容过长，已截断；当前展示第 ${from}–${to} 条，共 ${total} 条。可传 offset=${next} 继续往后读，或传负数如 offset=-6 查看末尾。）`
+      )
+    } else {
+      lines.push('', '（会话内容过长，已截断）')
+    }
   }
   return lines.join('\n')
 }
@@ -185,7 +219,7 @@ export const createMemoryTools = (deps: MemoryToolDeps): ChatTool[] => {
   const readChatTool: ChatTool = {
     name: 'read_chat',
     description:
-      '根据 search_chats 返回的 session_id 读取该历史对话的完整纯文本内容，用于确认具体参数、日期和上下文。',
+      '根据 search_chats 返回的 session_id 读取该历史对话的纯文本内容，用于确认具体参数、日期和上下文。长对话超过单次上限时会按消息边界截断并给出下一页 offset，可传 offset 继续翻页，或传负数（如 -6）直接查看对话末尾结论。',
     parameters: {
       type: 'object',
       properties: {
@@ -193,6 +227,11 @@ export const createMemoryTools = (deps: MemoryToolDeps): ChatTool[] => {
           type: 'string',
           description: 'search_chats 返回的会话 id',
           minLength: 1,
+        },
+        offset: {
+          type: 'integer',
+          description:
+            '从第几条消息开始读（0 基，默认 0）；传负数表示从末尾倒数（如 -6 表示最后 6 条）',
         },
       },
       required: ['session_id'],
@@ -204,11 +243,18 @@ export const createMemoryTools = (deps: MemoryToolDeps): ChatTool[] => {
       if (sessionId === '') {
         return failure('read_chat', 'session_id 必须是非空字符串', ctx)
       }
+      const parsedOffset = parseOffset(call.arguments.offset)
+      if (!parsedOffset.ok) {
+        return failure('read_chat', 'offset 必须是整数', ctx)
+      }
       if (deps.currentSessionId !== undefined && sessionId === deps.currentSessionId) {
         return success('这是当前正在进行的对话，内容已经在你的上下文中，不需要用 read_chat 读取。')
       }
       try {
-        const transcript = deps.readChat(sessionId)
+        const transcript = deps.readChat(
+          sessionId,
+          parsedOffset.offset === undefined ? undefined : { offset: parsedOffset.offset }
+        )
         if (transcript === null) {
           return failure('read_chat', `没有找到会话 ${sessionId}`, ctx)
         }

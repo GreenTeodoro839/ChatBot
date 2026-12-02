@@ -41,6 +41,11 @@ export type ChatTranscriptMessage = {
   text: string
 }
 
+export type ReadChatOptions = {
+  /** 从第几条纯文本消息开始读（0 基）；负数表示从末尾倒数（如 -6 表示最后 6 条）。默认 0。 */
+  offset?: number
+}
+
 /** read_chat 读出来的纯文本会话。 */
 export type ChatTranscript = {
   sessionId: string
@@ -48,8 +53,14 @@ export type ChatTranscript = {
   date: string
   title: string
   messages: ChatTranscriptMessage[]
-  /** 正文超过上限，末尾已截断 */
+  /** 正文超过上限，本次未返回完整会话（或单条消息被截断） */
   truncated: boolean
+  /** 该会话的纯文本消息总数 */
+  totalMessages?: number
+  /** 本次读取的 0 基起始下标 */
+  offset?: number
+  /** 还有后续未读消息时的下一页 offset；已读到末尾时为 null */
+  nextOffset?: number | null
 }
 
 const isAsciiWordCodePoint = (code: number): boolean =>
@@ -416,35 +427,70 @@ export const searchChats = (
   return results
 }
 
-/** 读取指定会话的纯文本正文；不存在时返回 null。超长时安全截断。 */
-export const readChat = (db: DatabaseSync, sessionId: string): ChatTranscript | null => {
+const resolveOffset = (offset: number | undefined, total: number): number => {
+  if (offset === undefined || !Number.isFinite(offset)) {
+    return 0
+  }
+  const integer = Math.trunc(offset)
+  if (integer < 0) {
+    return Math.max(0, total + integer)
+  }
+  return Math.min(integer, total)
+}
+
+/**
+ * 读取指定会话的纯文本正文；不存在时返回 null。
+ * 超长时按消息边界安全截断，支持通过 offset 翻页或传负数直接看末尾。
+ */
+export const readChat = (
+  db: DatabaseSync,
+  sessionId: string,
+  options?: ReadChatOptions
+): ChatTranscript | null => {
   const row = db.prepare('SELECT title, updated_at, data FROM sessions WHERE id = ?').get(sessionId)
   if (row === undefined) {
     return null
   }
   const session = JSON.parse(stringColumn(row, 'data')) as unknown
+  const allMessages = extractChatMessages(session)
+  const totalMessages = allMessages.length
+  const start = resolveOffset(options?.offset, totalMessages)
   const messages: ChatTranscriptMessage[] = []
   let remaining = READ_CHAT_MAX_CHARS
   let truncated = false
-  for (const message of extractChatMessages(session)) {
-    if (remaining <= 0) {
-      truncated = true
-      break
-    }
+  let consumed = 0
+
+  for (let index = start; index < totalMessages; index += 1) {
+    const message = allMessages[index]
     const characters = [...message.text]
     if (characters.length > remaining) {
-      messages.push({ role: message.role, text: characters.slice(0, remaining).join('') })
+      if (messages.length === 0) {
+        // 本页第一条消息就超出上限：截断这一条以保证推进，不返回空页
+        messages.push({ role: message.role, text: characters.slice(0, remaining).join('') })
+        consumed += 1
+      }
       truncated = true
       break
     }
     messages.push(message)
+    consumed += 1
     remaining -= characters.length
   }
+
+  const end = start + consumed
+  const nextOffset = end < totalMessages ? end : null
+  if (nextOffset !== null) {
+    truncated = true
+  }
+
   return {
     sessionId,
     date: formatChatDate(numberColumn(row, 'updated_at')),
     title: stringColumn(row, 'title'),
     messages,
     truncated,
+    totalMessages,
+    offset: start,
+    nextOffset,
   }
 }

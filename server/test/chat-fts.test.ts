@@ -930,3 +930,96 @@ test('历史检索工具自动排除当前进行中的会话，read_chat 也不�
     store.close()
   }
 })
+
+test('read_chat：超长会话按消息边界翻页，支持正数 offset 和负数直达末尾', async () => {
+  const root = makeRoot()
+  const store = createSessionStore(userDir(root))
+  try {
+    const chunk = (label: string, size: number): string => `${label}-${'文'.repeat(size)}`
+    store.save(
+      makeSession('long-chat', {
+        title: '超长排障会话',
+        updatedAt: localNoon(2026, 11, 29),
+        messages: [
+          userMessage('u1', chunk('M1', 9000)),
+          assistantMessage('a1', [textBlock(chunk('M2', 9000))]),
+          userMessage('u2', chunk('M3', 9000)),
+          assistantMessage('a2', [textBlock('M4-最终结论：确认接 PA9')]),
+        ],
+      })
+    )
+
+    // 第一页：M1 + M2 共 18,006 字，M3 放不下时不切半条消息，干净停在 offset=2
+    const page1 = store.readChat('long-chat')
+    assert.ok(page1)
+    assert.equal(page1.truncated, true)
+    assert.equal(page1.totalMessages, 4)
+    assert.equal(page1.offset, 0)
+    assert.equal(page1.nextOffset, 2)
+    assert.equal(page1.messages.length, 2)
+    assert.equal(page1.messages[0].text.startsWith('M1-'), true)
+    assert.equal(page1.messages[1].text.startsWith('M2-'), true)
+
+    // 第二页：传 offset=2，完整读到 M3 和 M4，不再截断
+    const page2 = store.readChat('long-chat', { offset: 2 })
+    assert.ok(page2)
+    assert.equal(page2.truncated, false)
+    assert.equal(page2.offset, 2)
+    assert.equal(page2.nextOffset, null)
+    assert.equal(page2.messages.length, 2)
+    assert.equal(page2.messages[0].text.startsWith('M3-'), true)
+    assert.equal(page2.messages[1].text, 'M4-最终结论：确认接 PA9')
+
+    // 负数 offset：直接看最后 2 条（M3、M4）；极大负数夹紧到 0
+    const tail = store.readChat('long-chat', { offset: -2 })
+    assert.ok(tail)
+    assert.equal(tail.offset, 2)
+    assert.equal(tail.messages.at(-1)?.text, 'M4-最终结论：确认接 PA9')
+    assert.equal(store.readChat('long-chat', { offset: -99 })?.offset, 0)
+
+    // 工具端到端：首页给出翻页提示，传 offset=-1 直达最终结论，越界和非法 offset 都有明确反馈
+    const read = toolNamed(
+      {
+        searchChats: store.searchChats,
+        readChat: store.readChat,
+        readMonthlyDigests: () => [],
+      },
+      'read_chat'
+    )
+    const firstOut = await read.execute(
+      toolCall('read_chat', { session_id: 'long-chat' }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(firstOut.status, 'done')
+    assert.match(firstOut.content, /消息范围：第 1–2 条（共 4 条）/)
+    assert.match(firstOut.content, /可传 offset=2 继续往后读/)
+
+    const tailOut = await read.execute(
+      toolCall('read_chat', { session_id: 'long-chat', offset: -1 }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(tailOut.status, 'done')
+    assert.match(tailOut.content, /消息范围：第 4–4 条（共 4 条）/)
+    assert.match(tailOut.content, /M4-最终结论：确认接 PA9/)
+
+    const oob = await read.execute(
+      toolCall('read_chat', { session_id: 'long-chat', offset: 10 }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(oob.status, 'done')
+    assert.match(oob.content, /offset 超出范围/)
+
+    const bad = await read.execute(
+      toolCall('read_chat', { session_id: 'long-chat', offset: 1.5 }),
+      toolContext(),
+      () => {}
+    )
+    assert.equal(bad.status, 'error')
+    assert.match(bad.content, /offset 必须是整数/)
+  } finally {
+    store.close()
+  }
+})
