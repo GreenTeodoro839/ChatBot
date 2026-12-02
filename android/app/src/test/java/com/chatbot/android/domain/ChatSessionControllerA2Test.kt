@@ -45,7 +45,7 @@ class ChatSessionControllerA2Test {
     // -----------------------------------------------------------------------
 
     @Test
-    fun `initialize shows cached summaries and recent session before the network`() = runTest {
+    fun `initialize hydrates cached summaries but opens a new chat before the network`() = runTest {
         val api = FakeApi()
         api.modelsGate = CompletableDeferred()
         val cache = InMemorySessionCache()
@@ -65,10 +65,9 @@ class ChatSessionControllerA2Test {
         runCurrent()
 
         assertEquals(listOf("s1"), h.state.sessions.map { it.id })
-        assertEquals("缓存标题", h.state.activeSessionTitle)
-        assertEquals("s1", h.state.activeSessionId)
-        assertEquals("缓存回答", h.lastAssistantText())
-        assertEquals(StreamState.Idle, h.state.streamState)
+        assertEquals("缓存标题", h.state.sessions.single().title)
+        assertNull("冷启动固定停在新对话", h.state.activeSessionId)
+        assertTrue(h.state.messages.isEmpty())
         assertFalse(h.state.isOffline)
 
         api.summaries += SessionSummary("s1", "服务端标题", 0, 20)
@@ -81,13 +80,14 @@ class ChatSessionControllerA2Test {
         advanceUntilIdle()
 
         assertEquals("服务端标题", h.state.sessions.single().title)
-        assertEquals("服务端回答", h.lastAssistantText())
+        assertNull("联网后也不自动打开最近会话", h.state.activeSessionId)
+        assertTrue(h.state.messages.isEmpty())
         assertFalse(h.state.isOffline)
         h.finish()
     }
 
     @Test
-    fun `initialize offline keeps cached summaries and conversation`() = runTest {
+    fun `initialize offline keeps cached summaries and stays on a new chat`() = runTest {
         val api = FakeApi()
         api.modelsError = offline()
         api.listSessionsError = offline()
@@ -105,7 +105,9 @@ class ChatSessionControllerA2Test {
         advanceUntilIdle()
 
         assertEquals(listOf("s1"), h.state.sessions.map { it.id })
-        assertEquals("答", h.lastAssistantText())
+        assertEquals("缓存标题", h.state.sessions.single().title)
+        assertNull(h.state.activeSessionId)
+        assertTrue(h.state.messages.isEmpty())
         assertEquals(StreamState.Idle, h.state.streamState)
         assertTrue(h.state.isOffline)
         assertNull(h.state.errorBanner)
@@ -130,10 +132,13 @@ class ChatSessionControllerA2Test {
                 savedAt = 5,
             )
             val h = harness(api, cache)
+            h.initialize()
+            assertNull("冷启动先停在新对话", h.state.activeSessionId)
 
             h.controller.selectSession("s1")
             runCurrent()
 
+            assertEquals("s1", h.state.activeSessionId)
             assertEquals("缓存回答", h.lastAssistantText())
             assertEquals(StreamState.Idle, h.state.streamState)
 
@@ -151,7 +156,10 @@ class ChatSessionControllerA2Test {
     @Test
     fun `selectSession offline keeps the cached conversation without an error banner`() = runTest {
         val api = FakeApi()
+        api.modelsError = offline()
+        api.listSessionsError = offline()
         api.getSessionError = offline()
+        api.sessionGate = CompletableDeferred()
         val cache = InMemorySessionCache()
         cache.saveSnapshot(
             "s1",
@@ -160,11 +168,22 @@ class ChatSessionControllerA2Test {
         )
         val h = harness(api, cache)
 
-        h.controller.selectSession("s1")
+        h.controller.initialize()
         advanceUntilIdle()
+        assertNull(h.state.activeSessionId)
+        assertTrue(h.state.messages.isEmpty())
+        assertTrue(h.state.isOffline)
 
+        h.controller.selectSession("s1")
+        runCurrent()
+
+        assertEquals("s1", h.state.activeSessionId)
         assertEquals("缓存回答", h.lastAssistantText())
         assertEquals(StreamState.Idle, h.state.streamState)
+
+        api.sessionGate?.complete(Unit)
+        advanceUntilIdle()
+
         assertTrue(h.state.isOffline)
         assertNull(h.state.errorBanner)
         h.finish()
@@ -607,6 +626,11 @@ class ChatSessionControllerA2Test {
         h.controller.initialize()
         advanceUntilIdle()
         assertTrue(h.state.isOffline)
+        assertNull(h.state.activeSessionId)
+
+        h.controller.selectSession("s1")
+        advanceUntilIdle()
+        assertEquals("缓存回答", h.lastAssistantText())
 
         api.modelsError = null
         api.listSessionsError = null

@@ -85,8 +85,9 @@ class ChatSessionController(
     /**
      * 拉取模型与会话列表，并用本地偏好和模型可用性校正选中的模型与思考档位。
      *
-     * 本地缓存先出：会话摘要与最近打开会话的详情在发网络请求之前就展示，
-     * 之后再静默刷新。[offlineHint] 为 true 时先标成离线，避免界面闪一下在线态。
+     * 本地缓存先出：会话摘要在发网络请求之前就展示，之后再静默刷新。
+     * 冷启动固定停在「新对话」，不自动打开最近会话。
+     * [offlineHint] 为 true 时先标成离线，避免界面闪一下在线态。
      */
     fun initialize(offlineHint: Boolean = false) {
         if (offlineHint) {
@@ -1650,29 +1651,17 @@ class ChatSessionController(
     // 本地缓存与联网状态
     // -----------------------------------------------------------------------
 
-    /** 先把本地摘要与最近会话摆到界面上；没有缓存时什么也不做。 */
+    /**
+     * 只把本地会话摘要摆进抽屉，离线冷启动也能立刻看到历史列表。
+     * 冷启动固定停在「新对话」，不自动打开最近会话；会话详情由 [selectSession] 按需读取。
+     */
     private suspend fun hydrateFromCache() {
         val cached = runCatching { cache.getSummaries() }.getOrNull()
-        if (!cached.isNullOrEmpty()) {
-            _state.update { current ->
-                current.copy(sessions = cached.sortedByDescending { it.updatedAt })
-            }
-        }
-        if (_state.value.activeSessionId != null) {
+        if (cached.isNullOrEmpty()) {
             return
         }
-        val recentId = runCatching { cache.getMostRecentSessionId() }.getOrNull() ?: return
-        val snapshot = readSnapshot(recentId) ?: return
-        val title = _state.value.sessions.firstOrNull { it.id == recentId }?.title.orEmpty()
-        currentSessionJson = snapshot
         _state.update { current ->
-            current.copy(
-                activeSessionId = recentId,
-                activeSessionTitle = title,
-                messages = visibleMessagesOf(snapshot),
-                messageVersions = computeMessageVersions(snapshot, current.messageVersions),
-                streamState = StreamState.Idle,
-            )
+            current.copy(sessions = cached.sortedByDescending { it.updatedAt })
         }
     }
 
