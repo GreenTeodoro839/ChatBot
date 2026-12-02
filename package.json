@@ -17,6 +17,7 @@
     "android:sdk:build": "docker build -t chatbot-android-sdk:local android/docker",
     "android:test": "./android/docker/run.sh ./gradlew testDebugUnitTest",
     "android:build": "./android/docker/run.sh ./gradlew assembleDebug",
+    "android:release": "./android/docker/run.sh ./gradlew assembleRelease",
     "sandbox:build": "docker build -t chatbot-sandbox:local sandbox",
     "sandbox:pull": "docker pull ghcr.io/greenteodoro839/chatbot-sandbox:latest && docker tag ghcr.io/greenteodoro839/chatbot-sandbox:latest chatbot-sandbox:local"
   },
