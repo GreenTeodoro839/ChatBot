@@ -4,15 +4,22 @@ import com.chatbot.android.domain.ChatUiState
 import com.chatbot.android.domain.UserMessage
 
 /**
- * 用户点了版本切换之后、等新版本排好的那一下：点了哪个版本，它的切换器顶边原来离列表顶边多少像素。
+ * 用户点了版本切换之后、等新版本排好的那一下：
+ * [messageId] 是要切到的版本；[switcherTop] 是点下去时切换器顶边离屏幕顶边多少像素；
+ * [placement] 是切换前目标版本切换器被摆放过的次数，用来等它换上新内容后重新摆好。
  * [switcherTop] 量不到时为 null，这时只保证不贴底，不补滚动量。
  */
-internal data class PendingBranchAnchor(val messageId: String, val switcherTop: Int?)
+internal data class PendingBranchAnchor(
+    val messageId: String,
+    val switcherTop: Int?,
+    val placement: Int = 0,
+)
 
 /**
  * 切换后列表要补的滚动量，也就是 Web 的 `scroll.scrollTop += switcher.top - anchor.top`：
  * 新版本比旧版本长，切换器被推下去了，列表跟着往下滚同样的距离；更短时往回滚。
  * 正数往下滚，负数往上滚；前后有一个位置量不到时为 null。
+ * 两个位置都是同一个切换器相对屏幕顶边的高度，切换前后各量一次。
  */
 internal fun branchScrollDelta(anchorTop: Int?, switcherTop: Int?): Int? {
     if (anchorTop == null || switcherTop == null) {

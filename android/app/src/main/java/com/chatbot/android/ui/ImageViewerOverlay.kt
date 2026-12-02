@@ -65,7 +65,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val OverlayColor = Color.Black.copy(alpha = 0.96f)
+/** 蒙层完全不透明：下面的页面（包括顶栏标题）一点都不能透出来。 */
+private val OverlayColor = Color.Black
 private val ActionText = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
 
 /** 双击放大或回到原位的动画时长。 */

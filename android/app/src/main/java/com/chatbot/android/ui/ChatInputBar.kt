@@ -69,8 +69,8 @@ import java.io.File
 private val DRAFT_THUMBNAIL = 64.dp
 private val DRAFT_THUMBNAIL_SHAPE = RoundedCornerShape(12.dp)
 
-/** 模型胶囊最宽这么多，放不下时名字用省略号截断。 */
-private val MODEL_CAPSULE_MAX_WIDTH = 88.dp
+/** 模型胶囊最宽这么多，再窄时名字用省略号截断；有地方就尽量把名字显示全。 */
+private val MODEL_CAPSULE_MAX_WIDTH = 136.dp
 
 /**
  * 底部输入卡片：草稿附件条、1~6 行自适应输入、模型/思考/联网胶囊，以及附件和发送/停止按钮。

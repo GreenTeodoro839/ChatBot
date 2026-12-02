@@ -105,6 +105,20 @@ class BranchAnchorTest {
     }
 
     @Test
+    fun `a longer version that moves the switcher more than a viewport still returns to the same height`() {
+        val before = FakeList(replyHeight = 300).apply { scrollToEnd() }
+        val savedTop = before.switcherTop()
+
+        // 新版本长了 1600px：切换器被推到两屏之外，要补的滚动量比视口还高。
+        val after = FakeList(replyHeight = 1900).apply { scroll = before.scroll }
+        val delta = branchScrollDelta(anchorTop = savedTop, switcherTop = after.switcherTop())!!
+        assertTrue("补的滚动量超过一屏", delta > VIEWPORT_HEIGHT)
+        after.scrollBy(delta)
+
+        assertEquals(savedTop, after.switcherTop())
+    }
+
+    @Test
     fun `a shorter version near the top of the conversation is held back by the start of the list`() {
         // 对话不长，列表几乎滚不动：提问上方只有 100px。
         val before = FakeList(replyHeight = 600, historyHeight = 100).apply { scrollToEnd() }

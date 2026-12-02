@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,6 +117,9 @@ private val MESSAGE_PADDING = PaddingValues(top = 12.dp, bottom = 16.dp)
 /** 每一帧追上剩余差距的这个比例：再大像跳，再小跟不上打字机。 */
 private const val FOLLOW_FRACTION = 0.35f
 
+/** 切换版本后最多等这么多帧让新版本排好版；目标切换器一直没摆出来就不再等。 */
+private const val BRANCH_ANCHOR_WAIT_FRAMES = 4
+
 private val NoticeText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 22.sp)
 private val SummaryText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 24.sp)
 
@@ -157,20 +160,34 @@ class MessageFiles(
 private data class SourcesRequest(val sources: List<Source>, val focusIndex: Int?)
 
 /**
- * 切换版本时量位置用的坐标：列表自己，以及每个版本切换器。
- * 切换前后各读一次同一个高度，差值就是列表要补的滚动量。
+ * 切换版本时量位置用的坐标：每个版本切换器，以及它被摆放过的次数。
+ * 切换前后各读一次同一个切换器离屏幕顶边的高度，差值就是列表要补的滚动量；
+ * 次数用来在切换后等新版本重新摆好，免得量到旧位置。
  * 实例保持不变，内容没变的条目才能被整体跳过。
  */
 @Stable
 private class LayoutPositions {
-    var list: LayoutCoordinates? = null
-    val switchers = HashMap<String, LayoutCoordinates>()
+    private val switchers = HashMap<String, LayoutCoordinates>()
+    private val placements = HashMap<String, Int>()
 
-    /** [messageId] 的版本切换器顶边离列表顶边多少像素；它不在屏幕附近、还没摆出来时为 null。 */
+    /** 切换器摆好了一次：记下坐标，等它重新排版的人靠次数判断。 */
+    fun onSwitcherPlaced(messageId: String, coordinates: LayoutCoordinates) {
+        switchers[messageId] = coordinates
+        placements[messageId] = (placements[messageId] ?: 0) + 1
+    }
+
+    /** 切换器被摆放过的次数；还没摆过时为 0。 */
+    fun placement(messageId: String): Int = placements[messageId] ?: 0
+
+    /** [messageId] 的版本切换器顶边离屏幕顶边多少像素；它还没摆出来或已经回收时为 null。 */
     fun switcherTop(messageId: String): Int? {
-        val switcher = switchers[messageId] ?: return null
-        val list = list ?: return null
-        return (switcher.positionInRoot().y - list.positionInRoot().y).roundToInt()
+        val switcher = switchers[messageId]?.takeIf { it.isAttached } ?: return null
+        return switcher.positionInRoot().y.roundToInt()
+    }
+
+    /** 消息滚出屏幕被回收时把坐标丢掉；摆放次数留着，重新摆好时才能看出是新的一次。 */
+    fun remove(messageId: String) {
+        switchers.remove(messageId)
     }
 }
 
@@ -185,7 +202,8 @@ private class MessageActions(
     /** 现在能发起新的一轮：没有在生成，也有可用的模型。 */
     val canAct: Boolean,
     val positions: LayoutPositions,
-    val onSelectVersion: (messageId: String) -> Unit,
+    /** 点了某个版本：要切到哪个版本，以及点下去时切换器顶边离屏幕顶边多少像素。 */
+    val onSelectVersion: (targetMessageId: String, anchorTop: Int?) -> Unit,
     val onRegenerate: (messageId: String) -> Unit,
     val onMenu: (message: Message) -> Unit,
     val onEdit: (message: UserMessage) -> Unit,
@@ -276,17 +294,21 @@ fun MessageList(
     val currentOnRegenerate by rememberUpdatedState(onRegenerate)
     val currentOnEditQuestion by rememberUpdatedState(onEditQuestion)
 
-    /** 用户点了某个版本：先停止自动贴底并记下切换器的高度，再切换（Web 的 `selectVersion`）。 */
-    val selectVersion: (String) -> Unit = remember {
-        { messageId ->
+    /**
+     * 用户点了某个版本：先停止自动贴底并记下切换器现在的高度，再切换（Web 的 `selectVersion`）。
+     * 高度必须量当前这条消息的切换器——要切到的版本还不在列表里，量不到它。
+     */
+    val selectVersion: (String, Int?) -> Unit = remember {
+        { targetMessageId, anchorTop ->
             val wasFollowing = autoFollow.value
             autoFollow.value = false
             pendingBranch = PendingBranchAnchor(
-                messageId = messageId,
-                switcherTop = positions.switcherTop(messageId),
+                messageId = targetMessageId,
+                switcherTop = anchorTop,
+                placement = positions.placement(targetMessageId),
             )
             branchSwitches += 1
-            if (!currentOnSelectVersion(messageId)) {
+            if (!currentOnSelectVersion(targetMessageId)) {
                 // 没有切换（例如正好开始生成了）：撤回，列表保持原来的跟随状态。
                 pendingBranch = null
                 autoFollow.value = wasFollowing
@@ -368,16 +390,32 @@ fun MessageList(
     }
 
     // 切换版本之后，把新版本的切换器放回原来的高度（Web 的 `useLayoutEffect`）。
-    // 控制器受理后状态在点击回调里就更新了，所以换上新内容和点下切换器在同一次重组里，
-    // 这个副作用紧跟在它后面、在同一帧里执行：scroll 一开始会同步量一次新内容，
-    // 这时新版本的切换器已经摆好，量出差多少就滚多少。这一帧画出来时切换器已经归位。
+    // 点击回调里状态已经换好，但新内容要到下一次排版才摆出来，直接量会量到旧位置（差值为 0）。
+    // 所以等目标版本的切换器重新摆过（最多几帧）再量，差多少滚多少。
+    // 补的滚动量可能比一屏还高：scrollBy 会同步重排，一次没吃下就接着补。
     LaunchedEffect(branchSwitches) {
         val anchor = pendingBranch ?: return@LaunchedEffect
+        if (anchor.switcherTop != null) {
+            var waited = 0
+            while (positions.placement(anchor.messageId) <= anchor.placement &&
+                waited < BRANCH_ANCHOR_WAIT_FRAMES
+            ) {
+                withFrameNanos { }
+                waited++
+            }
+        }
         pendingBranch = null
-        listState.scroll {
-            val delta = branchScrollDelta(anchor.switcherTop, positions.switcherTop(anchor.messageId))
-            if (delta != null && delta != 0) {
-                scrollBy(delta.toFloat())
+        val delta = branchScrollDelta(anchor.switcherTop, positions.switcherTop(anchor.messageId))
+        if (delta != null && delta != 0) {
+            listState.scroll {
+                var remaining = delta.toFloat()
+                while (remaining != 0f) {
+                    val consumed = scrollBy(remaining)
+                    if (consumed == 0f) {
+                        break
+                    }
+                    remaining -= consumed
+                }
             }
         }
         // 切到更短的版本后列表正好停在末尾：这和用户自己滑回底部是一回事，恢复贴底。
@@ -445,7 +483,6 @@ fun MessageList(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .onPlaced { positions.list = it }
                     .nestedScroll(nestedScroll),
                 contentPadding = MESSAGE_PADDING,
                 verticalArrangement = Arrangement.spacedBy(TURN_SPACING),
@@ -569,7 +606,8 @@ fun MessageList(
 }
 
 /**
- * 版本切换器，外加量位置用的坐标：切换前后各读一次它离列表顶边的高度，见 [LayoutPositions]。
+ * 版本切换器，外加量位置用的坐标：切换前后各读一次它离屏幕顶边的高度，见 [LayoutPositions]。
+ * 点箭头时量的是当前这条消息的切换器（要切到的版本还不在列表里）。
  * 消息滚出屏幕被回收时把坐标丢掉。
  */
 @Composable
@@ -578,18 +616,18 @@ private fun TrackedBranchSwitcher(
     versions: MessageVersions,
     disabled: Boolean,
     positions: LayoutPositions,
-    onSelect: (messageId: String) -> Unit,
+    onSelect: (targetMessageId: String, anchorTop: Int?) -> Unit,
 ) {
     if (versions.ids.size > 1) {
         DisposableEffect(messageId) {
-            onDispose { positions.switchers.remove(messageId) }
+            onDispose { positions.remove(messageId) }
         }
     }
     BranchSwitcher(
         versions = versions,
         disabled = disabled,
-        onSelect = onSelect,
-        modifier = Modifier.onPlaced { positions.switchers[messageId] = it },
+        onSelect = { targetId -> onSelect(targetId, positions.switcherTop(messageId)) },
+        modifier = Modifier.onPlaced { positions.onSwitcherPlaced(messageId, it) },
     )
 }
 
@@ -753,12 +791,10 @@ private fun AssistantMessageItem(
             )
         }
         if (!streaming) {
-            // 底部操作行（Web 的 `.bottom`）：整体左移 6dp，按钮里的图标才和正文左边对齐。
+            // 底部操作行（Web 的 `.bottom`）：不再左移，左箭头离屏幕左边至少 16dp，避开系统返回手势。
             Spacer(Modifier.height(12.dp))
             Row(
-                modifier = Modifier
-                    .offset(x = (-6).dp)
-                    .height(MESSAGE_ACTION_ROW_HEIGHT),
+                modifier = Modifier.height(MESSAGE_ACTION_ROW_HEIGHT),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
