@@ -396,6 +396,92 @@ class ChatSessionControllerA2Test {
         h.finish()
     }
 
+    @Test
+    fun `selectVersion reports whether the path changed`() = runTest {
+        val api = FakeApi()
+        // 第一条提问有 u1、u1b 两版，u1 下面有 r1、r2 两版回答；当前选中的是 u1b → r1b。
+        val json = SessionTree.appendBranch(
+            original = branchedReplies(),
+            parentId = null,
+            messages = listOf(
+                encode(user("u1b", "另一个问")),
+                encode(assistant("r1b", ReplyStatus.DONE, "另一支的回答")),
+            ),
+        )
+        api.summaries += SessionSummary("s1", "标题", 0, 10)
+        api.sessions["s1"] = json
+        api.selectVersionGate = CompletableDeferred()
+        api.selectVersionHandler = { _, messageId -> SessionTree.selectVersion(json, messageId) }
+        val h = harness(api)
+        h.controller.selectSession("s1")
+        advanceUntilIdle()
+        assertEquals("另一支的回答", h.lastAssistantText())
+
+        // 不在会话里的消息，或者它的父节点不在当前路径上（另一条提问下面的回答）：什么也不做。
+        assertFalse(h.controller.selectVersion("missing"))
+        assertFalse(h.controller.selectVersion("r1"))
+        assertEquals(0, api.selectVersionCalls)
+
+        assertTrue(h.controller.selectVersion("u1"))
+        assertEquals("第一版", h.lastAssistantText())
+
+        api.selectVersionGate?.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("第一版", h.lastAssistantText())
+        h.finish()
+    }
+
+    @Test
+    fun `version switch regenerate and edit are refused while a turn is running`() = runTest {
+        val api = FakeApi()
+        api.summaries += SessionSummary("s1", "标题", 0, 10)
+        api.sessions["s1"] = linearSession(
+            "s1",
+            user("u1", "原提问"),
+            assistant("r1", ReplyStatus.DONE, "旧回答"),
+        )
+        val h = harness(api)
+        h.initialize()
+        h.controller.selectSession("s1")
+        advanceUntilIdle()
+
+        h.ids += "r2"
+        assertTrue(h.controller.regenerate("r1"))
+        runCurrent()
+
+        assertFalse(h.controller.selectVersion("r1"))
+        assertFalse(h.controller.regenerate("r1"))
+        assertFalse(h.controller.editQuestion("u1", "新提问"))
+        assertEquals("被拒绝的操作不该发请求", 0, api.selectVersionCalls)
+        h.finish()
+    }
+
+    @Test
+    fun `regenerate and editQuestion report whether they were accepted`() = runTest {
+        val api = FakeApi()
+        api.summaries += SessionSummary("s1", "标题", 0, 10)
+        api.sessions["s1"] = linearSession(
+            "s1",
+            user("u1", "原提问"),
+            assistant("r1", ReplyStatus.DONE, "旧回答"),
+        )
+        val h = harness(api)
+        h.initialize()
+        h.controller.selectSession("s1")
+        advanceUntilIdle()
+
+        // 拿提问的 id 重新生成、拿回答的 id 编辑提问、找不到的消息：都不受理。
+        assertFalse(h.controller.regenerate("u1"))
+        assertFalse(h.controller.editQuestion("r1", "新提问"))
+        assertFalse(h.controller.editQuestion("missing", "新提问"))
+        // 空白的新提问不发。
+        assertFalse(h.controller.editQuestion("u1", "   "))
+
+        h.ids += "r2"
+        assertTrue(h.controller.regenerate("r1"))
+        h.finish()
+    }
+
     // -----------------------------------------------------------------------
     // 草稿附件
     // -----------------------------------------------------------------------

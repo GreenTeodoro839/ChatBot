@@ -347,18 +347,19 @@ class ChatSessionController(
     /**
      * 重新生成当前路径上的回答：在原问题下新增一个助手版本，不覆盖旧回答与后续对话。
      * [messageId] 为 null 时取当前路径最后一条消息（必须是助手回复）。
+     * 返回 false 表示什么也没做：正在生成、没有可用的模型，或 [messageId] 不是当前路径上的回复。
      */
-    fun regenerate(messageId: String? = null) {
+    fun regenerate(messageId: String? = null): Boolean {
         val snapshot = _state.value
         if (!foreground || snapshot.isBusy) {
-            return
+            return false
         }
         if (snapshot.selectedModelInfo?.available != true) {
-            return
+            return false
         }
-        val model = snapshot.selectedModel ?: return
-        val sessionId = snapshot.activeSessionId ?: return
-        val json = currentSessionJson ?: return
+        val model = snapshot.selectedModel ?: return false
+        val sessionId = snapshot.activeSessionId ?: return false
+        val json = currentSessionJson ?: return false
         val path = SessionTree.getVisibleMessages(json)
         val index = if (messageId == null) {
             path.lastIndex
@@ -366,13 +367,13 @@ class ChatSessionController(
             path.indexOfFirst { it.string("id") == messageId }
         }
         if (index <= 0) {
-            return
+            return false
         }
         val question = path[index - 1]
         if (question.string("role") != "user" || path[index].string("role") != "assistant") {
-            return
+            return false
         }
-        val parentId = question.string("id") ?: return
+        val parentId = question.string("id") ?: return false
         val replyId = idGenerator()
         val now = clock()
         val assistant = newPendingReply(
@@ -403,32 +404,34 @@ class ChatSessionController(
                 )
             },
         )
+        return true
     }
 
     /**
      * 编辑提问：在原问题的父节点下新增「新提问 + 待生成回答」版本，沿用原附件。
      * 旧提问及其全部回答仍保留，可随时切回。
+     * 返回 false 表示什么也没做：正在生成、没有可用的模型、内容为空，或 [messageId] 不是当前路径上的提问。
      */
-    fun editQuestion(messageId: String, newContent: String) {
+    fun editQuestion(messageId: String, newContent: String): Boolean {
         val snapshot = _state.value
         val content = newContent.trim()
         if (!foreground || snapshot.isBusy || content.isEmpty()) {
-            return
+            return false
         }
         if (snapshot.selectedModelInfo?.available != true) {
-            return
+            return false
         }
-        val model = snapshot.selectedModel ?: return
-        val sessionId = snapshot.activeSessionId ?: return
-        val json = currentSessionJson ?: return
+        val model = snapshot.selectedModel ?: return false
+        val sessionId = snapshot.activeSessionId ?: return false
+        val json = currentSessionJson ?: return false
         val path = SessionTree.getVisibleMessages(json)
         val index = path.indexOfFirst { it.string("id") == messageId }
         if (index < 0) {
-            return
+            return false
         }
         val originalJson = path[index]
         if (originalJson.string("role") != "user") {
-            return
+            return false
         }
         val original = snapshot.messages.firstOrNull { it.id == messageId } as? UserMessage
         val replyId = idGenerator()
@@ -469,20 +472,24 @@ class ChatSessionController(
                 )
             },
         )
+        return true
     }
 
-    /** 切换当前路径上某条消息的兄弟版本；先本地生效，再用服务端返回的会话校正。 */
-    fun selectVersion(messageId: String) {
+    /**
+     * 切换当前路径上某条消息的兄弟版本；先本地生效，再用服务端返回的会话校正。
+     * 返回 false 表示什么也没做：正在生成，或 [messageId] 不是当前路径上某一版的兄弟版本。
+     */
+    fun selectVersion(messageId: String): Boolean {
         val snapshot = _state.value
         if (snapshot.isBusy) {
-            return
+            return false
         }
-        val sessionId = snapshot.activeSessionId ?: return
-        val json = currentSessionJson ?: return
+        val sessionId = snapshot.activeSessionId ?: return false
+        val json = currentSessionJson ?: return false
         val epoch = sessionEpoch
         val updated = SessionTree.selectVersion(json, messageId)
         if (updated === json) {
-            return
+            return false
         }
         currentSessionJson = updated
         _state.update {
@@ -517,6 +524,7 @@ class ChatSessionController(
             applySession(server)
             persistSnapshot(sessionId, server)
         }
+        return true
     }
 
     /** 加一个草稿附件并立即上传；失败时保留字节以便重试。 */

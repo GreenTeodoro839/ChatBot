@@ -86,6 +86,8 @@ private data class ImagePreviewRequest(
  * 聊天主界面：侧滑抽屉 + 顶栏 + 消息列表 + 输入栏，以及模型/思考/会话操作弹层。
  *
  * 返回键严格按顺序分层：先关图片或表格的全屏预览，再关任意弹层，再关抽屉，再收键盘，最后交给系统。
+ * 弹层（包括消息列表自己弹出的来源列表、长按菜单、编辑提问和 Token 用量）都是独立的窗口，
+ * 返回键到不了下面这一层；这里给会话操作弹层留的 `BackHandler` 只是兜底，排位仍然在抽屉和键盘之前。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -397,6 +399,9 @@ fun ChatScreen(
                         onPreviewTable = previewTable,
                         files = files,
                         downloading = downloading,
+                        onSelectVersion = controller::selectVersion,
+                        onRegenerate = controller::regenerate,
+                        onEditQuestion = controller::editQuestion,
                     )
                 }
             }

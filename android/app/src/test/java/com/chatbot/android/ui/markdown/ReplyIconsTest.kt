@@ -1,8 +1,10 @@
 package com.chatbot.android.ui.markdown
 
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +33,36 @@ class ReplyIconsTest {
                 assertTrue("$name 第 ${index + 1} 条路径既没有填充也没有描边", path.fill != null || path.stroke != null)
             }
         }
+    }
+
+    /** 消息操作行和长按菜单用到的图标，路径条数与填充方式要和 `icons.tsx` 里的 SVG 一致。 */
+    @Test
+    fun `message action icons match their svg`() {
+        fun paths(icon: ImageVector): List<VectorPath> = icon.root.paths()
+
+        // 版本切换的左右箭头是 14 的图标；复制、重新生成、编辑提问是 16 的。每个都是一条填充路径。
+        listOf(
+            ReplyIcons.ChevronRight to 14f,
+            ReplyIcons.Copy to 16f,
+            ReplyIcons.Refresh to 16f,
+            ReplyIcons.Edit to 16f,
+        ).forEach { (icon, side) ->
+            val paths = icon.root.paths()
+            assertEquals("${icon.name} 应该只有一条路径", 1, paths.size)
+            assertTrue("${icon.name} 应该是填充的", paths.single().fill != null)
+            assertEquals("${icon.name} 的视口", side, icon.viewportWidth, 0f)
+            assertEquals("${icon.name} 的视口", side, icon.viewportHeight, 0f)
+        }
+
+        // 「更多」是三个圆点。
+        assertEquals(3, paths(ReplyIcons.More).size)
+        assertTrue(paths(ReplyIcons.More).all { it.fill != null })
+
+        // 「查看 Token 用量」的两条路径在 SVG 里都是 evenodd。
+        val data = paths(ReplyIcons.Data)
+        assertEquals(2, data.size)
+        assertTrue(data.all { it.fill != null })
+        assertTrue(data.all { it.pathFillType == PathFillType.EvenOdd })
     }
 }
 

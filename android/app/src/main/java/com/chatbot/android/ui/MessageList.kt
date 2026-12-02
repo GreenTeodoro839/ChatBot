@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,14 +44,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -61,10 +65,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +83,8 @@ import com.chatbot.android.data.resolveMarkdownImageSrc
 import com.chatbot.android.domain.AssistantMessage
 import com.chatbot.android.domain.ChatUiState
 import com.chatbot.android.domain.FileAttachment
+import com.chatbot.android.domain.Message
+import com.chatbot.android.domain.MessageVersions
 import com.chatbot.android.domain.ReplyAnswer
 import com.chatbot.android.domain.ReplyStopReason
 import com.chatbot.android.domain.Source
@@ -97,6 +106,7 @@ import com.chatbot.android.ui.markdown.rememberBodyMarkdownStyle
 import com.chatbot.android.ui.markdown.rememberTypewriterText
 import com.chatbot.android.ui.theme.LocalChatBotColors
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -109,6 +119,9 @@ private const val FOLLOW_FRACTION = 0.35f
 
 private val NoticeText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 22.sp)
 private val SummaryText = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 24.sp)
+
+/** 这条消息没有兄弟版本时的占位，与 Web 的 `EMPTY_VERSIONS` 一致。 */
+private val EMPTY_VERSIONS = MessageVersions(ids = emptyList(), index = -1)
 
 /**
  * 消息里的图片和工作区文件要用到的几样东西，由聊天页提供（它拿着接口客户端）。
@@ -143,6 +156,41 @@ class MessageFiles(
 /** 要打开的来源列表；[focusIndex] 是从正文角标点进来时对应的那一条。 */
 private data class SourcesRequest(val sources: List<Source>, val focusIndex: Int?)
 
+/**
+ * 切换版本时量位置用的坐标：列表自己，以及每个版本切换器。
+ * 切换前后各读一次同一个高度，差值就是列表要补的滚动量。
+ * 实例保持不变，内容没变的条目才能被整体跳过。
+ */
+@Stable
+private class LayoutPositions {
+    var list: LayoutCoordinates? = null
+    val switchers = HashMap<String, LayoutCoordinates>()
+
+    /** [messageId] 的版本切换器顶边离列表顶边多少像素；它不在屏幕附近、还没摆出来时为 null。 */
+    fun switcherTop(messageId: String): Int? {
+        val switcher = switchers[messageId] ?: return null
+        val list = list ?: return null
+        return (switcher.positionInRoot().y - list.positionInRoot().y).roundToInt()
+    }
+}
+
+/**
+ * 消息下面的操作行和长按菜单要用的东西：现在能不能操作，点了之后做什么。
+ * 实例保持不变，内容没变的条目才能被整体跳过。
+ */
+@Stable
+private class MessageActions(
+    /** 正在生成：切换版本、重新生成、编辑提问都不能用。 */
+    val busy: Boolean,
+    /** 现在能发起新的一轮：没有在生成，也有可用的模型。 */
+    val canAct: Boolean,
+    val positions: LayoutPositions,
+    val onSelectVersion: (messageId: String) -> Unit,
+    val onRegenerate: (messageId: String) -> Unit,
+    val onMenu: (message: Message) -> Unit,
+    val onEdit: (message: UserMessage) -> Unit,
+)
+
 /** 自动贴底每帧观察到的底部情况。 */
 private data class BottomGap(
     val itemCount: Int,
@@ -172,6 +220,11 @@ private data class BottomGap(
  * 自动贴底只在用户没有主动上滑时生效，一旦用户拖动查看历史就立刻让出手指，
  * 直到滑回底部或点「回到底部」。贴底不是每帧跳到底，而是每帧追上差距的 35%，
  * 新的内容长出来时列表平滑地跟着走。
+ *
+ * 消息下面的操作行、长按菜单、编辑提问和 Token 用量都在这里：
+ * [onSelectVersion]、[onRegenerate]、[onEditQuestion] 交给会话控制器，返回 true 表示已经受理。
+ * 切换版本时停掉自动贴底，新版本排好后把它的切换器放回原来的高度（Web 的锚点保持）；
+ * 发送、编辑提问和重新生成则恢复贴底。不传这几个回调时，操作行照常显示，点了没反应。
  */
 @Composable
 fun MessageList(
@@ -181,6 +234,9 @@ fun MessageList(
     onPreviewTable: (MarkdownBlock.Table, onCitationClick: (Int) -> Unit) -> Unit = { _, _ -> },
     files: MessageFiles? = null,
     downloading: Set<String> = emptySet(),
+    onSelectVersion: (messageId: String) -> Boolean = { false },
+    onRegenerate: (messageId: String) -> Boolean = { false },
+    onEditQuestion: (messageId: String, newContent: String) -> Boolean = { _, _ -> false },
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -190,8 +246,20 @@ fun MessageList(
     val autoFollow = remember { mutableStateOf(true) }
     val replies = remember(state.activeSessionId) { ReplyModelCache() }
     val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
-    val showScrollToBottom = !autoFollow.value && canScrollForward && state.messages.isNotEmpty()
+    val positions = remember { LayoutPositions() }
+    /** 记住哪些贴底时机已经处理过。 */
+    val jumps = remember { JumpTracker() }
+    /** 用户刚点了版本切换，等新版本排好再把它的切换器放回原处（Web 的 `restoreScrollRef`）。 */
+    var pendingBranch by remember { mutableStateOf<PendingBranchAnchor?>(null) }
+    /** 每点一次版本切换加一，只用来在换上新内容之后触发归位。 */
+    var branchSwitches by remember { mutableIntStateOf(0) }
     var sourcesRequest by remember { mutableStateOf<SourcesRequest?>(null) }
+    var menuTarget by remember { mutableStateOf<Message?>(null) }
+    var editTarget by remember { mutableStateOf<UserMessage?>(null) }
+    var usageTarget by remember { mutableStateOf<AssistantMessage?>(null) }
+    // 归位之前不让「回到底部」冒出来：切换后如果正好停在末尾，归位结束时恢复贴底，它本来就不该出现。
+    val showScrollToBottom =
+        !autoFollow.value && pendingBranch == null && canScrollForward && state.messages.isNotEmpty()
     val openSources: (List<Source>, Int?) -> Unit = remember {
         { sources, focusIndex -> sourcesRequest = SourcesRequest(sources, focusIndex) }
     }
@@ -200,6 +268,66 @@ fun MessageList(
     // 生成中的正文不解析图片（Web 也是等这一段写完再加载），所以这里只在定稿的回复里用。
     val images = remember(files, sessionId) {
         files?.let { MarkdownImageContext(resolve = it.imageResolver(sessionId), onOpen = it.onOpenImage) }
+    }
+
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val currentOnSelectVersion by rememberUpdatedState(onSelectVersion)
+    val currentOnRegenerate by rememberUpdatedState(onRegenerate)
+    val currentOnEditQuestion by rememberUpdatedState(onEditQuestion)
+
+    /** 用户点了某个版本：先停止自动贴底并记下切换器的高度，再切换（Web 的 `selectVersion`）。 */
+    val selectVersion: (String) -> Unit = remember {
+        { messageId ->
+            val wasFollowing = autoFollow.value
+            autoFollow.value = false
+            pendingBranch = PendingBranchAnchor(
+                messageId = messageId,
+                switcherTop = positions.switcherTop(messageId),
+            )
+            branchSwitches += 1
+            if (!currentOnSelectVersion(messageId)) {
+                // 没有切换（例如正好开始生成了）：撤回，列表保持原来的跟随状态。
+                pendingBranch = null
+                autoFollow.value = wasFollowing
+            }
+        }
+    }
+
+    /** 重新生成会在当前路径的末尾长出一条新回答，所以回到贴底状态，跟着它走。 */
+    val regenerate: (String) -> Unit = remember {
+        { messageId ->
+            if (currentOnRegenerate(messageId)) {
+                autoFollow.value = true
+            }
+        }
+    }
+
+    /** 长按消息或点「更多」：先收掉输入框的键盘，再弹出操作菜单。 */
+    val openMenu: (Message) -> Unit = remember(focusManager, keyboard) {
+        { message ->
+            focusManager.clearFocus()
+            keyboard?.hide()
+            menuTarget = message
+        }
+    }
+    val openEditor: (UserMessage) -> Unit = remember(focusManager, keyboard) {
+        { message ->
+            focusManager.clearFocus()
+            keyboard?.hide()
+            editTarget = message
+        }
+    }
+    val actions = remember(positions, selectVersion, regenerate, openMenu, openEditor, state.isBusy, state.hasAvailableModel) {
+        MessageActions(
+            busy = state.isBusy,
+            canAct = !state.isBusy && state.hasAvailableModel,
+            positions = positions,
+            onSelectVersion = selectVersion,
+            onRegenerate = regenerate,
+            onMenu = openMenu,
+            onEdit = openEditor,
+        )
     }
 
     val nestedScroll = remember {
@@ -229,16 +357,32 @@ fun MessageList(
 
     // 切换会话或发出新消息后的第一帧直接显示底部：在布局之前就定好位置，不会先闪一下别处，
     // 之后交回给自动贴底。
-    val latestUserMessageId = state.messages.lastOrNull { it is UserMessage }?.id
-    val jumpKey = state.activeSessionId to latestUserMessageId
-    val appliedJump = remember { JumpMarker() }
     SideEffect {
-        if (appliedJump.key != jumpKey) {
-            appliedJump.key = jumpKey
+        // 用户切换版本时不跳，哪怕换掉的就是最后一条提问：切换器要留在原处，归位交给下面的副作用。
+        if (jumps.onContentChanged(jumpKey(state), pendingBranch != null)) {
             autoFollow.value = true
             if (state.messages.isNotEmpty()) {
                 listState.requestScrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
             }
+        }
+    }
+
+    // 切换版本之后，把新版本的切换器放回原来的高度（Web 的 `useLayoutEffect`）。
+    // 控制器受理后状态在点击回调里就更新了，所以换上新内容和点下切换器在同一次重组里，
+    // 这个副作用紧跟在它后面、在同一帧里执行：scroll 一开始会同步量一次新内容，
+    // 这时新版本的切换器已经摆好，量出差多少就滚多少。这一帧画出来时切换器已经归位。
+    LaunchedEffect(branchSwitches) {
+        val anchor = pendingBranch ?: return@LaunchedEffect
+        pendingBranch = null
+        listState.scroll {
+            val delta = branchScrollDelta(anchor.switcherTop, positions.switcherTop(anchor.messageId))
+            if (delta != null && delta != 0) {
+                scrollBy(delta.toFloat())
+            }
+        }
+        // 切到更短的版本后列表正好停在末尾：这和用户自己滑回底部是一回事，恢复贴底。
+        if (!listState.canScrollForward) {
+            autoFollow.value = true
         }
     }
 
@@ -301,6 +445,7 @@ fun MessageList(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .onPlaced { positions.list = it }
                     .nestedScroll(nestedScroll),
                 contentPadding = MESSAGE_PADDING,
                 verticalArrangement = Arrangement.spacedBy(TURN_SPACING),
@@ -310,11 +455,13 @@ fun MessageList(
                         is UserMessage -> item(key = message.id, contentType = "user") {
                             UserMessageItem(
                                 message = message,
+                                versions = state.messageVersions[message.id] ?: EMPTY_VERSIONS,
                                 onCopied = onCopied,
                                 fileUrl = files?.let { holder -> { fileId -> holder.attachment(fileId) } },
                                 onOpenImage = files?.onOpenImage,
                                 onOpenFile = files?.onOpenAttachmentFile,
                                 downloading = downloading,
+                                actions = actions,
                             )
                         }
 
@@ -325,6 +472,7 @@ fun MessageList(
                                 AssistantMessageItem(
                                     reply = reply,
                                     streaming = streaming,
+                                    versions = state.messageVersions[message.id] ?: EMPTY_VERSIONS,
                                     sessionId = sessionId,
                                     onCopied = onCopied,
                                     onOpenSources = openSources,
@@ -333,6 +481,7 @@ fun MessageList(
                                     images = images,
                                     files = files,
                                     downloading = downloading,
+                                    actions = actions,
                                 )
                             }
                         }
@@ -370,21 +519,122 @@ fun MessageList(
             onDismiss = { sourcesRequest = null },
         )
     }
+
+    // 长按菜单、编辑提问和 Token 用量各自是一个独立的窗口，返回键先关它们，轮不到抽屉和输入框。
+    menuTarget?.let { target ->
+        val streaming = target.id == state.activeReplyId && state.isBusy
+        val copyText = messageCopyText(target, replies, streaming)
+        MessageActionSheet(
+            preview = messagePreview(target, copyText),
+            entries = messageMenuEntries(target, canAct = actions.canAct, copyable = copyText.isNotEmpty()),
+            onSelect = { key ->
+                when (key) {
+                    MessageMenuKey.COPY -> {
+                        copyToClipboard(context, copyText)
+                        onCopied("已复制")
+                    }
+
+                    MessageMenuKey.EDIT -> if (target is UserMessage) editTarget = target
+
+                    MessageMenuKey.REGENERATE -> regenerate(target.id)
+
+                    MessageMenuKey.USAGE -> if (target is AssistantMessage) usageTarget = target
+                }
+            },
+            onDismiss = { menuTarget = null },
+        )
+    }
+    editTarget?.let { message ->
+        EditQuestionSheet(
+            message = message,
+            canSubmit = actions.canAct,
+            onSubmit = { text ->
+                if (currentOnEditQuestion(message.id, text)) {
+                    // 新提问和它的新回答排在当前路径的末尾，回到贴底状态跟着它走。
+                    autoFollow.value = true
+                    true
+                } else {
+                    false
+                }
+            },
+            onDismiss = { editTarget = null },
+        )
+    }
+    usageTarget?.let { message ->
+        TokenUsageDialog(
+            message = message,
+            onDismiss = { usageTarget = null },
+        )
+    }
 }
 
-/** 记住已经处理过的「跳到底部」时机，这样不必在组合过程里改状态。 */
-private class JumpMarker {
-    var key: Pair<String?, String?>? = null
+/**
+ * 版本切换器，外加量位置用的坐标：切换前后各读一次它离列表顶边的高度，见 [LayoutPositions]。
+ * 消息滚出屏幕被回收时把坐标丢掉。
+ */
+@Composable
+private fun TrackedBranchSwitcher(
+    messageId: String,
+    versions: MessageVersions,
+    disabled: Boolean,
+    positions: LayoutPositions,
+    onSelect: (messageId: String) -> Unit,
+) {
+    if (versions.ids.size > 1) {
+        DisposableEffect(messageId) {
+            onDispose { positions.switchers.remove(messageId) }
+        }
+    }
+    BranchSwitcher(
+        versions = versions,
+        disabled = disabled,
+        onSelect = onSelect,
+        modifier = Modifier.onPlaced { positions.switchers[messageId] = it },
+    )
+}
+
+/** 复制用的全文（Web 的 `copyText`）：提问是它本身；回答见 [replyCopyText]。 */
+private fun messageCopyText(message: Message, replies: ReplyModelCache, streaming: Boolean): String =
+    when (message) {
+        is UserMessage -> message.content
+        is AssistantMessage -> replyCopyText(replies.get(message, streaming), streaming)
+    }
+
+/**
+ * 回答的复制全文（Web 的 `copyText`）：正文和模板答复用空行接起来；
+ * 两者都没有（出错或没输出就结束）时复制提示文字。
+ */
+internal fun replyCopyText(reply: AssistantReply, streaming: Boolean): String {
+    val message = reply.message
+    // 安全拒绝：已下发的正文按协议丢弃，不复制。
+    val refused = message.stopReason == ReplyStopReason.REFUSAL
+    val notice = if (streaming) null else describeReply(message)
+    val template = notice?.takeIf { it.response }
+    return listOfNotNull(if (refused) null else reply.view.answer?.text, template?.text)
+        .joinToString("\n\n")
+        .ifEmpty { notice?.text.orEmpty() }
+}
+
+/** 长按菜单标题位显示的那一行：消息的第一行；只有附件的提问写有几个附件。 */
+private fun messagePreview(message: Message, copyText: String): String? {
+    val firstLine = copyText.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)
+    if (firstLine != null) return firstLine
+    return (message as? UserMessage)?.files?.size?.takeIf { it > 0 }?.let { "$it 个附件" }
 }
 
 /**
  * 一条助手回复：过程时间线、正文、提示、本轮产出的文件、搜索汇总与操作行，
  * 与 Web 的 `AssistantMessage.tsx` 一一对应。
+ *
+ * 回答结束后下面是操作行（Web 的 `.bottom`）：有兄弟版本时先是版本切换器，然后是复制、重新生成和「更多」。
+ * 整条回复长按也会弹出操作菜单；正文里链接、角标、代码的复制、图片这些自己能点的东西各点各的，
+ * 不受长按影响。行和按钮都交给 [actions]。
  */
 @Composable
 private fun AssistantMessageItem(
     reply: AssistantReply,
     streaming: Boolean,
+    versions: MessageVersions,
     sessionId: String?,
     onCopied: (String) -> Unit,
     onOpenSources: (List<Source>, Int?) -> Unit,
@@ -393,6 +643,7 @@ private fun AssistantMessageItem(
     images: MarkdownImageContext?,
     files: MessageFiles?,
     downloading: Set<String>,
+    actions: MessageActions,
     modifier: Modifier = Modifier,
 ) {
     val message = reply.message
@@ -416,9 +667,7 @@ private fun AssistantMessageItem(
         val open: (MarkdownBlock.Table) -> Unit = { table -> onPreviewTable(table, onCitationClick) }
         open
     }
-    val copyText = remember(message, notice) {
-        listOfNotNull(answer?.text, template?.text).joinToString("\n\n").ifEmpty { notice?.text.orEmpty() }
-    }
+    val copyText = remember(message, notice) { replyCopyText(reply, streaming) }
     // 回调保持同一个实例：产出文件的地址只随会话变，下载进度由调用方按路径查。
     val workspaceFileUrl = remember(files, sessionId) { { path: String -> files?.workspaceFile(sessionId, path) } }
     val outputFiles = message.files.orEmpty()
@@ -426,7 +675,15 @@ private fun AssistantMessageItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .combinedClickable(
+                // 长按弹出操作菜单。点一下没有反应，所以不画点按的反馈。
+                interactionSource = null,
+                indication = null,
+                onClick = {},
+                onLongClickLabel = "更多操作",
+                onLongClick = { actions.onMenu(message) },
+            ),
     ) {
         if (showArea) {
             ReplyArea(
@@ -495,12 +752,49 @@ private fun AssistantMessageItem(
                 onClick = { onOpenSources(view.searchResults, null) },
             )
         }
-        if (!streaming && copyText.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            CopyAction(onClick = {
-                copyToClipboard(context, copyText)
-                onCopied("已复制")
-            })
+        if (!streaming) {
+            // 底部操作行（Web 的 `.bottom`）：整体左移 6dp，按钮里的图标才和正文左边对齐。
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .offset(x = (-6).dp)
+                    .height(MESSAGE_ACTION_ROW_HEIGHT),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TrackedBranchSwitcher(
+                    messageId = message.id,
+                    versions = versions,
+                    disabled = actions.busy,
+                    positions = actions.positions,
+                    onSelect = actions.onSelectVersion,
+                )
+                if (copyText.isNotEmpty()) {
+                    ActionGlyph(
+                        icon = ReplyIcons.Copy,
+                        label = "复制",
+                        enabled = true,
+                        onClick = {
+                            copyToClipboard(context, copyText)
+                            onCopied("已复制")
+                        },
+                    )
+                }
+                ActionGlyph(
+                    icon = ReplyIcons.Refresh,
+                    label = "重新生成",
+                    enabled = !actions.busy && !refused && actions.canAct,
+                    onClick = { actions.onRegenerate(message.id) },
+                )
+                // 「更多」是横着的三个点转 90°，和长按是同一个菜单。
+                ActionGlyph(
+                    icon = ReplyIcons.More,
+                    label = "更多操作",
+                    enabled = true,
+                    rotate = 90f,
+                    onClick = { actions.onMenu(message) },
+                )
+            }
         }
     }
 }
@@ -653,30 +947,6 @@ private fun SearchSummary(count: Int, sources: List<Source>, onClick: () -> Unit
     }
 }
 
-/** 回答下方的复制按钮：28dp 的圆形点击区域，图标用弱化的颜色。 */
-@Composable
-private fun CopyAction(onClick: () -> Unit) {
-    val chatColors = LocalChatBotColors.current
-    Box(
-        modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .semantics {
-                role = Role.Button
-                contentDescription = "复制"
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = ReplyIcons.Copy,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = chatColors.labelTertiary,
-        )
-    }
-}
-
 /** 消息里图片的边长（Web 的 `--message-file-image-size`）：纯图片 120，与文件混排时 64。 */
 private val USER_IMAGE_SIZE = 120.dp
 private val USER_IMAGE_SIZE_MIXED = 64.dp
@@ -684,18 +954,23 @@ private val USER_IMAGE_SHAPE = RoundedCornerShape(14.dp)
 private val USER_MESSAGE_FILE_GAP = 10.dp
 
 /**
- * 用户消息：靠右的圆角气泡，长按复制。有附件时先在气泡上方靠右排开图片和文件卡片，
+ * 用户消息：靠右的圆角气泡，长按弹出操作菜单。有附件时先在气泡上方靠右排开图片和文件卡片，
  * 间距 10dp、底边对齐（Web 的 `UserMessage.module.css`）；没有文字时不画气泡。
+ *
+ * 气泡下面靠右是操作行（Web 的 `.bottom`，离气泡 6dp）：复制、编辑提问，最右边是版本切换器。
+ * Web 上编辑框在原处展开，这里点「编辑提问」从底部弹出面板。
  */
 @Composable
 private fun UserMessageItem(
     message: UserMessage,
+    versions: MessageVersions,
     onCopied: (String) -> Unit,
     modifier: Modifier = Modifier,
     fileUrl: ((fileId: String) -> String?)? = null,
     onOpenImage: ((model: Any, name: String) -> Unit)? = null,
     onOpenFile: ((file: FileAttachment) -> Unit)? = null,
     downloading: Set<String> = emptySet(),
+    actions: MessageActions,
 ) {
     val context = LocalContext.current
     val chatColors = LocalChatBotColors.current
@@ -730,16 +1005,45 @@ private fun UserMessageItem(
                         modifier = Modifier
                             .combinedClickable(
                                 onClick = {},
-                                onLongClick = {
-                                    copyToClipboard(context, message.content)
-                                    onCopied("已复制")
-                                },
+                                onLongClickLabel = "更多操作",
+                                onLongClick = { actions.onMenu(message) },
                             )
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.height(MESSAGE_ACTION_ROW_HEIGHT),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (message.content.isNotEmpty()) {
+                    ActionGlyph(
+                        icon = ReplyIcons.Copy,
+                        label = "复制",
+                        enabled = true,
+                        onClick = {
+                            copyToClipboard(context, message.content)
+                            onCopied("已复制")
+                        },
+                    )
+                }
+                ActionGlyph(
+                    icon = ReplyIcons.Edit,
+                    label = "编辑提问",
+                    enabled = actions.canAct,
+                    onClick = { actions.onEdit(message) },
+                )
+                TrackedBranchSwitcher(
+                    messageId = message.id,
+                    versions = versions,
+                    disabled = actions.busy,
+                    positions = actions.positions,
+                    onSelect = actions.onSelectVersion,
+                )
             }
         }
     }
