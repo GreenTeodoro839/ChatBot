@@ -3,6 +3,9 @@ package com.chatbot.android.data
 import com.chatbot.android.ui.markdown.MarkdownBlock
 import com.chatbot.android.ui.markdown.MarkdownBlockSplitter
 import com.chatbot.android.ui.markdown.StreamingMarkdownSplitter
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -237,6 +240,75 @@ class AttachmentHelperTest {
         val shortened = safeFileName(longName)
         assertEquals(120, shortened.length)
         assertEquals("pdf", fileExtension(shortened))
+    }
+
+    // -----------------------------------------------------------------------
+    // 压缩结果落盘
+    // -----------------------------------------------------------------------
+
+    private fun withTempDir(block: (File) -> Unit) {
+        val dir = Files.createTempDirectory("attachment-helper").toFile()
+        try {
+            block(dir)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `committing onto the same path replaces the original and keeps the compressed bytes`() = withTempDir { dir ->
+        val original = File(dir, "photo.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val temp = File(dir, ".recompress-1.jpg").apply { writeBytes(byteArrayOf(9, 8, 7)) }
+
+        val result = commitRecompressedFile(original, temp, File(dir, "photo.jpg"))
+
+        // 和原文件同名时结果还是这个文件，内容已经是压缩后的，临时文件清掉。
+        assertEquals(File(dir, "photo.jpg"), result)
+        assertTrue(result.exists())
+        assertArrayEquals(byteArrayOf(9, 8, 7), result.readBytes())
+        assertFalse(temp.exists())
+    }
+
+    @Test
+    fun `committing onto a new extension removes the original`() = withTempDir { dir ->
+        val original = File(dir, "chart.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val temp = File(dir, ".recompress-2.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+        val result = commitRecompressedFile(original, temp, File(dir, "chart.jpg"))
+
+        assertEquals(File(dir, "chart.jpg"), result)
+        assertTrue(result.exists())
+        assertArrayEquals(byteArrayOf(4, 5, 6), result.readBytes())
+        assertFalse("换了后缀后原文件不再保留", original.exists())
+        assertFalse(temp.exists())
+    }
+
+    @Test
+    fun `committing an uppercase extension creates the lowercase name on case-sensitive storage`() = withTempDir { dir ->
+        val original = File(dir, "PHOTO.JPG").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val temp = File(dir, ".recompress-3.jpg").apply { writeBytes(byteArrayOf(7, 7, 7)) }
+
+        val result = commitRecompressedFile(original, temp, File(dir, "PHOTO.jpg"))
+
+        assertEquals(File(dir, "PHOTO.jpg"), result)
+        assertTrue(result.exists())
+        assertArrayEquals(byteArrayOf(7, 7, 7), result.readBytes())
+        assertFalse(original.exists())
+        assertFalse(temp.exists())
+    }
+
+    @Test
+    fun `committing replaces an already existing target`() = withTempDir { dir ->
+        val original = File(dir, "scan.tif").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val target = File(dir, "scan.jpg").apply { writeBytes(byteArrayOf(0, 0, 0)) }
+        val temp = File(dir, ".recompress-4.jpg").apply { writeBytes(byteArrayOf(5, 5, 5)) }
+
+        commitRecompressedFile(original, temp, target)
+
+        assertTrue(target.exists())
+        assertArrayEquals(byteArrayOf(5, 5, 5), target.readBytes())
+        assertFalse(original.exists())
+        assertFalse(temp.exists())
     }
 
     // -----------------------------------------------------------------------

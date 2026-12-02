@@ -177,6 +177,29 @@ internal fun replaceExtension(name: String, extension: String): String {
     return "$base.$extension"
 }
 
+/**
+ * 把重新编码好的 [temp] 落到 [target]。
+ *
+ * [target] 可能和 [original] 是同一个文件（`.jpg` 缩完还是 `.jpg`，大多数手机照片都是这样），
+ * 也可能是换了后缀的新名字（`.png -> .jpg`、`.JPG -> .jpg`）。无论哪种，[target] 都要拿到
+ * [temp] 的内容，[temp] 用完即删；[target] 和 [original] 不同时原文件也不再保留。
+ */
+internal fun commitRecompressedFile(original: File, temp: File, target: File): File {
+    // 同目录内 rename 一般原子生效，也顺带覆盖了 target == original 的情况。
+    if (temp.renameTo(target)) {
+        if (target != original) original.delete()
+        return target
+    }
+    // 有些平台 rename 不覆盖已存在的文件：让出原文件和目标位置再试一次。
+    if (target != original) original.delete()
+    target.delete()
+    if (temp.renameTo(target)) return target
+    // 最后兜底：复制过去再删临时文件。
+    temp.copyTo(target, overwrite = true)
+    temp.delete()
+    return target
+}
+
 private const val MAX_FILE_NAME_LENGTH = 120
 
 /** 当作缓存文件名的名字：只留最后一段路径，去掉路径分隔符，太长时截短但保留扩展名。 */
@@ -246,8 +269,8 @@ object AttachmentHelper {
             ?: uri.lastPathSegment?.substringAfterLast('/')
             ?: "file"
         var fileName = safeFileName(displayName)
-        val mime = mimeType
-            ?: resolverMime?.takeIf { it.isNotBlank() }
+        val mime = (mimeType ?: resolverMime)
+            ?.takeIf { it.isNotBlank() }
             ?: MIME_BY_EXTENSION[fileExtension(fileName)].orEmpty()
         // 没有后缀的名字按类型补一个，后端和沙箱都靠它认文件。
         if (fileExtension(fileName).isEmpty() && mime.isNotEmpty()) {
@@ -264,9 +287,12 @@ object AttachmentHelper {
             copyInto(resolver, uri, staged)
             val compressed = if (isImage) recompress(staged, fileName) else null
             if (compressed == null) {
-                PreparedAttachment(name = fileName, mimeType = mime, isImage = isImage, file = staged)
+                val fallbackMime = mime.ifBlank {
+                    MIME_BY_EXTENSION[fileExtension(fileName)] ?: "application/octet-stream"
+                }
+                PreparedAttachment(name = fileName, mimeType = fallbackMime, isImage = isImage, file = staged)
             } else {
-                staged.delete()
+                // 压缩成功后原文件已由 commitRecompressedFile 处理掉，不能再删一遍。
                 PreparedAttachment(
                     name = compressed.file.name,
                     mimeType = compressed.format.mimeType,
@@ -372,8 +398,10 @@ object AttachmentHelper {
         if (scaled == null) return null
         val format = imageOutputFormat(name, original.length())
         val output = File(original.parentFile, replaceExtension(name, format.extension))
+        // 先写到单独的临时文件：目标文件可能和原文件同名，直接写会毁掉原图。
+        val temp = File(original.parentFile, ".recompress-${UUID.randomUUID()}.${format.extension}")
         try {
-            FileOutputStream(output).use { stream ->
+            FileOutputStream(temp).use { stream ->
                 val ok = if (format == ImageOutput.PNG) {
                     scaled.compress(Bitmap.CompressFormat.PNG, 100, stream)
                 } else {
@@ -381,13 +409,14 @@ object AttachmentHelper {
                 }
                 if (!ok) throw IOException("图片编码失败")
             }
-            return Recompressed(output, format)
-        } catch (e: IOException) {
-            output.delete()
+        } catch (e: Exception) {
+            // 编码失败时只清掉临时文件，原图留着给调用方原样上传。
+            temp.delete()
             return null
         } finally {
             scaled.recycle()
         }
+        return Recompressed(commitRecompressedFile(original, temp, output), format)
     }
 
     /** 先按 EXIF 方向转正，再等比缩到长边不超过 [MAX_IMAGE_EDGE]。 */
