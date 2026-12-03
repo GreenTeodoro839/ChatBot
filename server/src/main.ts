@@ -6,18 +6,17 @@ import { createTurnRegistry } from './chat/turns.ts'
 import {
   ConfigError,
   ConfigMissingError,
-  loadConfig,
-  resolveConfigPath,
+  loadStartupConfig,
   type Config,
+  type StartupConfigResult,
 } from './config.ts'
 import { createApp } from './http/app.ts'
 import { createLogger } from './log.ts'
 import { createAutoMemoryStore } from './memory/auto-store.ts'
-import { createMemoryRuntime } from './memory/runtime.ts'
 import { runScheduledDistill } from './memory/scheduler.ts'
-import { createModelRegistry } from './providers/registry.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from './sandbox/manager.ts'
-import type { SandboxAvailability, SandboxManager } from './sandbox/types.ts'
+import type { SandboxAvailability, SandboxController } from './sandbox/types.ts'
+import { buildRuntimeSnapshot, createRuntimeHolder } from './runtime.ts'
 import { userDir } from './storage/files.ts'
 import { createSessionStore, loadAllSessions } from './storage/sessions.ts'
 
@@ -42,11 +41,12 @@ const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 /** 建沙箱管理器。运行时还没合并或初始化失败时只记一行，服务照常启动。 */
-const createSandbox = (config: Config): SandboxManager | null => {
+const createSandbox = (config: Config, hostDataDir: string | null): SandboxController | null => {
   try {
     return createSandboxManager({
       ...DEFAULT_SANDBOX_OPTIONS,
       userDir: userDir(config.dataDir),
+      ...(hostDataDir === null ? {} : { hostUserDir: userDir(hostDataDir) }),
       uid: process.getuid?.() ?? 0,
       gid: process.getgid?.() ?? 0,
       image: config.sandbox.image,
@@ -63,10 +63,9 @@ const createSandbox = (config: Config): SandboxManager | null => {
 }
 
 const start = async (): Promise<void> => {
-  let config: Config
+  let startup: StartupConfigResult
   try {
-    const configPath = resolveConfigPath(process.argv.slice(2), process.env)
-    config = await loadConfig(configPath)
+    startup = await loadStartupConfig(process.argv.slice(2), process.env)
   } catch (error) {
     if (error instanceof ConfigMissingError) {
       logger.info(error.message)
@@ -80,6 +79,11 @@ const start = async (): Promise<void> => {
     return
   }
 
+  const config = startup.config
+  if (!startup.configExists) {
+    logger.info(`未找到配置文件 ${startup.configPath}，以默认空配置启动，可通过管理后台进行配置`)
+  }
+
   if (!config.auth) {
     logger.info('没有配置登录口令，所有接口直接可用')
   }
@@ -88,8 +92,17 @@ const start = async (): Promise<void> => {
     logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
   }
 
-  // 名字重名在这里就报错退出，早于建目录、打开会话数据库和清理沙箱容器
-  const registry = await createModelRegistry(config)
+  // 名字重名、api 不认识在这里就报错退出，早于建目录、打开会话数据库和清理沙箱容器
+  const initial = await buildRuntimeSnapshot(config, startup.rawDoc, {
+    log: (message) => logger.info(message),
+  })
+  // 配置热更新只在内存里换快照；sandbox 的参数由下面订阅时推过去。
+  const runtime = createRuntimeHolder(initial, {
+    configPath: startup.configPath,
+    hostDataDir: startup.hostDataDir,
+    envOverrides: startup.envOverrides,
+    log: (message) => logger.info(message),
+  })
 
   // 目前只有一个默认用户，先把它的目录建出来
   try {
@@ -99,7 +112,10 @@ const start = async (): Promise<void> => {
   }
 
   const turns = createTurnRegistry()
-  const sandbox = createSandbox(config)
+  const sandbox = createSandbox(config, startup.hostDataDir)
+  runtime.subscribe((snapshot) => {
+    sandbox?.configure(snapshot.config.sandbox)
+  })
   try {
     await sandbox?.startup()
   } catch (error) {
@@ -118,19 +134,14 @@ const start = async (): Promise<void> => {
   const user = userDir(config.dataDir)
   const sessions = createSessionStore(user)
   const autoMemory = createAutoMemoryStore(user, { log: (message) => logger.error(message) })
-  const memoryRuntime = createMemoryRuntime(config, registry, {
-    log: (message) => logger.info(message),
-  })
 
   const app = createApp({
-    config,
-    registry,
+    runtime,
     turns,
     sandbox,
     ...(sandboxAvailability === undefined ? {} : { sandboxAvailability }),
     sessions,
     autoMemory,
-    memoryRuntime,
     logger,
     staticRoot: staticDir,
   })
@@ -143,9 +154,11 @@ const start = async (): Promise<void> => {
   )
 
   // 后台每 30 分钟做一次纯本地巡检；定时器 unref，退出信号时清掉。
+  // 无论启动时有没有记忆配置都挂上，之后在管理后台打开记忆也能直接生效。
   let memoryTimer: NodeJS.Timeout | null = null
   let memoryTicking = false
   const runMemoryTick = async (): Promise<void> => {
+    const memoryRuntime = runtime.current().memoryRuntime
     if (memoryRuntime === null || memoryTicking) {
       return
     }
@@ -173,13 +186,10 @@ const start = async (): Promise<void> => {
       memoryTicking = false
     }
   }
-  if (memoryRuntime !== null) {
-    memoryTimer = setInterval(() => {
-      void runMemoryTick()
-    }, MEMORY_TICK_MS)
-    memoryTimer.unref()
-  }
-
+  memoryTimer = setInterval(() => {
+    void runMemoryTick()
+  }, MEMORY_TICK_MS)
+  memoryTimer.unref()
   let stopping = false
   const shutdown = (signal: string): void => {
     if (stopping) {

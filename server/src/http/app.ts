@@ -41,6 +41,7 @@ import { createAutoMemoryStore, type AutoMemoryStore } from '../memory/auto-stor
 import { createMemoryRuntime, type MemoryRuntime } from '../memory/runtime.ts'
 import { createMemoryStore, type MemoryStore } from '../memory/store.ts'
 import type { ModelRegistry } from '../providers/registry.ts'
+import type { RuntimeHolder, RuntimeSnapshot } from '../runtime.ts'
 import {
   isSessionId,
   SandboxError,
@@ -74,8 +75,12 @@ import {
 /** Hono 应用和全部路由。纯逻辑在 config/providers/chat 里，这里只做 HTTP。 */
 
 export type AppDeps = {
-  config: Config
-  registry: ModelRegistry
+  /** 启动时的配置；提供 runtime 时可以省略 */
+  config?: Config
+  /** 启动时的模型注册表；提供 runtime 时可以省略 */
+  registry?: ModelRegistry
+  /** 热更新的运行时；提供后接口每次从它取当前配置、模型和搜索 */
+  runtime?: RuntimeHolder
   turns: TurnRegistry
   /** 联网搜索适配器；不传时按配置里的搜索密钥新建，null 表示联网不可用 */
   search?: SearchAdapter | null
@@ -96,6 +101,8 @@ export type AppDeps = {
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
+  /** 管理后台路由，挂在 /admin 下、静态文件兜底之前 */
+  admin?: Hono<AppEnv>
   bodyLimit?: number
   heartbeatMs?: number
   timeoutMs?: number
@@ -187,24 +194,52 @@ const rfc5987 = (name: string): string =>
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`
   )
 
-export const createApp = (deps: AppDeps): Hono<AppEnv> => {
-  const { config, registry, turns } = deps
-  const logger = deps.logger ?? createLogger()
-  const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
-  const heartbeatMs = deps.heartbeatMs ?? 15_000
-  const timeoutMs = deps.timeoutMs ?? 60_000
-  const idleMs = deps.idleMs ?? config.limits.idleMs ?? 600_000
-  const now = deps.now ?? Date.now
-  const limiter = createLoginLimiter({ now })
-  const staticRoot = deps.staticRoot === undefined ? config.staticDir : deps.staticRoot
-  const search: SearchAdapter | null =
+/** 没有 runtime 的旧调用方：用传进来的 config、registry 拼一份固定的快照。 */
+const buildStaticSnapshot = (deps: AppDeps, logger: Logger): RuntimeSnapshot => {
+  const { config, registry } = deps
+  if (config === undefined || registry === undefined) {
+    throw new Error('createApp 需要 config 和 registry，或者提供 runtime')
+  }
+  const search =
     deps.search === undefined
       ? config.search?.apiKey === undefined
         ? null
         : createSearchAdapter(config)
       : deps.search
+  const memoryRuntime =
+    deps.memoryRuntime === undefined
+      ? createMemoryRuntime(config, registry, { log: (message) => logger.info(message) })
+      : deps.memoryRuntime
+  const titleRuntime =
+    deps.title === undefined
+      ? createTitleRuntime(config, registry, { log: (message) => logger.info(message) })
+      : deps.title
+  return { config, rawDoc: {}, registry, search, memoryRuntime, titleRuntime }
+}
+
+export const createApp = (deps: AppDeps): Hono<AppEnv> => {
+  const { turns } = deps
+  const logger = deps.logger ?? createLogger()
+  const staticSnapshot = deps.runtime === undefined ? buildStaticSnapshot(deps, logger) : null
+  const getRuntime = (): RuntimeSnapshot => {
+    if (deps.runtime !== undefined) {
+      return deps.runtime.current()
+    }
+    if (staticSnapshot !== null) {
+      return staticSnapshot
+    }
+    throw new Error('createApp 没有可用的运行时配置')
+  }
+  // dataDir、staticDir、listen 都是启动级的，热更新只换模型、搜索、记忆和标题这些运行时对象。
+  const startupConfig = getRuntime().config
+  const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
+  const heartbeatMs = deps.heartbeatMs ?? 15_000
+  const timeoutMs = deps.timeoutMs ?? 60_000
+  const now = deps.now ?? Date.now
+  const limiter = createLoginLimiter({ now })
+  const staticRoot = deps.staticRoot === undefined ? startupConfig.staticDir : deps.staticRoot
   const manager = deps.sandbox ?? null
-  const user = userDir(config.dataDir)
+  const user = userDir(startupConfig.dataDir)
   const store = createFileStore(user)
   const sessions = deps.sessions ?? createSessionStore(user)
   const memory =
@@ -219,18 +254,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       log: (message) => logger.error(message),
       now,
     })
-  const memoryRuntime =
-    deps.memoryRuntime === undefined
-      ? createMemoryRuntime(config, registry, { log: (message) => logger.info(message) })
-      : deps.memoryRuntime
-  const titleRuntime =
-    deps.title === undefined
-      ? createTitleRuntime(config, registry, { log: (message) => logger.info(message) })
-      : deps.title
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
-  // 这样构建镜像之后不用重启服务。
+  // 这样构建镜像之后不用重启服务。配置热更新后镜像可能变了，缓存一并清掉。
   let availability: SandboxAvailability | null = deps.sandboxAvailability ?? null
+  deps.runtime?.subscribe(() => {
+    availability = null
+  })
   const sandboxStatus = async (refresh: boolean): Promise<SandboxAvailability> => {
     if (manager === null) {
       return { available: false, reason: 'docker' }
@@ -295,10 +325,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.use('/api/*', async (c, next) => {
+    const auth = getRuntime().config.auth
     if (c.req.method !== 'GET' && !isSameOrigin(c)) {
       return jsonError(c, 403, 'Origin 不一致')
     }
-    if (!config.auth) {
+    if (!auth) {
       await next()
       return
     }
@@ -309,7 +340,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const token =
       readBearerToken(c.req.header('authorization')) ??
       readCookie(c.req.header('cookie'), SESSION_COOKIE)
-    if (!verifySessionToken(token, config.auth.password, now())) {
+    if (!verifySessionToken(token, auth.password, now())) {
       return jsonError(c, 401, '需要登录')
     }
     await next()
@@ -317,14 +348,15 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.get('/api/status', (c) => {
+    const auth = getRuntime().config.auth
     const response: StatusResponse = {
-      authRequired: config.auth !== null,
+      authRequired: auth !== null,
       loggedIn:
-        config.auth === null ||
+        auth === null ||
         verifySessionToken(
           readBearerToken(c.req.header('authorization')) ??
             readCookie(c.req.header('cookie'), SESSION_COOKIE),
-          config.auth.password,
+          auth.password,
           now()
         ),
     }
@@ -332,6 +364,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.post('/api/auth/login', async (c) => {
+    const auth = getRuntime().config.auth
     const address = clientAddress(c)
     if (limiter.isLimited(address)) {
       return jsonError(c, 429, '尝试太多次，请稍后再试')
@@ -357,14 +390,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 400, 'mode 只能是 cookie 或 bearer', 'bad_request')
     }
     const mode = headerMode ?? bodyMode ?? 'cookie'
-    if (!config.auth) {
+    if (!auth) {
       if (mode === 'bearer') {
         const response: LoginTokenResponse = { token: null, expiresAt: null }
         return c.json(response)
       }
       return c.body(null, 204)
     }
-    if (!verifyPassword(body.value.password, config.auth.password)) {
+    if (!verifyPassword(body.value.password, auth.password)) {
       limiter.recordFailure(address)
       return jsonError(c, 401, '口令错误')
     }
@@ -372,15 +405,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const at = now()
     if (mode === 'bearer') {
       const response: LoginTokenResponse = {
-        token: createSessionToken(config.auth.password, at),
+        token: createSessionToken(auth.password, at),
         expiresAt: at + SESSION_TTL_MS,
       }
       return c.json(response)
     }
-    c.header(
-      'Set-Cookie',
-      sessionCookie(createSessionToken(config.auth.password, at), isSecureRequest(c))
-    )
+    c.header('Set-Cookie', sessionCookie(createSessionToken(auth.password, at), isSecureRequest(c)))
     return c.body(null, 204)
   })
 
@@ -390,10 +420,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.get('/api/models', async (c) => {
-    return c.json(await registry.modelsResponse())
+    return c.json(await getRuntime().registry.modelsResponse())
   })
 
   app.post('/api/chat', async (c) => {
+    // 这一轮从头到尾都用开始时抓到的快照：并发的配置热更新不影响进行中的生成。
+    const snap = getRuntime()
+    const idleMs = deps.idleMs ?? snap.config.limits.idleMs ?? 600_000
     const body = await readJsonBody(c.req.raw, bodyLimit)
     if (!body.ok) {
       return jsonError(
@@ -408,8 +441,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 400, validation.message, 'bad_request')
     }
     const command = validation.command
-    const model = registry.getModel(command.model.provider, command.model.name)
-    const provider = model === undefined ? undefined : registry.getProvider(model.provider)
+    const model = snap.registry.getModel(command.model.provider, command.model.name)
+    const provider = model === undefined ? undefined : snap.registry.getProvider(model.provider)
 
     // 先占住会话再开流：同一个会话已经有一轮在生成时，409 是普通的 HTTP 状态码
     const turnId = randomUUID()
@@ -497,7 +530,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             })
             return
           }
-          if (command.tools.web && search === null) {
+          if (command.tools.web && snap.search === null) {
             await emit({
               type: 'error',
               kind: 'search_unavailable',
@@ -505,7 +538,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             })
             return
           }
-          if ((await registry.models.checkAuth(provider.id)) === undefined) {
+          if ((await snap.registry.models.checkAuth(provider.id)) === undefined) {
             await emit({
               type: 'error',
               kind: 'provider_unconfigured',
@@ -554,7 +587,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             } catch (error) {
               const safe = sanitizeMessage(
                 error instanceof Error ? error.message : String(error),
-                registry.apiKeys
+                snap.registry.apiKeys
               )
               if (error instanceof SandboxError && error.code === 'unavailable') {
                 await emit({ type: 'error', kind: 'sandbox_unavailable', message: safe })
@@ -608,13 +641,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             maxRetries: 1,
             timeoutMs,
             ...(command.reasoning === 'off' ? {} : { reasoning: command.reasoning }),
-            ...(config.limits.maxTokens === undefined
+            ...(snap.config.limits.maxTokens === undefined
               ? {}
-              : { maxTokens: config.limits.maxTokens }),
+              : { maxTokens: snap.config.limits.maxTokens }),
           }
           const outcome = await runChatLoop({
             call: (scoreModel, scoreContext, streamOptions) =>
-              registry.models.streamSimple(scoreModel, scoreContext, streamOptions),
+              snap.registry.models.streamSimple(scoreModel, scoreContext, streamOptions),
             model,
             context,
             options,
@@ -633,13 +666,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             toolsEnabled: command.tools.web,
             memoryTools: memoryEnabled,
             sandbox,
-            search,
+            search: snap.search,
             emit,
             idle: { idleMs, abort: () => controller.abort() },
             afterModelRequest: () => persist(null),
             signal: controller.signal,
-            maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
-            redact: (text) => redactSecrets(text, registry.apiKeys),
+            maxSteps: snap.config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
+            redact: (text) => redactSecrets(text, snap.registry.apiKeys),
             now,
           })
           if (outcome.type === 'idle') {
@@ -672,7 +705,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             return
           }
           if (outcome.type === 'error') {
-            const classified = classifyChatError(outcome.message, model, registry.apiKeys)
+            const classified = classifyChatError(outcome.message, model, snap.registry.apiKeys)
             logger.error(`chat failed: ${classified.kind}: ${classified.message}`)
             await emit({ type: 'error', kind: classified.kind, message: classified.message })
             return
@@ -680,10 +713,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           // 正式标题只根据首条提问和首轮回答的正文生成，不经过思考块或工具输出。
           // 和文件列表并发，最多等 10 秒；失败时仍然用临时标题。
           let titlePromise: Promise<string | null> | null = null
-          if (firstTurnTitle && titleRuntime !== null) {
+          if (firstTurnTitle && snap.titleRuntime !== null) {
             const answer = getReplyText(reply).trim()
             if (answer !== '') {
-              titlePromise = titleRuntime.generate(
+              titlePromise = snap.titleRuntime.generate(
                 { question: question.text, answer },
                 controller.signal
               )
@@ -730,7 +763,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           })
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
-          const safe = sanitizeMessage(reason, registry.apiKeys)
+          const safe = sanitizeMessage(reason, snap.registry.apiKeys)
           if (!controller.signal.aborted) {
             logger.error(`chat failed: ${safe}`)
             await emit({ type: 'error', kind: 'internal', message: safe })
@@ -863,7 +896,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const fail = (error: unknown): Response => {
       const safe = sanitizeMessage(
         error instanceof Error ? error.message : String(error),
-        registry.apiKeys
+        getRuntime().registry.apiKeys
       )
       if (error instanceof SandboxError) {
         if (error.code === 'unavailable') {
@@ -928,7 +961,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     memory,
     autoMemory,
     sessions,
-    runtime: memoryRuntime,
+    runtime: () => getRuntime().memoryRuntime,
     bodyLimit,
     now,
     log: (message) => logger.error(message),
@@ -936,6 +969,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))
   app.all('/api/*', (c) => jsonError(c, 404, 'Not Found'))
+
+  if (deps.admin !== undefined) {
+    app.route('/admin', deps.admin)
+  }
 
   app.get('*', async (c) => {
     if (!staticRoot || !isDirectory(staticRoot)) {
@@ -974,7 +1011,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
   app.onError((error, c) => {
     const reason = error instanceof Error ? error.message : String(error)
-    logger.error(`unhandled: ${redactSecrets(reason, registry.apiKeys)}`)
+    logger.error(`unhandled: ${redactSecrets(reason, getRuntime().registry.apiKeys)}`)
     const body: ApiErrorBody = { error: { message: 'Internal Server Error' } }
     return c.json(body, 500)
   })

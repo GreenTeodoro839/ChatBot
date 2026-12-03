@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parse } from 'yaml'
@@ -169,6 +170,13 @@ export class ConfigMissingError extends ConfigError {
 
 export const DEFAULT_CONFIG_PATH = path.resolve(import.meta.dirname, '../config.local.yaml')
 
+/** 没有配置文件和环境变量时用的启动默认值，见 doc 里的部署说明。 */
+export const DEFAULT_LISTEN = { host: '127.0.0.1', port: 8790 }
+/** server/data，和 server/config.local.yaml 里 ./data 的默认位置一致 */
+export const DEFAULT_DATA_DIR = path.resolve(import.meta.dirname, '../data')
+/** 仓库根目录的 dist */
+export const DEFAULT_STATIC_DIR = path.resolve(import.meta.dirname, '../../dist')
+
 /** 命令行 `--config <路径>` 优先，其次环境变量 CHATBOT_CONFIG，最后是 server/config.local.yaml。 */
 export const resolveConfigPath = (args: string[], env: NodeJS.ProcessEnv): string => {
   for (let index = 0; index < args.length; index += 1) {
@@ -241,7 +249,8 @@ const readTextFile = async (file: string, label: string): Promise<string> => {
   }
 }
 
-const parseListen = (value: unknown): { host: string; port: number } => {
+/** 「主机:端口」形式的监听地址；0 表示由系统分配端口，测试里会用到。 */
+export const parseListen = (value: unknown): { host: string; port: number } => {
   const text = expectString(value, 'listen')
   const index = text.lastIndexOf(':')
   if (index <= 0 || index === text.length - 1) {
@@ -423,22 +432,23 @@ const parseFetch = async (
   }
 }
 
-const defaultSandbox = (): SandboxConfig => ({
-  image: DEFAULT_SANDBOX_IMAGE,
+const defaultSandbox = (image: string = DEFAULT_SANDBOX_IMAGE): SandboxConfig => ({
+  image,
   pidsLimit: DEFAULT_SANDBOX_PIDS_LIMIT,
   idleMs: DEFAULT_SANDBOX_IDLE_MS,
 })
 
-const parseSandbox = (value: unknown): SandboxConfig => {
+const parseSandbox = (
+  value: unknown,
+  defaultImage: string = DEFAULT_SANDBOX_IMAGE
+): SandboxConfig => {
   if (value === undefined || value === null) {
-    return defaultSandbox()
+    return defaultSandbox(defaultImage)
   }
   const sandbox = expectRecord(value, 'sandbox')
   const result: SandboxConfig = {
     image:
-      sandbox.image === undefined
-        ? DEFAULT_SANDBOX_IMAGE
-        : expectString(sandbox.image, 'sandbox.image'),
+      sandbox.image === undefined ? defaultImage : expectString(sandbox.image, 'sandbox.image'),
     pidsLimit:
       sandbox.pidsLimit === undefined
         ? DEFAULT_SANDBOX_PIDS_LIMIT
@@ -609,11 +619,8 @@ const parseProvider = async (
   return result
 }
 
-/** 读取并校验配置文件，顺带建好 dataDir。 */
-export const loadConfig = async (
-  filePath: string,
-  env: NodeJS.ProcessEnv = process.env
-): Promise<Config> => {
+/** 读取配置文件并解析成 YAML 根对象。 */
+const readConfigDocument = async (filePath: string): Promise<{ raw: Record<string, unknown> }> => {
   let text: string
   try {
     text = await readFile(filePath, 'utf8')
@@ -628,16 +635,61 @@ export const loadConfig = async (
     const reason = error instanceof Error ? error.message : String(error)
     throw new ConfigError(`配置文件 ${filePath} 不是合法的 YAML：${reason}`)
   }
+  return { raw: expectRecord(raw, '根') }
+}
+
+/**
+ * 启动时的兜底值。管理后台保存配置时复用同一个解析函数，所以这里可以分别给出
+ * listen、dataDir、staticDir 的默认值；envOverrides 是环境变量显式设置的值，
+ * 优先级高于 YAML，容器里用环境变量覆盖配置文件时靠它。
+ */
+export type ParseConfigDefaults = {
+  listen?: { host: string; port: number }
+  dataDir?: string
+  staticDir?: string | null
+  defaultSandboxImage?: string
+  envOverrides?: {
+    listen?: { host: string; port: number }
+    dataDir?: string
+    staticDir?: string | null
+  }
+  /** 是否顺便建好 dataDir，默认 true；只校验配置时传 false。 */
+  ensureDataDir?: boolean
+}
+
+/**
+ * 校验并组装 Config，是配置文件、启动兜底值和后台保存共用的唯一实现。
+ * raw 是 YAML 解析出的根对象，filePath 决定相对路径的基准目录。
+ */
+export const parseConfigObject = async (
+  raw: unknown,
+  filePath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  defaults: ParseConfigDefaults = {}
+): Promise<Config> => {
   const root = expectRecord(raw, '根')
   const configDir = path.dirname(filePath)
+  const envOverrides = defaults.envOverrides ?? {}
 
-  const listen = parseListen(root.listen)
-  const dataDir = resolvePath(configDir, root.dataDir, 'dataDir')
+  const listen =
+    envOverrides.listen ??
+    (root.listen === undefined
+      ? (defaults.listen ?? parseListen(root.listen))
+      : parseListen(root.listen))
+  const dataDir =
+    envOverrides.dataDir ??
+    (root.dataDir === undefined
+      ? (defaults.dataDir ?? resolvePath(configDir, root.dataDir, 'dataDir'))
+      : resolvePath(configDir, root.dataDir, 'dataDir'))
   const staticDir =
-    root.staticDir === undefined ? null : resolvePath(configDir, root.staticDir, 'staticDir')
+    envOverrides.staticDir !== undefined
+      ? envOverrides.staticDir
+      : root.staticDir === undefined
+        ? (defaults.staticDir ?? null)
+        : resolvePath(configDir, root.staticDir, 'staticDir')
   const auth = await parseAuth(root.auth, configDir, env)
   const search = await parseSearch(root.search, configDir, env)
-  const sandbox = parseSandbox(root.sandbox)
+  const sandbox = parseSandbox(root.sandbox, defaults.defaultSandboxImage)
   const fetchSectionPresent = root.fetch !== undefined && root.fetch !== null
   let fetch = await parseFetch(root.fetch, configDir, env)
   // 读网页沿用搜索密钥的条件：fetch 自己没写，且搜索用的也是 DeepSeek 的密钥
@@ -693,10 +745,12 @@ export const loadConfig = async (
   const memory = parseMemory(root.memory)
   const title = parseTitle(root.title)
 
-  try {
-    await mkdir(dataDir, { recursive: true })
-  } catch {
-    throw new ConfigError(`无法创建 dataDir ${dataDir}`)
+  if (defaults.ensureDataDir !== false) {
+    try {
+      await mkdir(dataDir, { recursive: true })
+    } catch {
+      throw new ConfigError(`无法创建 dataDir ${dataDir}`)
+    }
   }
 
   return {
@@ -712,5 +766,149 @@ export const loadConfig = async (
     limits,
     memory,
     title,
+  }
+}
+
+/** 读取并校验配置文件，顺带建好 dataDir。显式指定配置时仍然要求文件存在。 */
+export const loadConfig = async (
+  filePath: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Config> => {
+  const { raw } = await readConfigDocument(filePath)
+  return parseConfigObject(raw, filePath, env)
+}
+
+export type StartupConfigResult = {
+  config: Config
+  /** Actual config file path (may not exist yet on zero-file boot) */
+  configPath: string
+  /** Whether the config file existed on disk at startup */
+  configExists: boolean
+  /** Raw parsed YAML root object (empty object {} on zero-file boot), used later by admin to preserve apiKeyFile/apiKeyEnv */
+  rawDoc: Record<string, unknown>
+  /** Optional host data dir for Docker-out-of-Docker sandbox bind mounts (from CHATBOT_HOST_DATA_DIR) */
+  hostDataDir: string | null
+  /** Effective startup env overrides for read-only display in admin */
+  envOverrides: {
+    listen?: string
+    dataDir?: string
+    staticDir?: string
+    hostDataDir?: string
+    sandboxImage?: string
+  }
+}
+
+/** 命令行或环境变量是否显式指定了配置文件。 */
+const hasExplicitConfig = (args: readonly string[], env: NodeJS.ProcessEnv): boolean =>
+  args.some((arg) => arg === '--config' || arg.startsWith('--config=')) ||
+  (env.CHATBOT_CONFIG !== undefined && env.CHATBOT_CONFIG !== '')
+
+/**
+ * 启动时的配置装载。顺序是显式 --config / CHATBOT_CONFIG、环境变量覆盖、默认值；
+ * 没有配置文件时用空配置启动（dataDir 下的 config.yaml 供管理后台写入）。
+ */
+export const loadStartupConfig = async (
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env
+): Promise<StartupConfigResult> => {
+  const hostDataDir = env.CHATBOT_HOST_DATA_DIR ? path.resolve(env.CHATBOT_HOST_DATA_DIR) : null
+  const envOverrides: StartupConfigResult['envOverrides'] = {}
+  if (hostDataDir !== null && env.CHATBOT_HOST_DATA_DIR !== undefined) {
+    envOverrides.hostDataDir = env.CHATBOT_HOST_DATA_DIR
+  }
+
+  if (hasExplicitConfig(args, env)) {
+    const configPath = resolveConfigPath(args, env)
+    const config = await loadConfig(configPath, env)
+    const { raw } = await readConfigDocument(configPath)
+    return {
+      config,
+      configPath,
+      configExists: true,
+      rawDoc: raw,
+      hostDataDir,
+      envOverrides,
+    }
+  }
+
+  const listenOverride = env.CHATBOT_LISTEN ? parseListen(env.CHATBOT_LISTEN) : undefined
+  const dataDirOverride = env.CHATBOT_DATA_DIR ? path.resolve(env.CHATBOT_DATA_DIR) : undefined
+  const staticDirOverride =
+    env.CHATBOT_STATIC_DIR === undefined
+      ? undefined
+      : env.CHATBOT_STATIC_DIR === ''
+        ? null
+        : path.resolve(env.CHATBOT_STATIC_DIR)
+  const listen = listenOverride ?? DEFAULT_LISTEN
+  const dataDir = dataDirOverride ?? DEFAULT_DATA_DIR
+  const staticDir = staticDirOverride === undefined ? DEFAULT_STATIC_DIR : staticDirOverride
+  const defaultSandboxImage = env.CHATBOT_SANDBOX_IMAGE || DEFAULT_SANDBOX_IMAGE
+
+  if (env.CHATBOT_LISTEN) {
+    envOverrides.listen = env.CHATBOT_LISTEN
+  }
+  if (env.CHATBOT_DATA_DIR) {
+    envOverrides.dataDir = env.CHATBOT_DATA_DIR
+  }
+  if (env.CHATBOT_STATIC_DIR !== undefined) {
+    envOverrides.staticDir = env.CHATBOT_STATIC_DIR
+  }
+  if (env.CHATBOT_SANDBOX_IMAGE) {
+    envOverrides.sandboxImage = env.CHATBOT_SANDBOX_IMAGE
+  }
+
+  // 老的本机开发方式：没设 CHATBOT_DATA_DIR 时沿用 server/config.local.yaml。
+  const configPath =
+    dataDirOverride === undefined && existsSync(DEFAULT_CONFIG_PATH)
+      ? DEFAULT_CONFIG_PATH
+      : path.join(dataDir, 'config.yaml')
+  const configExists = existsSync(configPath)
+
+  if (configExists) {
+    const { raw } = await readConfigDocument(configPath)
+    const config = await parseConfigObject(raw, configPath, env, {
+      listen,
+      dataDir,
+      staticDir,
+      defaultSandboxImage,
+      envOverrides: {
+        ...(listenOverride === undefined ? {} : { listen: listenOverride }),
+        ...(dataDirOverride === undefined ? {} : { dataDir: dataDirOverride }),
+        ...(staticDirOverride === undefined ? {} : { staticDir: staticDirOverride }),
+      },
+    })
+    return { config, configPath, configExists: true, rawDoc: raw, hostDataDir, envOverrides }
+  }
+
+  try {
+    await mkdir(dataDir, { recursive: true })
+  } catch {
+    throw new ConfigError(`无法创建 dataDir ${dataDir}`)
+  }
+  const config: Config = {
+    path: configPath,
+    listen,
+    dataDir,
+    staticDir,
+    auth: null,
+    providers: [],
+    search: null,
+    fetch: { provider: 'deepseek' },
+    sandbox: {
+      image: defaultSandboxImage,
+      pidsLimit: DEFAULT_SANDBOX_PIDS_LIMIT,
+      idleMs: DEFAULT_SANDBOX_IDLE_MS,
+    },
+    limits: {},
+    memory: null,
+    title: null,
+  }
+  return {
+    config,
+    configPath,
+    configExists: false,
+    rawDoc: {},
+    hostDataDir,
+    envOverrides,
   }
 }

@@ -9,6 +9,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "rm -rf dist && NODE_ENV=production rspack build -c rspack.config.ts",
     "start": "node server/src/main.ts",
+    "config:check": "node server/src/cli/config-check.ts",
     "type": "tsc -p tsconfig.json && pnpm --filter chatbot-server type",
     "lint": "oxlint src shared server scripts rspack.config.ts",
     "format": "oxfmt --write .",

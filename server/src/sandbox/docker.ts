@@ -23,7 +23,8 @@ export const containerName = (sessionId: string): string => `chatbot-sb-${sessio
  * 命令另用 docker exec 以沙箱 uid 执行。
  */
 export const buildRunArgs = (sessionId: string, options: SandboxOptions): string[] => {
-  const workspace = workspaceDir(options.userDir, sessionId)
+  // 后端跑在容器里时，bind mount 的源路径要用宿主机看到的路径；没配置时就是本地 userDir。
+  const mountWorkspace = workspaceDir(options.hostUserDir ?? options.userDir, sessionId)
   const args = [
     'run',
     '-d',
@@ -51,9 +52,9 @@ export const buildRunArgs = (sessionId: string, options: SandboxOptions): string
     '--workdir',
     SANDBOX_WORKDIR,
     '--mount',
-    `type=bind,src=${path.join(workspace, 'files')},dst=${SANDBOX_WORKDIR}`,
+    `type=bind,src=${path.join(mountWorkspace, 'files')},dst=${SANDBOX_WORKDIR}`,
     '--mount',
-    `type=bind,src=${path.join(workspace, 'uploads')},dst=${UPLOADS_PATH},readonly`,
+    `type=bind,src=${path.join(mountWorkspace, 'uploads')},dst=${UPLOADS_PATH},readonly`,
     '--log-driver',
     'none',
   ]

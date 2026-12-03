@@ -24,6 +24,11 @@ export type SandboxOptions = {
   image: string
   /** 用户数据目录（data/users/<用户id>）。工作区在它下面的 workspaces/<会话id>/ */
   userDir: string
+  /**
+   * 宿主机上的用户数据目录。后端跑在容器里（Docker-out-of-Docker）时，
+   * bind mount 的源路径必须写成宿主机看到的路径，工作区仍按 userDir 在本地创建。
+   */
+  hostUserDir?: string
   /** 命令以宿主机上运行后端的这个 uid 和 gid 执行 */
   uid: number
   gid: number
@@ -43,6 +48,12 @@ export type SandboxOptions = {
   /** 启动、回收这类事情的日志 */
   log?: (message: string) => void
 }
+
+/** 管理后台可以在运行中修改的沙箱参数；其余字段是启动级的，改配置后重启才生效。 */
+export type SandboxDynamicConfig = Pick<
+  SandboxOptions,
+  'image' | 'memoryMb' | 'cpus' | 'pidsLimit' | 'idleMs'
+>
 
 /** 会话 id 的规则放在 shared/route.ts，地址栏、容器名和目录名用同一份。 */
 export { SESSION_ID_PATTERN, isSessionId } from '../../../shared/route.ts'
@@ -169,4 +180,14 @@ export type SandboxManager = {
   stop: (sessionId: string) => Promise<void>
   /** 删除会话：docker rm -f。容器不存在时什么也不做 */
   remove: (sessionId: string) => Promise<void>
+  /** 运行中修改镜像、内存、CPU、进程数和闲置时间；不影响已经在运行的容器 */
+  configure?: (next: SandboxDynamicConfig) => void
+  /** 拉取镜像，不传时用当前配置的镜像。失败抛 SandboxError（unavailable） */
+  pullImage?: (image?: string) => Promise<void>
+  /** 当前生效的沙箱参数，管理后台的系统状态用它显示正在用的镜像 */
+  currentOptions?: () => SandboxDynamicConfig
 }
+
+/** createSandboxManager 一定实现管理方法；接口上保持可选，测试里的假管理器不用改。 */
+export type SandboxController = SandboxManager &
+  Required<Pick<SandboxManager, 'configure' | 'pullImage' | 'currentOptions'>>

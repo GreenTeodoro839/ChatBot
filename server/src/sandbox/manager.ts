@@ -20,7 +20,8 @@ import type {
   ListOptions,
   ReadOptions,
   SandboxAvailability,
-  SandboxManager,
+  SandboxController,
+  SandboxDynamicConfig,
   SandboxOptions,
   SandboxState,
   WorkspaceEntry,
@@ -129,9 +130,14 @@ const toolFailure = (target: string, result: DockerResult): SandboxError => {
   }
 }
 
-export const createSandboxManager = (options: SandboxOptions): SandboxManager => {
+/** 拉取镜像最多等这么久；大镜像在慢网络下要很久。 */
+const PULL_TIMEOUT_MS = 15 * 60_000
+
+export const createSandboxManager = (options: SandboxOptions): SandboxController => {
   const log = options.log ?? ((): void => {})
   const sessions = new Map<string, SessionState>()
+  // 可以运行中修改的参数放在这里，其余字段是启动级的；已有容器不跟着变。
+  const current: SandboxOptions = { ...options }
   let disposed = false
 
   const stateFor = (sessionId: string): SessionState => {
@@ -210,14 +216,14 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
         await state.stopping
       }
       const name = containerName(sessionId)
-      const current = await inspectState(sessionId)
-      if (current !== 'missing') {
+      const existing = await inspectState(sessionId)
+      if (existing !== 'missing') {
         state.hasContainer = true
       }
-      if (current === 'running') {
+      if (existing === 'running') {
         return 'reused'
       }
-      if (current === 'stopped') {
+      if (existing === 'stopped') {
         const started = await docker(['start', name], { timeoutMs: DOCKER_TIMEOUT_MS })
         if (started.exitCode === 0) {
           return 'reused'
@@ -232,7 +238,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
         }
       }
       await createWorkspace(sessionId)
-      const created = await docker(buildRunArgs(sessionId, options), {
+      const created = await docker(buildRunArgs(sessionId, current), {
         timeoutMs: DOCKER_RUN_TIMEOUT_MS,
       })
       if (created.exitCode !== 0) {
@@ -283,7 +289,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     return task
   }
 
-  const scheduleIdle = (sessionId: string, delayMs = options.idleMs): void => {
+  const scheduleIdle = (sessionId: string, delayMs = current.idleMs): void => {
     const state = stateFor(sessionId)
     clearTimer(state)
     // 从没用过容器的会话不安排回收，纯聊天不会因此调用 docker
@@ -537,7 +543,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
       if (version.exitCode !== 0 || version.stdout.toString('utf8').trim() === '') {
         return { available: false, reason: 'docker' }
       }
-      const image = await docker(['image', 'inspect', options.image], { timeoutMs: 10_000 })
+      const image = await docker(['image', 'inspect', current.image], { timeoutMs: 10_000 })
       if (image.exitCode !== 0) {
         return { available: false, reason: 'image' }
       }
@@ -865,6 +871,43 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     }
   }
 
+  // 运行中的配置只在下次启动容器时生效；已经跑着的容器保持原来的资源限制。
+  const configure = (next: SandboxDynamicConfig): void => {
+    current.image = next.image
+    current.pidsLimit = next.pidsLimit
+    current.idleMs = next.idleMs
+    if (next.memoryMb === undefined) {
+      delete current.memoryMb
+    } else {
+      current.memoryMb = next.memoryMb
+    }
+    if (next.cpus === undefined) {
+      delete current.cpus
+    } else {
+      current.cpus = next.cpus
+    }
+  }
+
+  const pullImage = async (image?: string): Promise<void> => {
+    const target = image ?? current.image
+    const result = await docker(['pull', target], { timeoutMs: PULL_TIMEOUT_MS })
+    if (result.exitCode !== 0) {
+      throw new SandboxError(
+        'unavailable',
+        target,
+        firstLine(result.stderr.toString('utf8')) || '拉取镜像失败'
+      )
+    }
+  }
+
+  const currentOptions = (): SandboxDynamicConfig => ({
+    image: current.image,
+    pidsLimit: current.pidsLimit,
+    idleMs: current.idleMs,
+    ...(current.memoryMb === undefined ? {} : { memoryMb: current.memoryMb }),
+    ...(current.cpus === undefined ? {} : { cpus: current.cpus }),
+  })
+
   return {
     availability,
     startup,
@@ -881,5 +924,8 @@ export const createSandboxManager = (options: SandboxOptions): SandboxManager =>
     openFile,
     stop,
     remove,
+    configure,
+    pullImage,
+    currentOptions,
   }
 }

@@ -28,8 +28,8 @@ export type MemoryRoutesDeps = {
   memory: MemoryStore
   autoMemory: AutoMemoryStore
   sessions: SessionStore
-  /** 蒸馏模型和调度设置；config.memory 没配置或模型找不到时为 null */
-  runtime?: MemoryRuntime | null
+  /** 蒸馏模型和调度设置；config.memory 没配置或模型找不到时为 null。传函数时每次请求取最新值。 */
+  runtime?: MemoryRuntime | (() => MemoryRuntime | null) | null
   bodyLimit?: number
   now?: () => number
   log?: (message: string) => void
@@ -108,7 +108,8 @@ const readTextBody = async (
 
 export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps): void => {
   const { memory, autoMemory, sessions } = deps
-  const runtime = deps.runtime ?? null
+  const resolveRuntime = (): MemoryRuntime | null =>
+    typeof deps.runtime === 'function' ? deps.runtime() : (deps.runtime ?? null)
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const now = deps.now ?? Date.now
   const log = deps.log ?? (() => undefined)
@@ -203,6 +204,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     if (!state.enabled) {
       return jsonError(c, 400, '记忆已经关闭，先打开记忆再蒸馏', 'bad_request')
     }
+    const runtime = resolveRuntime()
     if (runtime === null) {
       return jsonError(c, 400, '没有配置记忆蒸馏模型', 'bad_request')
     }

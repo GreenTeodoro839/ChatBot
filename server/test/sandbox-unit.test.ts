@@ -88,6 +88,27 @@ test('docker 参数：内存和 CPU 只在配置时加', () => {
   assert.equal(buildRunArgs('abc', options()).includes('--memory'), false)
 })
 
+test('docker 参数：配置 hostUserDir 时 bind mount 用宿主机路径', () => {
+  const args = buildRunArgs(
+    'abc',
+    options({ userDir: '/data/users/u1', hostUserDir: '/host/data/users/u1' })
+  )
+  assert.equal(
+    args.includes('type=bind,src=/host/data/users/u1/workspaces/abc/files,dst=/workspace'),
+    true
+  )
+  assert.equal(
+    args.includes(
+      'type=bind,src=/host/data/users/u1/workspaces/abc/uploads,dst=/workspace/uploads,readonly'
+    ),
+    true
+  )
+  assert.equal(
+    args.some((arg) => arg.startsWith('type=bind,src=/data/users/u1/')),
+    false
+  )
+})
+
 test('docker 参数：docker exec、tools.py 和 kill', () => {
   assert.equal(containerName('s-1'), 'chatbot-sb-s-1')
   assert.deepEqual(buildShellArgs('chatbot-sb-abc', 1000, 1001), [
@@ -157,6 +178,39 @@ test('会话 id 的规则和校验', async () => {
       return true
     })
   }
+  manager.dispose()
+})
+
+test('SandboxManager.configure 更新当前参数，下次启动容器时生效', () => {
+  const manager = createSandboxManager(options({ memoryMb: 256, cpus: 1 }))
+  assert.deepEqual(manager.currentOptions(), {
+    image: 'chatbot-sandbox:local',
+    memoryMb: 256,
+    cpus: 1,
+    pidsLimit: 1024,
+    idleMs: 1_000,
+  })
+  manager.configure({
+    image: 'new-image:latest',
+    memoryMb: 512,
+    cpus: 2,
+    pidsLimit: 64,
+    idleMs: 2_000,
+  })
+  assert.deepEqual(manager.currentOptions(), {
+    image: 'new-image:latest',
+    memoryMb: 512,
+    cpus: 2,
+    pidsLimit: 64,
+    idleMs: 2_000,
+  })
+  // 不写内存和 CPU 时回到不限
+  manager.configure({ image: 'new-image:latest', pidsLimit: 64, idleMs: 2_000 })
+  assert.deepEqual(manager.currentOptions(), {
+    image: 'new-image:latest',
+    pidsLimit: 64,
+    idleMs: 2_000,
+  })
   manager.dispose()
 })
 
