@@ -19,5 +19,5 @@
     "noImplicitReturns": true,
     "useUnknownInCatchVariables": true
   },
-  "include": ["src", "shared", "conformance", "rspack.config.ts"]
+  "include": ["src", "admin", "shared", "conformance", "rspack.config.ts", "admin/rspack.config.ts"]
 }

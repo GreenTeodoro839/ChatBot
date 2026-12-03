@@ -89,8 +89,11 @@ export const createConfig = ({ devServer }: ConfigOptions = {}): Configuration =
     port: 8090,
     // 流式响应不能被压缩缓冲
     compress: false,
-    // 前端一律请求同源 /api，开发时转发给后端
-    proxy: [{ context: ['/api'], target: 'http://127.0.0.1:8790' }],
+    // 前端一律请求同源 /api；管理后台的接口转发给后端，其余 /admin 路径交给管理后台开发服务器
+    proxy: [
+      { context: ['/api', '/admin/api'], target: 'http://127.0.0.1:8790' },
+      { context: ['/admin'], target: 'http://127.0.0.1:8091' },
+    ],
     // 只有 /s/<会话 id> 回退到 index.html；其他路径原样，缺文件还是 404
     historyApiFallback: { rewrites: HISTORY_FALLBACK_REWRITES },
     ...devServer,

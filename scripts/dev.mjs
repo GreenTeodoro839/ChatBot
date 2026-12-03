@@ -1,4 +1,4 @@
-// 同时启动前端开发服务器和后端；任一进程退出或收到信号时一起结束。
+// 同时启动聊天前端、管理后台前端和后端；任一进程退出或收到信号时一起结束。
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
@@ -7,6 +7,10 @@ const server = fileURLToPath(new URL('../server/src/main.ts', import.meta.url))
 
 const children = [
   spawn(rspack, ['serve', '-c', 'rspack.config.ts'], { stdio: 'inherit', env: process.env }),
+  spawn(rspack, ['serve', '-c', 'admin/rspack.config.ts'], {
+    stdio: 'inherit',
+    env: process.env,
+  }),
   spawn(process.execPath, ['--watch', server], { stdio: 'inherit', env: process.env }),
 ]
 
