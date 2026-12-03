@@ -1,0 +1,14 @@
+.git
+node_modules
+server/node_modules
+dist
+server/data
+server/config.local.yaml
+android
+doc
+.playwright-mcp
+.claude
+*.log
+**/*.log
+.env
+deploy/data

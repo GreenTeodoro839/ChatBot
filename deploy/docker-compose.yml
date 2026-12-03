@@ -1,0 +1,28 @@
+# ChatBot 的 Docker Compose 部署示例。
+#
+# 在 deploy/ 目录下执行：
+#   cp .env.example .env    # 可选，至少设置 ADMIN_PASSWORD
+#   docker compose up -d
+#
+# 沙箱通过宿主机的 Docker 套接字创建兄弟容器，所以挂载 /var/run/docker.sock。
+# CHATBOT_HOST_DATA_DIR 必须是宿主机看到的绝对路径：它是工作区 bind mount 的源路径，
+# 容器里的 /data 对宿主机没有意义。不设置时用执行 docker compose 时的 $PWD/data。
+
+name: chatbot
+
+services:
+  chatbot:
+    image: ghcr.io/greenteodoro839/chatbot:latest
+    # 本地改代码时取消下一行，直接构建仓库根目录的 Dockerfile。
+    # build: ..
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8790}:8790"
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      CHATBOT_HOST_DATA_DIR: "${HOST_DATA_DIR:-${PWD}/data}"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+    volumes:
+      - "${HOST_DATA_DIR:-${PWD}/data}:/data"
+      - /var/run/docker.sock:/var/run/docker.sock

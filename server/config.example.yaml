@@ -1,4 +1,5 @@
 # chatbot 后端配置示例。复制成 server/config.local.yaml 后按需修改。
+# 也可以不复制这个文件：启动后在 /admin 管理后台里配置，配置保存到 <dataDir>/config.yaml。
 # 下面的相对路径都按本文件所在的目录解析，和从哪个目录启动无关。
 
 # 监听地址，格式是「主机:端口」。只在本机使用时写 127.0.0.1。
@@ -30,7 +31,7 @@ providers:
     baseUrl: https://api.deepseek.com/anthropic
     # 密钥三选一：直接写、读文件或读环境变量。都不写表示这个供应商暂时不可用。
     # apiKey: "sk-..."
-    apiKeyFile: /tmp/api.key
+    # apiKeyFile: /tmp/api.key
     # apiKeyEnv: DEEPSEEK_API_KEY
     # 供应商一级的 compat 是下面每个模型的默认值，模型自己的 compat 会覆盖同名的项。
     # compat:

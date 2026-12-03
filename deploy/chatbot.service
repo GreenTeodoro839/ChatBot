@@ -2,9 +2,14 @@
 #
 # 用之前改下面标了「按需修改」的地方：
 #   1. User、Group：运行后端的普通用户。不要用 root，原因见 README 的「安全须知」。
-#   2. WorkingDirectory：代码所在的目录。配置文件默认读它下面的 server/config.local.yaml，
+#   2. WorkingDirectory：代码所在的目录。配置默认读它下面的 server/config.local.yaml，
 #      不在默认位置时取消注释 Environment 那一行。
+#      也可以用环境变量启动：CHATBOT_LISTEN、CHATBOT_DATA_DIR、CHATBOT_STATIC_DIR、
+#      CHATBOT_SANDBOX_IMAGE，管理员口令用 ADMIN_PASSWORD 或 ADMIN_PASSWORD_FILE 提供。
 #   3. ExecStart 里 node 的路径，用 `command -v node` 查。
+#   4. 口令和密钥建议放进 EnvironmentFile，别写在命令行上。
+#
+# 启动后打开 http://<主机>:8790/admin 管理配置，配置保存在 <dataDir>/config.yaml。
 #
 # 安装：
 #   sudo cp deploy/chatbot.service /etc/systemd/system/
@@ -25,6 +30,8 @@ SupplementaryGroups=docker
 # 按需修改：代码目录。配置里的 dataDir 要对这个用户可写。
 WorkingDirectory=/opt/chatbot
 # Environment=CHATBOT_CONFIG=/etc/chatbot/config.yaml
+# 按需修改：把 ADMIN_PASSWORD 等变量放进这个文件
+# EnvironmentFile=-/etc/chatbot/env
 # 按需修改：node 的路径
 ExecStart=/usr/bin/node server/src/main.ts
 Restart=on-failure

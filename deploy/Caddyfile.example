@@ -1,0 +1,12 @@
+# ChatBot 的反向代理示例（Caddy 2）。把 chat.example.com 换成自己的域名，DNS 指到这台机器。
+# Caddy 自动申请和续签 HTTPS 证书；reverse_proxy 原生支持 SSE 和 WebSocket，
+# flush_interval -1 关掉缓冲，流式输出才能立即转发。Host 和 X-Forwarded-Proto 默认会带上。
+chat.example.com {
+	encode zstd gzip
+	request_body {
+		max_size 64MB
+	}
+	reverse_proxy 127.0.0.1:8790 {
+		flush_interval -1
+	}
+}
