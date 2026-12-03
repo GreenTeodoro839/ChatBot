@@ -29,6 +29,8 @@
 | [plan/24-open-source.md](plan/24-open-source.md)             | 开源仓库、CI 工作流、沙箱镜像发布到 ghcr、README 的两份要同步      | 改工作流、Dockerfile、README 或发版本时      |
 | [plan/25-auto-memory.md](plan/25-auto-memory.md)             | 自动记忆与历史检索：四层结构、开关清除、Event Sourcing、水位与触发 | 做自动记忆、历史检索或改记忆存储与设置页时   |
 | [plan/26-memory-prompts.md](plan/26-memory-prompts.md)       | 自动记忆提示词参考：滚动蒸馏、季度重锚定、系统注入与工具描述       | 调优蒸馏/重锚提示词或检索工具描述时          |
+| [plan/27-docker-deploy.md](plan/27-docker-deploy.md)         | Docker 应用镜像、环境变量分层启动、Compose/Caddy、CI 双镜像        | 改部署、Dockerfile、启动配置或 README 时     |
+| [plan/28-admin-panel.md](plan/28-admin-panel.md)             | 管理后台：隔离边界、独立登录、密钥掩码、配置热更新、供应商向导     | 改 `/admin`、后台接口或配置保存时            |
 
 ## Android 客户端
 

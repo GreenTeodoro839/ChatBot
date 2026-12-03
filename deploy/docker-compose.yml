@@ -17,12 +17,12 @@ services:
     # build: ..
     restart: unless-stopped
     ports:
-      - "${PORT:-8790}:8790"
+      - '${PORT:-8790}:8790'
     environment:
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
-      CHATBOT_HOST_DATA_DIR: "${HOST_DATA_DIR:-${PWD}/data}"
-      PUID: "${PUID:-1000}"
-      PGID: "${PGID:-1000}"
+      ADMIN_PASSWORD: '${ADMIN_PASSWORD:-}'
+      CHATBOT_HOST_DATA_DIR: '${HOST_DATA_DIR:-${PWD}/data}'
+      PUID: '${PUID:-1000}'
+      PGID: '${PGID:-1000}'
     volumes:
-      - "${HOST_DATA_DIR:-${PWD}/data}:/data"
+      - '${HOST_DATA_DIR:-${PWD}/data}:/data'
       - /var/run/docker.sock:/var/run/docker.sock
