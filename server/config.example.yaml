@@ -106,8 +106,9 @@ providers:
 # 开启后后台低频地把纯对话蒸馏成用户画像和月度摘要，见 doc/plan/25-auto-memory.md。
 # 密钥沿用 providers 里的 apiKey / apiKeyFile / apiKeyEnv，不另外配置。
 # memory:
-#   # providers 里已配好的模型名。低频调用，全年只有几万 token，建议选推理与抽象能力强的模型。
-#   model: deepseek-v4-pro
+#   # 匹配 providers 里模型补全后的 name（不是 id）。上面 deepseek-v4-pro 没写 name，
+#   # 所以用内置目录补出的 DeepSeek V4 Pro。低频调用，建议选推理与抽象能力强的模型。
+#   model: DeepSeek V4 Pro
 #   # 会话更新后多久才纳入蒸馏，单位小时，默认 24，避免总结进行中的对话。
 #   cooldownHours: 24
 #   # 定量触发：已冷却的待处理会话到这个数，或者新增纯文本累计到这个字数，就启动一次蒸馏。
@@ -127,8 +128,9 @@ providers:
 # 不包含思考块或工具输出；推理强度用模型支持的最低档，输出上限 1024 tokens
 # （开启思考时 pi-ai 会另外加上思考预算）。
 # title:
-#   # providers 里已配好的模型名，建议选便宜、快的模型。
-#   model: deepseek-flash
+#   # 同样匹配补全后的 name；上面 deepseek-flash 的 name 是 DeepSeek V4.1 Flash。
+#   # 建议选便宜、快的模型。
+#   model: DeepSeek V4.1 Flash
 
 # 各类上限。
 limits:
