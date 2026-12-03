@@ -481,6 +481,110 @@ class ChatSessionControllerTest {
     }
 
     // -----------------------------------------------------------------------
+    // 自动标题
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `manual rename locks the turn even when the title is changed back to the temporary one`() = runTest {
+        val api = FakeChatApi()
+        api.addSession("s1")
+        api.summaries[0] = api.summaries[0].copy(title = "")
+        val h = harness(api)
+        h.initialize()
+        h.startTurn()
+
+        val chat = api.chatChannel!!
+        chat.trySend(SseStreamItem.Event(ChatEvent.Title("临时A")))
+        runCurrent()
+        assertEquals("临时A", h.state.activeSessionTitle)
+
+        h.controller.renameSession("s1", "临时A")
+        advanceUntilIdle()
+        assertEquals("临时A", h.state.activeSessionTitle)
+
+        chat.trySend(SseStreamItem.Event(ChatEvent.Title("正式B")))
+        runCurrent()
+        assertEquals("临时A", h.state.activeSessionTitle)
+        h.finish()
+    }
+
+    @Test
+    fun `auto title lock survives reconnect replay`() = runTest {
+        val api = FakeChatApi()
+        api.addSession("s1")
+        api.summaries[0] = api.summaries[0].copy(title = "")
+        val h = harness(api)
+        h.initialize()
+        h.startTurn()
+
+        val chat = api.chatChannel!!
+        chat.trySend(SseStreamItem.Event(ChatEvent.Title("临时A")))
+        runCurrent()
+        h.controller.renameSession("s1", "手动B")
+        advanceUntilIdle()
+        assertEquals("手动B", h.state.activeSessionTitle)
+
+        api.attachHandler = {
+            flowOf(
+                SseStreamItem.Event(ChatEvent.Start("t1", model)),
+                SseStreamItem.Event(ChatEvent.Title("临时A")),
+                SseStreamItem.Event(ChatEvent.Title("正式B")),
+                SseStreamItem.Event(
+                    ChatEvent.Done(ChatDoneStopReason.END_TURN, emptyList(), emptyList()),
+                ),
+            )
+        }
+        chat.trySend(SseStreamItem.Failure(IOException("drop")))
+        chat.close()
+        advanceUntilIdle()
+
+        assertEquals("手动B", h.state.activeSessionTitle)
+        assertEquals("手动B", h.state.sessions.first { it.id == "s1" }.title)
+        h.finish()
+    }
+
+    @Test
+    fun `a new user operation clears the auto title lock`() = runTest {
+        val api = FakeChatApi()
+        api.addSession("s1")
+        api.summaries[0] = api.summaries[0].copy(title = "")
+        val h = harness(api)
+        h.initialize()
+        h.startTurn()
+
+        val chat = api.chatChannel!!
+        chat.trySend(SseStreamItem.Event(ChatEvent.Title("临时A")))
+        runCurrent()
+        h.controller.renameSession("s1", "手动B")
+        advanceUntilIdle()
+        chat.trySend(SseStreamItem.Event(ChatEvent.Title("正式B")))
+        runCurrent()
+        assertEquals("手动B", h.state.activeSessionTitle)
+
+        val doneChat = chat
+        api.sessionMessages["s1"] = mutableListOf(assistant("r1", ReplyStatus.DONE, "hello"))
+        doneChat.trySend(
+            SseStreamItem.Event(
+                ChatEvent.Done(ChatDoneStopReason.END_TURN, emptyList(), emptyList()),
+            ),
+        )
+        doneChat.close()
+        advanceUntilIdle()
+
+        h.controller.updateDraft("again")
+        h.ids += listOf("u2", "r2")
+        h.controller.send()
+        runCurrent()
+        val nextChat = api.chatChannel!!
+        nextChat.trySend(SseStreamItem.Event(ChatEvent.Start("t2", model)))
+        nextChat.trySend(SseStreamItem.Event(ChatEvent.Title("手动B")))
+        nextChat.trySend(SseStreamItem.Event(ChatEvent.Title("正式C")))
+        runCurrent()
+        assertEquals("正式C", h.state.activeSessionTitle)
+        h.finish()
+    }
+
+    // -----------------------------------------------------------------------
     // 重命名与删除
     // -----------------------------------------------------------------------
 

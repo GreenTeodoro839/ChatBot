@@ -28,6 +28,7 @@ import {
   type UserMessage,
 } from '../../../shared/session.js'
 import { applyEvent, settleReply } from '../../../shared/reply.js'
+import { acceptAutoTitle } from '../../../shared/autoTitle.js'
 import { pushSessionAddress, readRoute, replaceSessionAddress } from './address.js'
 import * as db from './db.js'
 import {
@@ -88,6 +89,11 @@ const deletingSessions = new Set<string>()
 const deletionTasks = new Set<Promise<boolean>>()
 /** 每个会话同一时间只有一个观看中的流；一份 AbortController 覆盖断线重连。 */
 const activeStreams = new Map<string, ActiveStream>()
+/**
+ * 这一轮里手动改过名的会话。锁定后，即使之后又改回临时标题，正式标题也不会再被接受；
+ * 只在开始新的用户操作时清掉，断线重连沿用同一个锁定。
+ */
+const autoTitleLocked = new Set<string>()
 let historyEpoch = 0
 let accessSequence = 0
 let initTask: Promise<void> | undefined
@@ -371,6 +377,10 @@ const followTurn = async (
 ): Promise<void> => {
   const controller = new AbortController()
   const stream: ActiveStream = { stopping: false, stopFailed: false }
+  if (command !== undefined) {
+    // 新的用户操作开始，上一轮的手动改名锁定不再适用。
+    autoTitleLocked.delete(sessionId)
+  }
   activeStreams.set(sessionId, stream)
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
 
@@ -384,6 +394,8 @@ const followTurn = async (
   let everStarted = false
   /** 这次连接是不是接上的一轮（而不是发操作的那条流）。 */
   let attached = false
+  /** 这次连接里最近接受过的自动标题；手动改名后它和当前标题对不上，后面的自动标题就不再接受。 */
+  let autoTitle: string | null = null
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
@@ -401,6 +413,7 @@ const followTurn = async (
   }
 
   const consume = async (events: AsyncIterable<ChatEvent>): Promise<'finished' | 'cut'> => {
+    autoTitle = null
     for await (const event of events) {
       if (event.type === 'start') {
         started = true
@@ -408,8 +421,13 @@ const followTurn = async (
         stream.turnId = event.turnId
       } else if (event.type === 'title') {
         const title = event.title.trim()
-        if (title && !get().importingHistory) {
-          updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+        const current = getSession(sessionId)?.title ?? ''
+        const decision = acceptAutoTitle(title, current, autoTitle, autoTitleLocked.has(sessionId))
+        if (decision.accepted && !get().importingHistory) {
+          autoTitle = decision.lastAuto
+          if (current !== title) {
+            updateSession(sessionId, (session) => ({ ...session, title }))
+          }
         }
       }
       if (event.type === 'error') {
@@ -801,6 +819,8 @@ export const renameSession = (id: string, title: string) => {
   if (get().importingHistory || deletingSessions.has(id)) {
     return
   }
+  // 手动改名取消本轮待接收的自动标题，之后又改回临时标题也不会再接受。
+  autoTitleLocked.add(id)
   const session = getSession(id)
   const previousTitle = session?.title ?? get().sessions.find((item) => item.id === id)?.title ?? ''
   if (session) {

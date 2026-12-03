@@ -13,7 +13,7 @@ import type {
   OutputFile,
   StatusResponse,
 } from '../../../shared/protocol.ts'
-import { applyEvent, settleReply } from '../../../shared/reply.ts'
+import { applyEvent, getReplyText, settleReply } from '../../../shared/reply.ts'
 import type { AssistantMessage } from '../../../shared/session.ts'
 import {
   clearSessionCookie,
@@ -33,7 +33,7 @@ import { classifyChatError, redactSecrets, sanitizeMessage } from '../chat/error
 import { DEFAULT_MAX_STEPS, runChatLoop, type LoopSandbox } from '../chat/loop.ts'
 import { applyChatCommand, placeholderReply } from '../chat/operations.ts'
 import { usageEvent } from '../chat/stream.ts'
-import { generateTitle } from '../chat/title.ts'
+import { createTitleRuntime, generateTitle, type TitleRuntime } from '../chat/title.ts'
 import type { TurnRegistry, TurnViewer } from '../chat/turns.ts'
 import { validateChatCommand } from '../chat/validate.ts'
 import { createLogger, type Logger } from '../log.ts'
@@ -91,6 +91,8 @@ export type AppDeps = {
   autoMemory?: AutoMemoryStore
   /** 手动触发蒸馏用的模型和调度设置；不传时按 config.memory 找模型，找不到为 null */
   memoryRuntime?: MemoryRuntime | null
+  /** 自动标题；不传时按 config.title 找模型，找不到为 null */
+  title?: TitleRuntime | null
   logger?: Logger
   /** 前端构建产物目录；null 表示只提供 /api */
   staticRoot?: string | null
@@ -221,6 +223,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     deps.memoryRuntime === undefined
       ? createMemoryRuntime(config, registry, { log: (message) => logger.info(message) })
       : deps.memoryRuntime
+  const titleRuntime =
+    deps.title === undefined
+      ? createTitleRuntime(config, registry, { log: (message) => logger.info(message) })
+      : deps.title
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
   // 这样构建镜像之后不用重启服务。
@@ -430,6 +436,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     }
     const { history, question } = applied.value
     const initialSession = applied.value.session
+    // 只有第一条消息才有临时标题，也才有自动正式标题；开始时的标题非空说明是手动改名。
+    const firstTurnTitle =
+      command.op === 'send' && history.length === 0 && initialSession.title === ''
+    const temporaryTitle = firstTurnTitle ? generateTitle(question.text) : null
 
     let response: Response
     try {
@@ -449,24 +459,22 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
         const blockIndexes = new Map<number, number>()
         // 终止事件在写盘之前先压在这里；用对象属性保存，闭包里赋值后外面读得到。
         const terminalRef: { event: ChatEvent | null } = { event: null }
-        /** 这一轮产生的标题；没有产生时是 null */
-        let turnTitle: string | null = null
+        /** 这一轮生成的正式标题；没有生成成功时是 null */
+        let generatedTitle: string | null = null
         /**
          * 写这一轮的回复。只替换存着的那一条消息，标题只在不覆盖时写入，
          * 所以别的标签页改的名字和导入的整份替换都不会被这一轮盖回去。
+         * 生成过程中传 null，标题等到收尾时一次写入。
          */
-        const persist = (): void => {
+        const persist = (title: string | null): void => {
           try {
-            sessions.saveReply(command.sessionId, reply, turnTitle)
+            sessions.saveReply(command.sessionId, reply, title)
           } catch (error) {
             logger.error(`保存会话失败：${error instanceof Error ? error.message : String(error)}`)
           }
         }
         const emit = async (event: ChatEvent): Promise<void> => {
           reply = applyEvent(reply, event, now(), blockIndexes)
-          if (event.type === 'title') {
-            turnTitle = event.title
-          }
           if (event.type === 'done' || event.type === 'error') {
             terminalRef.event = event
             return
@@ -477,12 +485,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
         try {
           await emit({ type: 'start', turnId, model: command.model })
-          // 和原来一样：历史里已经有回答的轮次不再补标题，只有首轮才发。
-          if (!history.some((turn) => turn.assistant !== null)) {
-            const title = generateTitle(question.text)
-            if (title !== null) {
-              await emit({ type: 'title', title })
-            }
+          // 第一条消息开始时先发临时标题；正式标题在收尾前生成并替换它。
+          if (temporaryTitle !== null) {
+            await emit({ type: 'title', title: temporaryTitle })
           }
           if (!model || !provider) {
             await emit({
@@ -631,7 +636,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             search,
             emit,
             idle: { idleMs, abort: () => controller.abort() },
-            afterModelRequest: persist,
+            afterModelRequest: () => persist(null),
             signal: controller.signal,
             maxSteps: config.limits.maxSteps ?? DEFAULT_MAX_STEPS,
             redact: (text) => redactSecrets(text, registry.apiKeys),
@@ -672,6 +677,18 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             await emit({ type: 'error', kind: classified.kind, message: classified.message })
             return
           }
+          // 正式标题只根据首条提问和首轮回答的正文生成，不经过思考块或工具输出。
+          // 和文件列表并发，最多等 10 秒；失败时仍然用临时标题。
+          let titlePromise: Promise<string | null> | null = null
+          if (firstTurnTitle && titleRuntime !== null) {
+            const answer = getReplyText(reply).trim()
+            if (answer !== '') {
+              titlePromise = titleRuntime.generate(
+                { question: question.text, answer },
+                controller.signal
+              )
+            }
+          }
           // 这一轮跑过沙箱工具时，列出时间点之后新增或修改的文件；出错时只是空列表
           let files: OutputFile[] = []
           if (outcome.sandboxUsed && manager !== null) {
@@ -690,7 +707,21 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
               files = []
             }
           }
+          // 标题和文件列表都要等；停止请求可能落在这段窗口里。中止后按 stopped 收尾，
+          // 不再发 usage/done，正式标题也忽略，收尾时写临时标题。
+          if (controller.signal.aborted) {
+            return
+          }
+          if (titlePromise !== null) {
+            generatedTitle = await titlePromise
+          }
+          if (controller.signal.aborted) {
+            return
+          }
           await emit(usageEvent(outcome.usage))
+          if (controller.signal.aborted) {
+            return
+          }
           await emit({
             type: 'done',
             stopReason: outcome.stopReason,
@@ -723,7 +754,24 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           } else {
             reply = settleReply(reply, 'stopped', at)
           }
-          persist()
+          // 标题在一轮结束时才落盘：成功写完回复后，正式标题只在它仍然是空标题时写入；
+          // 失败、超时、出错、停止都回退到临时标题。手动改名写进去的标题不会被覆盖。
+          let finalTitle: string | null = null
+          if (terminal?.type === 'done' && generatedTitle !== null) {
+            finalTitle = generatedTitle
+          } else if (firstTurnTitle) {
+            finalTitle = temporaryTitle
+          }
+          persist(finalTitle)
+          // 正式标题先确认已经落盘（没有被别的标签页的手动改名抢先），再发给客户端，最后才发 done。
+          if (terminal?.type === 'done' && generatedTitle !== null) {
+            const stored = sessions.get(command.sessionId)
+            if (stored !== null && stored.title === generatedTitle) {
+              const event: ChatEvent = { type: 'title', title: generatedTitle }
+              turns.append(turnId, event)
+              turns.broadcast(turnId, event)
+            }
+          }
           await turns.finish(turnId, terminal)
           turns.remove(turnId)
         }

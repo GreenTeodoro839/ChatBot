@@ -124,6 +124,12 @@ export type MemoryConfig = {
   maxIntervalDays: number
 }
 
+/** 自动会话标题。不写这一节时只用首条提问的第一行作临时标题。 */
+export type TitleConfig = {
+  /** providers 里已配好的模型名，低频调用，建议选便宜、快的模型 */
+  model: string
+}
+
 export const DEFAULT_MEMORY_COOLDOWN_HOURS = 24
 export const DEFAULT_MEMORY_BATCH_MIN_SESSIONS = 8
 export const DEFAULT_MEMORY_BATCH_MIN_CHARS = 6000
@@ -148,6 +154,8 @@ export type Config = {
   limits: LimitsConfig
   /** 自动记忆；不配置时为 null（手写的 Config 字面量可以省略这个字段） */
   memory?: MemoryConfig | null
+  /** 自动会话标题；不配置时为 null（手写的 Config 字面量可以省略这个字段） */
+  title?: TitleConfig | null
 }
 
 export class ConfigError extends Error {
@@ -483,6 +491,16 @@ const parseMemory = (value: unknown): MemoryConfig | null => {
   }
 }
 
+const parseTitle = (value: unknown): TitleConfig | null => {
+  if (value === undefined || value === null) {
+    return null
+  }
+  const title = expectRecord(value, 'title')
+  return {
+    model: expectString(title.model, 'title.model'),
+  }
+}
+
 const parseCost = (value: unknown, label: string): ModelCost => {
   const cost = expectRecord(value, label)
   return {
@@ -673,6 +691,7 @@ export const loadConfig = async (
   }
 
   const memory = parseMemory(root.memory)
+  const title = parseTitle(root.title)
 
   try {
     await mkdir(dataDir, { recursive: true })
@@ -692,5 +711,6 @@ export const loadConfig = async (
     sandbox,
     limits,
     memory,
+    title,
   }
 }

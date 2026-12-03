@@ -669,3 +669,40 @@ test('配置路径：命令行优先于环境变量，环境变量优先于默�
   assert.equal(resolveConfigPath([], { CHATBOT_CONFIG: './b.yaml' }), path.resolve('./b.yaml'))
   assert.equal(resolveConfigPath([], {}), DEFAULT_CONFIG_PATH)
 })
+
+test('title 可选：不写时为 null，写了要求 model 是非空字符串', async () => {
+  const absent = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+providers: []
+`)
+  )
+  assert.equal(absent.title, null)
+
+  const configured = await loadConfig(
+    writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+title:
+  model: deepseek-flash
+providers: []
+`)
+  )
+  assert.deepEqual(configured.title, { model: 'deepseek-flash' })
+
+  for (const line of ['missing', 'model: ""', 'model: 1']) {
+    const body = line === 'missing' ? 'title: {}' : `title:\n  ${line}`
+    const file = writeConfig(`
+listen: 127.0.0.1:8790
+dataDir: ./data
+${body}
+providers: []
+`)
+    await assert.rejects(loadConfig(file), (error: unknown) => {
+      assert.ok(error instanceof ConfigError)
+      assert.match(error.message, /title\.model/)
+      return true
+    })
+  }
+})

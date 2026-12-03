@@ -78,6 +78,7 @@ Configuration is a single YAML file. Every option is described in [`server/confi
 | `fetch`     | The page reading backend. Left out, it uses DeepSeek's API with the key of `search`; if `search` does not use a DeepSeek key, give `fetch` its own |
 | `sandbox`   | The sandbox image and its resource limits, see "Sandbox"                                                                                           |
 | `limits`    | Output limit per reply, model calls per turn (32 by default), and how long the upstream may stay silent (10 min)                                   |
+| `title`     | Model used for automatic conversation titles. Left out, the title is the first line of the first question; otherwise it is generated once after the first turn, with the temporary title kept on failure or timeout |
 
 A few rules:
 

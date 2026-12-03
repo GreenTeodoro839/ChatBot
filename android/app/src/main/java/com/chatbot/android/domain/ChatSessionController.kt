@@ -77,6 +77,11 @@ class ChatSessionController(
     private var streamingReplyId: String? = null
     private val deltaBuffer = mutableListOf<ChatEvent>()
     private var flushJob: Job? = null
+    /** 自动标题的基线：当前会话最近接受的自动标题；手动改名后清掉，后续自动标题不再覆盖。 */
+    private var autoTitleSessionId: String? = null
+    private var lastAutoTitle: String? = null
+    /** 这一轮手动改名过的会话；锁定后连重放和正式标题一起忽略，只有新的用户操作才清。 */
+    private val autoTitleLockedSessions = mutableSetOf<String>()
 
     // -----------------------------------------------------------------------
     // 公共操作
@@ -266,6 +271,8 @@ class ChatSessionController(
 
         cancelStream()
         val sessionId = snapshot.activeSessionId ?: idGenerator()
+        // 新的用户操作开始，上一轮的手动改名锁定不再适用。
+        autoTitleLockedSessions.remove(sessionId)
         val userMsgId = idGenerator()
         val replyId = idGenerator()
         val now = clock()
@@ -674,6 +681,8 @@ class ChatSessionController(
         command: (ClientSettings) -> ChatCommand,
     ) {
         cancelStream()
+        // 新的重新生成/编辑也是新的用户操作，清掉上一轮的手动改名锁定。
+        autoTitleLockedSessions.remove(sessionId)
         val optimistic = Optimistic(
             sessionId = sessionId,
             replyId = replyId,
@@ -861,6 +870,8 @@ class ChatSessionController(
         if (title.isEmpty()) {
             return
         }
+        // 手动改名显式锁定这一轮：之后连改回临时标题、重连重放的自动标题都不接受。
+        autoTitleLockedSessions.add(sessionId)
         scope.launch {
             try {
                 api.renameSession(sessionId, title)
@@ -889,6 +900,9 @@ class ChatSessionController(
                 persistSummary(summary)
             }
             if (_state.value.activeSessionId == sessionId) {
+                // 手动改名优先：之后的自动标题（临时标题换成正式标题）不再覆盖它。
+                autoTitleSessionId = sessionId
+                lastAutoTitle = null
                 currentSessionJson = currentSessionJson?.let { json ->
                     JsonObject(json + ("title" to JsonPrimitive(title)))
                 }
@@ -910,6 +924,7 @@ class ChatSessionController(
                 return@launch
             }
             forgetSummary(sessionId)
+            autoTitleLockedSessions.remove(sessionId)
             _state.update { current ->
                 current.copy(sessions = current.sessions.filterNot { it.id == sessionId })
             }
@@ -1018,6 +1033,9 @@ class ChatSessionController(
         foreground = true
         attachmentBytes.clear()
         lastFetchError = null
+        autoTitleLockedSessions.clear()
+        autoTitleSessionId = null
+        lastAutoTitle = null
         _state.value = ChatUiState()
     }
 
@@ -1427,6 +1445,22 @@ class ChatSessionController(
         if (title.isBlank()) {
             return
         }
+        val sessionId = _state.value.activeSessionId
+        // 这一轮手动改过名：所有自动标题都忽略，包括断线重连重放的临时标题。
+        if (sessionId != null && autoTitleLockedSessions.contains(sessionId)) {
+            return
+        }
+        if (sessionId != autoTitleSessionId) {
+            autoTitleSessionId = sessionId
+            lastAutoTitle = null
+        }
+        val currentTitle = _state.value.activeSessionTitle
+        // 只接受空标题、本次流里上一个自动标题，或者和当前标题相同的重放事件。
+        // 手动改名之后两者都对不上，正式标题不会再覆盖它。
+        if (currentTitle.isNotBlank() && currentTitle != lastAutoTitle && currentTitle != title) {
+            return
+        }
+        lastAutoTitle = title
         currentSessionJson = currentSessionJson?.let { json ->
             JsonObject(json + ("title" to JsonPrimitive(title)))
         }

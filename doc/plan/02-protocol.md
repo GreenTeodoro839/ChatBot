@@ -46,7 +46,7 @@ type ChatCommand = TurnSettings &
 | `tool_update`                                      | `index`、`output`                                                         | 输出的增量，只追加。约 100 毫秒或每 4 KB 转发一次         |
 | `tool_end`                                         | `index`、`status`、`exitCode`、`durationMs`、`output`、`sources`、`pages` | `status` 是 `done`、`error` 或 `timeout`；`output` 已截断 |
 | `usage`                                            | `input`、`output`、`cacheRead`、`cacheWrite`、`cost`                      | 本轮累计用量                                              |
-| `title`                                            | `title`                                                                   | 会话标题，首轮出现                                        |
+| `title`                                            | `title`                                                                   | 会话标题。首轮开始时发临时标题；配置了 `title.model` 时，`done` 之前再发一次正式标题。客户端只在当前标题为空或等于本次流的自动标题时替换；本轮任何手动改名都显式锁定，之后连改回临时标题、断线重连重放的自动标题都不再接受，新用户操作才清除锁定 |
 | `done`                                             | `stopReason`、`replay`、`files`                                           | 正常结束                                                  |
 | `error`                                            | `kind`、`message`                                                         | 出错，流随即结束                                          |
 
