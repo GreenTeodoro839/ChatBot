@@ -74,6 +74,11 @@ import {
 
 /** Hono 应用和全部路由。纯逻辑在 config/providers/chat 里，这里只做 HTTP。 */
 
+/** 启动时查好的沙箱可用性缓存。管理后台拉取镜像后通过 invalidate 让它失效。 */
+export type SandboxAvailabilityCache = {
+  invalidate: () => void
+}
+
 export type AppDeps = {
   /** 启动时的配置；提供 runtime 时可以省略 */
   config?: Config
@@ -88,6 +93,8 @@ export type AppDeps = {
   sandbox?: SandboxManager | null
   /** 启动时查好的沙箱可用性，之后由这里缓存 */
   sandboxAvailability?: SandboxAvailability
+  /** 管理后台拉取镜像成功后用来清掉这里的沙箱可用性缓存 */
+  sandboxAvailabilityCache?: SandboxAvailabilityCache
   /** 会话存储；不传时按用户数据目录打开 chat.db（测试里注入自己的实例以便关闭） */
   sessions?: SessionStore
   /** 用户记忆存储；不传时用用户数据目录下的 memory/memory.json */
@@ -261,6 +268,11 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   deps.runtime?.subscribe(() => {
     availability = null
   })
+  if (deps.sandboxAvailabilityCache !== undefined) {
+    deps.sandboxAvailabilityCache.invalidate = () => {
+      availability = null
+    }
+  }
   const sandboxStatus = async (refresh: boolean): Promise<SandboxAvailability> => {
     if (manager === null) {
       return { available: false, reason: 'docker' }

@@ -2,15 +2,18 @@ import { statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { serve } from '@hono/node-server'
+import { createAdminApp, createAdminAuth, type StartupParseDefaults } from './admin/index.ts'
 import { createTurnRegistry } from './chat/turns.ts'
 import {
   ConfigError,
   ConfigMissingError,
+  DEFAULT_SANDBOX_IMAGE,
   loadStartupConfig,
+  parseListen,
   type Config,
   type StartupConfigResult,
 } from './config.ts'
-import { createApp } from './http/app.ts'
+import { createApp, type SandboxAvailabilityCache } from './http/app.ts'
 import { createLogger } from './log.ts'
 import { createAutoMemoryStore } from './memory/auto-store.ts'
 import { runScheduledDistill } from './memory/scheduler.ts'
@@ -39,6 +42,28 @@ const isDirectory = (dir: string): boolean => {
 
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
+
+/** 把启动结果里的环境变量覆盖还原成 parseConfigObject 需要的形状，保存配置时复用。 */
+const startupParseDefaults = (startup: StartupConfigResult): StartupParseDefaults => {
+  const envOverrides: NonNullable<StartupParseDefaults['envOverrides']> = {}
+  if (startup.envOverrides.listen !== undefined) {
+    envOverrides.listen = parseListen(startup.envOverrides.listen)
+  }
+  if (startup.envOverrides.dataDir !== undefined) {
+    envOverrides.dataDir = path.resolve(startup.envOverrides.dataDir)
+  }
+  if (startup.envOverrides.staticDir !== undefined) {
+    envOverrides.staticDir =
+      startup.envOverrides.staticDir === '' ? null : path.resolve(startup.envOverrides.staticDir)
+  }
+  return {
+    listen: startup.config.listen,
+    dataDir: startup.config.dataDir,
+    staticDir: startup.config.staticDir,
+    defaultSandboxImage: process.env.CHATBOT_SANDBOX_IMAGE || DEFAULT_SANDBOX_IMAGE,
+    envOverrides,
+  }
+}
 
 /** 建沙箱管理器。运行时还没合并或初始化失败时只记一行，服务照常启动。 */
 const createSandbox = (config: Config, hostDataDir: string | null): SandboxController | null => {
@@ -92,6 +117,27 @@ const start = async (): Promise<void> => {
     logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
   }
 
+  // 管理后台的登录口令独立于聊天口令：优先环境变量，其次 dataDir/admin.json，最后等待首次设置。
+  const adminAuth = createAdminAuth({ dataDir: config.dataDir, env: process.env })
+  try {
+    await adminAuth.init()
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      logger.error(error.message)
+      process.exitCode = 1
+      return
+    }
+    throw error
+  }
+  const adminUrlHost =
+    config.listen.host === '0.0.0.0' || config.listen.host === '::'
+      ? '127.0.0.1'
+      : config.listen.host
+  logger.info(`管理后台地址：http://${adminUrlHost}:${config.listen.port}/admin`)
+  if (adminAuth.status(undefined).setupRequired) {
+    logger.info('首次访问管理后台请设置管理员密码')
+  }
+
   // 名字重名、api 不认识在这里就报错退出，早于建目录、打开会话数据库和清理沙箱容器
   const initial = await buildRuntimeSnapshot(config, startup.rawDoc, {
     log: (message) => logger.info(message),
@@ -135,6 +181,20 @@ const start = async (): Promise<void> => {
   const sessions = createSessionStore(user)
   const autoMemory = createAutoMemoryStore(user, { log: (message) => logger.error(message) })
 
+  // 管理后台路由挂在 /admin 下；它拉取镜像成功后清掉聊天侧的沙箱可用性缓存。
+  const sandboxAvailabilityCache: SandboxAvailabilityCache = { invalidate: () => undefined }
+  const adminApp = createAdminApp({
+    auth: adminAuth,
+    runtime,
+    sandbox,
+    turns,
+    adminStaticRoot: staticDir === null ? null : path.join(staticDir, 'admin'),
+    env: process.env,
+    startupDefaults: startupParseDefaults(startup),
+    logger,
+    onSandboxAvailabilityChanged: () => sandboxAvailabilityCache.invalidate(),
+  })
+
   const app = createApp({
     runtime,
     turns,
@@ -144,6 +204,8 @@ const start = async (): Promise<void> => {
     autoMemory,
     logger,
     staticRoot: staticDir,
+    admin: adminApp,
+    sandboxAvailabilityCache,
   })
 
   const server = serve(
