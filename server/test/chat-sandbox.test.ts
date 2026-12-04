@@ -14,6 +14,7 @@ import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { SandboxError, workspaceDir } from '../src/sandbox/types.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { SANDBOX_PROMPT } from '../src/tools/sandbox.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 import {
@@ -84,7 +85,6 @@ const makeConfig = (): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir,
   staticDir: null,
-  auth: null,
   providers: [
     {
       id: 'deepseek',
@@ -208,7 +208,7 @@ test('沙箱不可用：文字提问照常回答，系统提示词写明原因�
 
 test('沙箱不可用（镜像）：系统提示词里的原因是镜像，不是 Docker', async () => {
   const manager = new FakeSandboxManager({
-    userDir: userDir(dataDir),
+    userDir: userDir(dataDir, ANONYMOUS_USER_ID),
     availability: { available: false, reason: 'image' },
   })
   const app = await makeApp(manager)
@@ -224,7 +224,7 @@ test('沙箱不可用（镜像）：系统提示词里的原因是镜像，不�
 
 test('不可用的结果在聊天请求时重查，可用之后不再查', async () => {
   let checks = 0
-  const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+  const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
   manager.availability = async () => {
     checks += 1
     return checks === 1
@@ -242,7 +242,7 @@ test('不可用的结果在聊天请求时重查，可用之后不再查', async
 })
 
 test('沙箱不可用而有读不进上下文的附件：报 sandbox_unavailable；读得进的照常聊天', async () => {
-  const store = createFileStore(userDir(dataDir))
+  const store = createFileStore(userDir(dataDir, ANONYMOUS_USER_ID))
   await store.save('bin-1', Buffer.from([0, 1, 2]), 'a.bin', 'application/octet-stream')
   await store.save('text-1', Buffer.from('附件内容'), 'a.txt', 'text/plain')
   const app = await makeApp(null)
@@ -287,7 +287,7 @@ test('沙箱不可用而有读不进上下文的附件：报 sandbox_unavailable
 
 test('完整模式：先准备容器和附件，bash 跑完把新增文件放进 done.files', async () => {
   const session = 'session-full'
-  const user = userDir(dataDir)
+  const user = userDir(dataDir, ANONYMOUS_USER_ID)
   const store = createFileStore(user)
   await store.save('notes-1', Buffer.from('笔记'), 'notes.txt', 'text/plain')
   const manager = new FakeSandboxManager({
@@ -368,7 +368,7 @@ test('完整模式：先准备容器和附件，bash 跑完把新增文件放进
 test('bash 的长输出原样交给模型，不被错误消息的 500 字上限截掉', async () => {
   const output = `BEGIN-LONG-${'x'.repeat(10_000)}-END-LONG`
   const manager = new FakeSandboxManager({
-    userDir: userDir(dataDir),
+    userDir: userDir(dataDir, ANONYMOUS_USER_ID),
     exec: async () => ({
       status: 'done',
       exitCode: 0,
@@ -392,7 +392,7 @@ test('bash 的长输出原样交给模型，不被错误消息的 500 字上限�
 })
 
 test('提示模式只声明 create_sandbox，调过之后后面的步骤切到完整模式', async () => {
-  const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+  const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
   const app = await makeApp(manager)
   const before = upstream.requests.length
   const events = await sendChat(app, chatCommand('建沙箱', { tools: { web: false } }))
@@ -422,7 +422,7 @@ test('提示模式只声明 create_sandbox，调过之后后面的步骤切到�
 })
 
 test('沙箱中途不可用：收尾当前工具后以 sandbox_unavailable 结束', async () => {
-  const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+  const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
   manager.ensure = async () => {
     throw new SandboxError('unavailable', 'session', '镜像不见了')
   }

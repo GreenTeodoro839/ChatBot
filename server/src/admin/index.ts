@@ -1,4 +1,5 @@
 export { createAdminApp, type AdminAppDeps } from './routes.ts'
+export { registerAdminUserRoutes, type AdminUserRoutesDeps, type AdminUserScopes } from './users.ts'
 export {
   ADMIN_COOKIE,
   ADMIN_COOKIE_PATH,

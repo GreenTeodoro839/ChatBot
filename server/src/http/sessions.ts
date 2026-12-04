@@ -4,12 +4,12 @@ import type { Context, Hono } from 'hono'
 import type { CreateImportResponse, SessionsResponse } from '../../../shared/protocol.ts'
 import { settleReply } from '../../../shared/reply.ts'
 import { normalizeSession, selectVersion, type Session } from '../../../shared/session.ts'
-import type { TurnRegistry } from '../chat/turns.ts'
 import type { Logger } from '../log.ts'
-import { isSessionId, workspaceDir, type SandboxManager } from '../sandbox/types.ts'
+import { isSessionId, workspaceDir } from '../sandbox/types.ts'
 import { createFileStore, isFileId, safeUploadName, type FileStore } from '../storage/files.ts'
-import { readSessionEnvelope, type SessionStore } from '../storage/sessions.ts'
+import { readSessionEnvelope } from '../storage/sessions.ts'
 import { removeSessionWorkspace } from '../storage/workspace.ts'
+import type { UserScope } from '../users/scope.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody, readRawBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
@@ -18,13 +18,8 @@ import { jsonError } from './responses.ts'
 /** 会话、附件删除和导入的 HTTP 路由。存储规则见 storage/sessions.ts 和 doc/plan/14-m4-storage.md。 */
 
 export type SessionRoutesDeps = {
-  sessions: SessionStore
-  /** 正式附件目录 files/ */
-  files: FileStore
-  /** 用户数据目录，删除会话时用它清理工作区 */
-  userDir: string
-  turns: TurnRegistry
-  manager: SandboxManager | null
+  /** 每个请求的登录用户；会话、附件、轮次和工作区都只碰这个用户的那一份 */
+  scope: (c: Context<AppEnv>) => UserScope
   logger: Logger
   bodyLimit?: number
   now?: () => number
@@ -120,17 +115,20 @@ export const handleFileUpload = async (
 }
 
 export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps): void => {
-  const { sessions, files, userDir, turns, manager, logger } = deps
+  const { scope, logger } = deps
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const now = deps.now ?? Date.now
 
   /** 删一个会话的容器和工作区。删不掉只记日志，不让调用方的响应失败。 */
-  const removeWorkspace = async (id: string): Promise<void> => {
+  const removeWorkspace = async (userScope: UserScope, id: string): Promise<void> => {
     try {
-      if (manager === null) {
-        await rm(workspaceDir(userDir, id), { recursive: true, force: true })
+      if (userScope.sandbox === null) {
+        await rm(workspaceDir(userScope.userDir, id), { recursive: true, force: true })
       } else {
-        await removeSessionWorkspace(id, { userDir, manager })
+        await removeSessionWorkspace(id, {
+          userDir: userScope.userDir,
+          manager: userScope.sandbox,
+        })
       }
     } catch (error) {
       logger.error(`删除会话工作区失败：${describe(error)}`)
@@ -138,7 +136,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
   }
 
   app.get('/api/sessions', (c) => {
-    const response: SessionsResponse = { sessions: sessions.list() }
+    const response: SessionsResponse = { sessions: scope(c).sessions.list() }
     return c.json(response)
   })
 
@@ -147,6 +145,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (!isSessionId(id)) {
       return jsonError(c, 400, '会话 id 不合法', 'bad_request')
     }
+    const { sessions, turns } = scope(c)
     const stored = sessions.get(id)
     if (stored === null) {
       return jsonError(c, 404, '会话不存在')
@@ -172,6 +171,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (typeof body.value.messageId !== 'string' || body.value.messageId === '') {
       return jsonError(c, 400, 'messageId 必须是非空字符串', 'bad_request')
     }
+    const { sessions } = scope(c)
     const stored = sessions.get(id)
     if (stored === null) {
       return jsonError(c, 404, '会话不存在')
@@ -197,7 +197,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
     if (typeof body.value.title !== 'string') {
       return jsonError(c, 400, 'title 必须是字符串', 'bad_request')
     }
-    if (!sessions.rename(id, body.value.title)) {
+    if (!scope(c).sessions.rename(id, body.value.title)) {
       return jsonError(c, 404, '会话不存在')
     }
     return c.body(null, 204)
@@ -209,6 +209,8 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
       return jsonError(c, 400, '会话 id 不合法', 'bad_request')
     }
     // 先中止这一轮并等它收尾，避免流里继续引用马上要删掉的会话
+    const userScope = scope(c)
+    const { sessions, files, turns } = userScope
     turns.abortSession(id)
     await turns.waitForSession(id)
     const removed = sessions.remove(id)
@@ -219,17 +221,18 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
         logger.error(`删除附件 ${fileId} 失败：${describe(error)}`)
       }
     }
-    await removeWorkspace(id)
+    await removeWorkspace(userScope, id)
     return c.body(null, 204)
   })
 
   app.post('/api/imports', (c) => {
-    const response: CreateImportResponse = { id: sessions.beginImport() }
+    const response: CreateImportResponse = { id: scope(c).sessions.beginImport() }
     return c.json(response)
   })
 
   app.post('/api/imports/:id/sessions', async (c) => {
     const importId = c.req.param('id')
+    const { sessions } = scope(c)
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
@@ -268,6 +271,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
 
   app.put('/api/imports/:id/files/:fileId', async (c) => {
     const importId = c.req.param('id')
+    const { sessions, userDir } = scope(c)
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
@@ -277,6 +281,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
 
   app.patch('/api/imports/:id/sessions', async (c) => {
     const importId = c.req.param('id')
+    const { sessions } = scope(c)
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
@@ -307,12 +312,14 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
 
   app.post('/api/imports/:id/commit', async (c) => {
     const importId = c.req.param('id')
+    const userScope = scope(c)
+    const { sessions, files, turns } = userScope
     if (!sessions.isCurrentImport(importId)) {
       return notFound(c)
     }
-    // 提交总是替换全部会话（没有暂存会话时就是删除全部对话）：先中止所有进行中的一轮
-    // 并等它们收尾。前端只能停自己这个标签页的，别的标签页正在跑的轮次会继续写一份
-    // 马上要被替换掉的回复。
+    // 提交总是替换全部会话（没有暂存会话时就是删除全部对话）：先中止这个用户所有进行中的
+    // 一轮并等它们收尾。前端只能停自己这个标签页的，别的标签页正在跑的轮次会继续写一份
+    // 马上要被替换掉的回复。别的用户的轮次不受影响。
     turns.abortAll()
     await turns.waitForAll()
     try {
@@ -320,7 +327,7 @@ export const registerSessionRoutes = (app: Hono<AppEnv>, deps: SessionRoutesDeps
         log: (message) => logger.error(message),
         removeWorkspaces: async (sessionIds) => {
           for (const id of sessionIds) {
-            await removeWorkspace(id)
+            await removeWorkspace(userScope, id)
           }
         },
       })

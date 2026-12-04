@@ -50,8 +50,6 @@ const baseConfig = `
 listen: 127.0.0.1:8790
 dataDir: ./data
 staticDir: ../dist
-auth:
-  password: secret
 providers:
   - id: deepseek
     name: DeepSeek
@@ -68,7 +66,6 @@ test('读取配置并把相对路径解析到配置文件所在目录', async ()
   assert.deepEqual(config.listen, { host: '127.0.0.1', port: 8790 })
   assert.equal(config.dataDir, path.join(dir, 'data'))
   assert.equal(config.staticDir, path.join(dir, '../dist'))
-  assert.equal(config.auth?.password, 'secret')
   assert.equal(config.providers.length, 1)
   assert.equal(config.providers[0].id, 'deepseek')
   assert.equal(config.providers[0].name, 'DeepSeek')
@@ -78,14 +75,13 @@ test('读取配置并把相对路径解析到配置文件所在目录', async ()
   assert.equal(statSync(config.dataDir).isDirectory(), true)
 })
 
-test('没有 auth、staticDir、limits 时给出默认值', async () => {
+test('没有 staticDir、limits 时给出默认值', async () => {
   const file = writeConfig(`
 listen: 0.0.0.0:1234
 dataDir: ./data2
 providers: []
 `)
   const config = await loadConfig(file)
-  assert.equal(config.auth, null)
   assert.equal(config.staticDir, null)
   assert.equal(config.search, null)
   assert.deepEqual(config.fetch, { provider: 'deepseek' })
@@ -98,12 +94,10 @@ providers: []
   assert.deepEqual(config.listen, { host: '0.0.0.0', port: 1234 })
 })
 
-test('口令和供应商密钥可以从环境变量读取', async () => {
+test('供应商密钥可以从环境变量读取', async () => {
   const file = writeConfig(`
 listen: 127.0.0.1:8790
 dataDir: ./data
-auth:
-  passwordEnv: CHATBOT_PASSWORD
 providers:
   - id: deepseek
     api: anthropic-messages
@@ -111,25 +105,43 @@ providers:
     apiKeyEnv: DEEPSEEK_API_KEY
     models: []
 `)
-  const config = await loadConfig(file, {
-    CHATBOT_PASSWORD: 'env-secret',
-    DEEPSEEK_API_KEY: 'env-key',
-  })
-  assert.equal(config.auth?.password, 'env-secret')
+  const config = await loadConfig(file, { DEEPSEEK_API_KEY: 'env-key' })
   assert.equal(config.providers[0].apiKey, 'env-key')
 })
 
-test('口令可以从文件读取，末尾换行会去掉', async () => {
-  writeFileSync(path.join(dir, 'password.txt'), 'file-secret\n')
-  const file = writeConfig(`
+test('配置里的 auth 一节直接报错并指名这一节，不回显内容', async () => {
+  const documents = [
+    `
 listen: 127.0.0.1:8790
 dataDir: ./data
 auth:
-  passwordFile: ./password.txt
+  password: secret-value-123
 providers: []
-`)
-  const config = await loadConfig(file)
-  assert.equal(config.auth?.password, 'file-secret')
+`,
+    `
+listen: 127.0.0.1:8790
+dataDir: ./data
+auth:
+  passwordEnv: CHATBOT_PASSWORD
+providers: []
+`,
+    `
+listen: 127.0.0.1:8790
+dataDir: ./data
+auth: null
+providers: []
+`,
+  ]
+  for (const document of documents) {
+    const file = writeConfig(document)
+    await assert.rejects(loadConfig(file, { CHATBOT_PASSWORD: 'env-value-123' }), (error) => {
+      assert.ok(error instanceof ConfigError)
+      assert.match(error.message, /auth/)
+      assert.match(error.message, /管理后台/)
+      assert.doesNotMatch(error.message, /secret-value-123|env-value-123|CHATBOT_PASSWORD/)
+      return true
+    })
+  }
 })
 
 test('环境变量没有设置时供应商算作未配置', async () => {
@@ -184,18 +196,6 @@ providers:
     assert.match(error.message, /providers\[0\]\.models\[0\]\.maxTokens/)
     return true
   })
-})
-
-test('auth 同时写多个来源时报错', async () => {
-  const file = writeConfig(`
-listen: 127.0.0.1:8790
-dataDir: ./data
-auth:
-  password: a
-  passwordEnv: B
-providers: []
-`)
-  await assert.rejects(loadConfig(file), /只能写一个/)
 })
 
 test('供应商、search、fetch 都可以直接写 apiKey，两侧空白会去掉', async () => {

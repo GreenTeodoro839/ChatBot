@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFileStore, isFileId, safeUploadName, userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { syncUploads } from '../src/storage/workspace.ts'
 
 const dir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-'))
@@ -56,10 +57,16 @@ test('重新保存同一个 id 不会改动已经放进 uploads/ 的硬链接', 
   try {
     const store = createFileStore(root)
     await store.save('shared-1', Buffer.from('第一版'), 'a.txt', 'text/plain')
-    await syncUploads({ userDir: userDir(root), store }, 'session-h', [
+    await syncUploads({ userDir: userDir(root, ANONYMOUS_USER_ID), store }, 'session-h', [
       { fileId: 'shared-1', name: 'a.txt', isImage: false },
     ])
-    const uploadsFile = path.join(userDir(root), 'workspaces', 'session-h', 'uploads', 'a.txt')
+    const uploadsFile = path.join(
+      userDir(root, ANONYMOUS_USER_ID),
+      'workspaces',
+      'session-h',
+      'uploads',
+      'a.txt'
+    )
     assert.equal(await readFile(uploadsFile, 'utf8'), '第一版')
 
     await store.save('shared-1', Buffer.from('第二版'), 'a.txt', 'text/plain')
@@ -93,7 +100,7 @@ test('没存过的 id 返回 null，非法 id 既不保存也不读取', async (
 })
 
 test('用户目录在 data/users/default 下面', () => {
-  assert.equal(userDir('/data'), path.join('/data', 'users', 'default'))
+  assert.equal(userDir('/data', ANONYMOUS_USER_ID), path.join('/data', 'users', 'default'))
 })
 
 test('上传文件名只留最后一段，两种分隔符都认', () => {

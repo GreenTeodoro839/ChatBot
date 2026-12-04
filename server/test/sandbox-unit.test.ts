@@ -27,6 +27,7 @@ import {
 const options = (overrides: Partial<SandboxOptions> = {}): SandboxOptions => ({
   image: 'chatbot-sandbox:local',
   userDir: '/data/users/u1',
+  containerPrefix: 'chatbot-sb-',
   uid: 1000,
   gid: 1000,
   network: 'chatbot-sandbox-net',
@@ -110,7 +111,8 @@ test('docker 参数：配置 hostUserDir 时 bind mount 用宿主机路径', () 
 })
 
 test('docker 参数：docker exec、tools.py 和 kill', () => {
-  assert.equal(containerName('s-1'), 'chatbot-sb-s-1')
+  assert.equal(containerName('chatbot-sb-', 's-1'), 'chatbot-sb-s-1')
+  assert.equal(containerName('chatbot-sb-u_7f3a9c21-', 's-1'), 'chatbot-sb-u_7f3a9c21-s-1')
   assert.deepEqual(buildShellArgs('chatbot-sb-abc', 1000, 1001), [
     'exec',
     '-i',

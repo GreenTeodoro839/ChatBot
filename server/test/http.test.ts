@@ -5,7 +5,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import type { HttpBindings } from '@hono/node-server'
 import type { ProviderStreams } from '@earendil-works/pi-ai'
-import { createSessionToken, SESSION_TTL_MS, verifySessionToken } from '../src/auth.ts'
+import { SESSION_TTL_MS } from '../src/auth.ts'
 import type { Config } from '../src/config.ts'
 import { createTurnRegistry } from '../src/chat/turns.ts'
 import { createApp } from '../src/http/app.ts'
@@ -13,6 +13,8 @@ import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { workspaceDir } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
+import { createUserStore, type UserStore } from '../src/users/store.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
@@ -53,7 +55,7 @@ const makeDataDir = (): string => {
 }
 
 const makeStore = (config: Config): SessionStore => {
-  const store = createSessionStore(userDir(config.dataDir))
+  const store = createSessionStore(userDir(config.dataDir, ANONYMOUS_USER_ID))
   openStores.push(store)
   return store
 }
@@ -63,7 +65,6 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir: makeDataDir(),
   staticDir: null,
-  auth: null,
   providers: [
     {
       id: 'test',
@@ -81,15 +82,27 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   ...overrides,
 })
 
+/** 建一个只有「甲」的登录用户表，口令默认是 secret。 */
+const makeAuthUsers = async (config: Config, password = 'secret'): Promise<UserStore> => {
+  const users = createUserStore({ dataDir: config.dataDir })
+  const result = await users.add({ name: '甲', password })
+  assert.equal(result.ok, true)
+  return users
+}
+
 const makeApp = async (
   overrides: Partial<Config> = {},
   options: {
     bodyLimit?: number
     sandbox?: FakeSandboxManager | null
     now?: () => number
+    /** 建一个口令为 secret 的登录用户 */
+    login?: boolean
+    users?: UserStore
   } = {}
 ) => {
   const config = makeConfig(overrides)
+  const users = options.users ?? (options.login === true ? await makeAuthUsers(config) : undefined)
   const registry = await createModelRegistry(config, {
     loadApi: async () => fakeApi,
     lookupBuiltin: () => undefined,
@@ -99,6 +112,7 @@ const makeApp = async (
     registry,
     turns: createTurnRegistry(),
     sessions: makeStore(config),
+    ...(users === undefined ? {} : { users }),
     logger,
     staticRoot: null,
     bodyLimit: options.bodyLimit,
@@ -156,7 +170,7 @@ test('不需要登录时 status、models、login 都直接可用', async () => {
 })
 
 test('需要登录时：401、登录、Cookie、登出', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
 
   const status = await app.request('/api/status', {}, fakeEnv)
   assert.deepEqual(await status.json(), { authRequired: true, loggedIn: false })
@@ -198,7 +212,7 @@ test('需要登录时：401、登录、Cookie、登出', async () => {
 })
 
 test('HTTPS 请求（X-Forwarded-Proto）下发 Secure Cookie', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   const login = await app.request(
     '/api/auth/login',
     postJson({
@@ -212,7 +226,7 @@ test('HTTPS 请求（X-Forwarded-Proto）下发 Secure Cookie', async () => {
 })
 
 test('登录失败 10 次后返回 429，正确口令也被挡住', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   for (let index = 0; index < 10; index += 1) {
     const response = await app.request(
       '/api/auth/login',
@@ -274,7 +288,11 @@ test('响应 204 没有响应体', async () => {
 
 test('bearer 登录：请求体或请求头指定，返回令牌且不设 Cookie', async () => {
   const now = 1_000_000
-  const app = await makeApp({ auth: { password: 'secret' } }, { now: () => now })
+  const config = makeConfig()
+  const users = await makeAuthUsers(config)
+  const app = await makeApp({ dataDir: config.dataDir }, { users, now: () => now })
+  const userId = users.list()[0]?.id
+  assert.ok(userId)
 
   const viaBody = await app.request(
     '/api/auth/login',
@@ -286,7 +304,7 @@ test('bearer 登录：请求体或请求头指定，返回令牌且不设 Cookie
   const body = (await viaBody.json()) as { token: string | null; expiresAt: number | null }
   assert.equal(body.expiresAt, now + SESSION_TTL_MS)
   assert.equal(typeof body.token, 'string')
-  assert.equal(verifySessionToken(body.token ?? undefined, 'secret', now), true)
+  assert.equal(users.userIdFromToken(body.token ?? undefined, now), userId)
 
   const viaHeader = await app.request(
     '/api/auth/login',
@@ -301,11 +319,11 @@ test('bearer 登录：请求体或请求头指定，返回令牌且不设 Cookie
   const headerBody = (await viaHeader.json()) as { token: string | null; expiresAt: number | null }
   assert.equal(headerBody.expiresAt, now + SESSION_TTL_MS)
   assert.equal(typeof headerBody.token, 'string')
-  assert.equal(verifySessionToken(headerBody.token ?? undefined, 'secret', now), true)
+  assert.equal(users.userIdFromToken(headerBody.token ?? undefined, now), userId)
 })
 
 test('登录模式：请求头优先于请求体，缺省保持 Cookie', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
 
   const headerCookie = await app.request(
     '/api/auth/login',
@@ -342,7 +360,7 @@ test('登录模式：请求头优先于请求体，缺省保持 Cookie', async (
 })
 
 test('登录模式不合法返回 400 bad_request', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
 
   const badHeader = await app.request(
     '/api/auth/login',
@@ -386,7 +404,7 @@ test('未配置口令时 bearer 登录返回空令牌，其他接口照旧放行
 })
 
 test('有效 Bearer 令牌可以访问 status、models、sessions 和附件', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   const token = await loginToken(app)
   const headers = { authorization: `Bearer ${token}` }
 
@@ -423,10 +441,10 @@ test('有效 Bearer 令牌可以访问 status、models、sessions 和附件', as
 test('有效 Bearer 令牌可以下载工作区文件', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {
-    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
     await manager.ensure('session-1')
     await manager.writeFile('session-1', 'output/a.txt', 'hello')
-    const app = await makeApp({ dataDir, auth: { password: 'secret' } }, { sandbox: manager })
+    const app = await makeApp({ dataDir }, { login: true, sandbox: manager })
     const token = await loginToken(app)
 
     const response = await app.request(
@@ -442,7 +460,7 @@ test('有效 Bearer 令牌可以下载工作区文件', async () => {
 })
 
 test('有效 Bearer 令牌可以发起聊天流', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   const token = await loginToken(app)
   const command = {
     op: 'send',
@@ -473,11 +491,15 @@ test('有效 Bearer 令牌可以发起聊天流', async () => {
 
 test('伪造、篡改和过期的 Bearer 令牌都返回 401，Bearer 优先于 Cookie', async () => {
   const now = 1_000_000
-  const app = await makeApp({ auth: { password: 'secret' } }, { now: () => now })
+  const config = makeConfig()
+  const users = await makeAuthUsers(config)
+  const userId = users.list()[0]?.id
+  assert.ok(userId)
+  const app = await makeApp({ dataDir: config.dataDir }, { users, now: () => now })
   const token = await loginToken(app)
   const parts = token.split('.')
-  const tampered = `${parts[0]}.${parts[1]}.${parts[2].startsWith('A') ? 'B' : 'A'}${parts[2].slice(1)}`
-  const expired = createSessionToken('secret', now - SESSION_TTL_MS - 1)
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3].startsWith('A') ? 'B' : 'A'}${parts[3].slice(1)}`
+  const expired = users.createToken(userId, now - SESSION_TTL_MS - 1)
 
   for (const value of ['not-a-token', tampered, expired]) {
     const response = await app.request(
@@ -511,7 +533,7 @@ test('伪造、篡改和过期的 Bearer 令牌都返回 401，Bearer 优先于 
 })
 
 test('bearer 登录口令错误照样触发限速', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   for (let index = 0; index < 10; index += 1) {
     const response = await app.request(
       '/api/auth/login',
@@ -536,7 +558,7 @@ test('bearer 登录口令错误照样触发限速', async () => {
 })
 
 test('Web Cookie 登录保持原样', async () => {
-  const app = await makeApp({ auth: { password: 'secret' } })
+  const app = await makeApp({}, { login: true })
   const login = await app.request(
     '/api/auth/login',
     postJson({ body: JSON.stringify({ password: 'secret' }) }),
@@ -733,7 +755,7 @@ test('附件：id 不合法、缺文件名、太大和不存在时的状态码',
 test('工作区下载：图片内联显示，其他类型作为附件，带安全响应头', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {
-    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
     await manager.ensure('session-1')
     await manager.writeFile('session-1', 'output/图表.png', Buffer.from([1, 2, 3]))
     await manager.writeFile('session-1', 'output/报告.txt', '报告内容')
@@ -777,7 +799,7 @@ test('工作区下载：图片内联显示，其他类型作为附件，带安�
 test('工作区下载：会话 id 不合法 400，工作区不存在 404 且不碰 Docker，沙箱不可用 503', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {
-    const user = userDir(dataDir)
+    const user = userDir(dataDir, ANONYMOUS_USER_ID)
     let listed = false
     const manager = new FakeSandboxManager({ userDir: user })
     manager.list = async () => {
@@ -858,7 +880,7 @@ test('/api/models 不带沙箱可用性，也不去查 Docker', async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'chatbot-files-http-'))
   try {
     let checks = 0
-    const manager = new FakeSandboxManager({ userDir: userDir(dataDir) })
+    const manager = new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
     manager.availability = async () => {
       checks += 1
       return { available: true as const }

@@ -29,6 +29,8 @@ export type SandboxOptions = {
    * bind mount 的源路径必须写成宿主机看到的路径，工作区仍按 userDir 在本地创建。
    */
   hostUserDir?: string
+  /** 容器名前缀：每个用户是 chatbot-sb-<用户id>-，根控制器是 chatbot-sb- */
+  containerPrefix: string
   /** 命令以宿主机上运行后端的这个 uid 和 gid 执行 */
   uid: number
   gid: number
@@ -180,6 +182,11 @@ export type SandboxManager = {
   stop: (sessionId: string) => Promise<void>
   /** 删除会话：docker rm -f。容器不存在时什么也不做 */
   remove: (sessionId: string) => Promise<void>
+  /**
+   * 按标签和容器名前缀删掉这个管理器的全部容器，包括停着的和上次留下的。
+   * 删除用户时用，见 doc/plan/29-multi-user.md。
+   */
+  removeAll?: () => Promise<void>
   /** 运行中修改镜像、内存、CPU、进程数和闲置时间；不影响已经在运行的容器 */
   configure?: (next: SandboxDynamicConfig) => void
   /** 拉取镜像，不传时用当前配置的镜像。失败抛 SandboxError（unavailable） */

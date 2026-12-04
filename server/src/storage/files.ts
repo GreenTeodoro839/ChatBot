@@ -4,14 +4,13 @@ import path from 'node:path'
 import { isRecord } from '../values.ts'
 
 /**
- * 附件内容。目前只有一个默认用户，目录是 <dataDir>/users/default。
+ * 附件内容，按用户分开：<dataDir>/users/<用户id>/files/<附件id>/。
  * 每个文件放在 files/<id>/ 下：data 是原始字节，meta.json 存文件名和 MIME。
  */
 
-export const DEFAULT_USER_ID = 'default'
-
 /** 用户数据目录。工作区在它下面的 workspaces/<会话id>/，见 workspaceDir。 */
-export const userDir = (dataDir: string): string => path.join(dataDir, 'users', DEFAULT_USER_ID)
+export const userDir = (dataDir: string, userId: string): string =>
+  path.join(dataDir, 'users', userId)
 
 /** 附件 id：字母或数字开头，之后是字母、数字、`_` `.` `:` `-`，最长 128。 */
 export const FILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/

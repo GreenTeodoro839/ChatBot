@@ -35,6 +35,8 @@ import { createLogger } from '../src/log.ts'
 import type { RegistryDeps } from '../src/providers/registry.ts'
 import { buildRuntimeSnapshot, createRuntimeHolder } from '../src/runtime.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
+import { createUserStore } from '../src/users/store.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { disabledAutoMemory } from './disabled-memory.ts'
 import {
@@ -94,7 +96,6 @@ const makeConfig = (overrides: Partial<Config> = {}): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir: makeTempDir('chatbot-runtime-data-'),
   staticDir: null,
-  auth: null,
   providers: [provider()],
   search: null,
   fetch: { provider: 'deepseek' },
@@ -117,7 +118,6 @@ test('启动配置：没有配置文件时用默认空配置启动并建好 data
   assert.deepEqual(startup.config.listen, DEFAULT_LISTEN)
   assert.equal(startup.config.dataDir, dataDir)
   assert.equal(startup.config.staticDir, DEFAULT_STATIC_DIR)
-  assert.equal(startup.config.auth, null)
   assert.deepEqual(startup.config.providers, [])
   assert.equal(startup.config.search, null)
   assert.deepEqual(startup.config.fetch, { provider: 'deepseek' })
@@ -368,7 +368,7 @@ test('热更新后 /api/models 立即反映新供应商和模型', async () => {
   const config = makeConfig()
   const initial = await buildRuntimeSnapshot(config, {}, { registryDeps })
   const runtime = createRuntimeHolder(initial, { registryDeps })
-  const sessions = createSessionStore(userDir(config.dataDir))
+  const sessions = createSessionStore(userDir(config.dataDir, ANONYMOUS_USER_ID))
   openStores.push(sessions)
   const app = createApp({
     runtime,
@@ -408,16 +408,22 @@ test('热更新后 /api/models 立即反映新供应商和模型', async () => {
   assert.equal(afterReload.providers[1]?.models[0]?.name, 'Second Model')
 })
 
-test('热更新后旧口令的 Cookie 立即失效，新口令可以登录', async () => {
-  const config = makeConfig({ auth: { password: 'old-secret' } })
+test('改用户口令后旧 Cookie 立即失效，新口令可以登录，别的用户不受影响', async () => {
+  const config = makeConfig()
+  const users = createUserStore({ dataDir: config.dataDir })
+  const first = await users.add({ name: '甲', password: 'old-secret' })
+  const second = await users.add({ name: '乙', password: 'other-secret' })
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
   const initial = await buildRuntimeSnapshot(config, {}, { registryDeps })
   const runtime = createRuntimeHolder(initial, { registryDeps })
-  const sessions = createSessionStore(userDir(config.dataDir))
+  const sessions = createSessionStore(userDir(config.dataDir, ANONYMOUS_USER_ID))
   openStores.push(sessions)
   const app = createApp({
     runtime,
     turns: createTurnRegistry(),
     sessions,
+    users,
     logger,
     staticRoot: null,
   })
@@ -425,16 +431,22 @@ test('热更新后旧口令的 Cookie 立即失效，新口令可以登录', asy
   const login = await app.request('/api/auth/login', postJson({ password: 'old-secret' }), fakeEnv)
   assert.equal(login.status, 204)
   const oldCookie = cookieFrom(login)
+  const otherLogin = await app.request(
+    '/api/auth/login',
+    postJson({ password: 'other-secret' }),
+    fakeEnv
+  )
+  assert.equal(otherLogin.status, 204)
+  const otherCookie = cookieFrom(otherLogin)
 
   const statusBefore = (await (
     await app.request('/api/status', { headers: { cookie: oldCookie } }, fakeEnv)
   ).json()) as { authRequired: boolean; loggedIn: boolean }
   assert.deepEqual(statusBefore, { authRequired: true, loggedIn: true })
 
-  await runtime.reload(
-    makeConfig({ dataDir: config.dataDir, auth: { password: 'new-secret' } }),
-    {}
-  )
+  const target = users.list().find((user) => user.name === '甲')
+  assert.ok(target)
+  await users.setPassword(target.id, 'new-secret')
 
   const statusAfter = (await (
     await app.request('/api/status', { headers: { cookie: oldCookie } }, fakeEnv)
@@ -442,6 +454,13 @@ test('热更新后旧口令的 Cookie 立即失效，新口令可以登录', asy
   assert.deepEqual(statusAfter, { authRequired: true, loggedIn: false })
   const models = await app.request('/api/models', { headers: { cookie: oldCookie } }, fakeEnv)
   assert.equal(models.status, 401)
+  // 另一个用户的 Cookie 照旧可用
+  const otherModels = await app.request(
+    '/api/models',
+    { headers: { cookie: otherCookie } },
+    fakeEnv
+  )
+  assert.equal(otherModels.status, 200)
 
   const newLogin = await app.request(
     '/api/auth/login',
@@ -625,7 +644,6 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
   let server: Server | null = null
   try {
     const config = makeConfig({
-      auth: { password: 'old-secret' },
       providers: [
         {
           id: 'deepseek',
@@ -637,15 +655,18 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
         },
       ],
     })
+    const users = createUserStore({ dataDir: config.dataDir })
+    await users.add({ name: '甲', password: 'secret' })
     const initial = await buildRuntimeSnapshot(config, {})
     const runtime = createRuntimeHolder(initial, {})
     const turns: TurnRegistry = createTurnRegistry()
-    const sessions = createSessionStore(userDir(config.dataDir))
+    const sessions = createSessionStore(userDir(config.dataDir, ANONYMOUS_USER_ID))
     openStores.push(sessions)
     const app = createApp({
       runtime,
       turns,
       sessions,
+      users,
       autoMemory: await disabledAutoMemory(config.dataDir),
       logger,
       staticRoot: null,
@@ -658,7 +679,7 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
     const login = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: 'old-secret' }),
+      body: JSON.stringify({ password: 'secret' }),
     })
     assert.equal(login.status, 204)
     const oldCookie = cookieFrom(login)
@@ -679,7 +700,6 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
 
     const nextConfig = makeConfig({
       dataDir: config.dataDir,
-      auth: { password: 'new-secret' },
       providers: [
         {
           id: 'deepseek',
@@ -693,7 +713,7 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
       limits: { maxTokens: 4321 },
     })
     const reloaded = await runtime.reload(nextConfig, {})
-    assert.equal(reloaded.config.auth?.password, 'new-secret')
+    assert.equal(reloaded.config.limits.maxTokens, 4321)
     slowRelease.resolve()
 
     const events = await session.drain()
@@ -711,18 +731,12 @@ test('进行中的一轮用开始时的快照跑完，下一轮才用热更新�
       name: 'Slow Model',
     })
 
-    // 旧 Cookie 失效，新口令能登录
+    // 配置热更新不影响登录用户：旧 Cookie 照旧可用
     const oldStatus = (await (
       await fetch(`${baseUrl}/api/status`, { headers: { cookie: oldCookie } })
     ).json()) as { loggedIn: boolean }
-    assert.equal(oldStatus.loggedIn, false)
-    const newLogin = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: 'new-secret' }),
-    })
-    assert.equal(newLogin.status, 204)
-    const newCookie = cookieFrom(newLogin)
+    assert.equal(oldStatus.loggedIn, true)
+    const newCookie = oldCookie
 
     // 下一轮用热更新后的模型
     const nextSession = await openChat(
@@ -782,8 +796,6 @@ test('config:check 合法配置退出 0，且不打印密钥和口令', () => {
     [
       'listen: 127.0.0.1:0',
       'dataDir: ./data',
-      'auth:',
-      '  password: check-password-123',
       'providers:',
       '  - id: deepseek',
       '    name: DeepSeek',
@@ -802,14 +814,32 @@ test('config:check 合法配置退出 0，且不打印密钥和口令', () => {
   assert.equal(result.error, undefined)
   assert.equal(result.status, 0, output)
   assert.match(output, /配置文件：/)
-  assert.match(output, /登录：已启用/)
+  assert.match(output, /登录用户：没有/)
   assert.match(output, /DeepSeek/)
   assert.match(output, /密钥已配置/)
   assert.doesNotMatch(output, /check-key-123/)
-  assert.doesNotMatch(output, /check-password-123/)
 })
 
-test('config:check 非法配置退出 1，错误信息也不带密钥和口令', () => {
+test('config:check 打印登录用户数，不打印哈希', async () => {
+  const root = makeTempDir('chatbot-config-check-users-')
+  const configPath = path.join(root, 'config.yaml')
+  writeFileSync(
+    configPath,
+    ['listen: 127.0.0.1:0', 'dataDir: ./data', 'providers: []', ''].join('\n')
+  )
+  const users = createUserStore({ dataDir: path.join(root, 'data') })
+  const added = await users.add({ name: '甲', password: 'check-user-secret' })
+  assert.equal(added.ok, true)
+  const result = runConfigCheck(['--config', configPath])
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  assert.equal(result.error, undefined)
+  assert.equal(result.status, 0, output)
+  assert.match(output, /登录用户：1 个/)
+  assert.doesNotMatch(output, /check-user-secret/)
+  assert.doesNotMatch(output, /"salt"|"hash"/)
+})
+
+test('config:check 非法配置退出 1，错误信息也不带密钥', () => {
   const root = makeTempDir('chatbot-config-check-bad-')
   const configPath = path.join(root, 'config.yaml')
   writeFileSync(
@@ -817,8 +847,6 @@ test('config:check 非法配置退出 1，错误信息也不带密钥和口令',
     [
       'listen: 127.0.0.1:0',
       'dataDir: ./data',
-      'auth:',
-      '  password: bad-password-123',
       'providers:',
       '  - id: a',
       '    name: Same',
@@ -842,7 +870,6 @@ test('config:check 非法配置退出 1，错误信息也不带密钥和口令',
   assert.equal(result.status, 1, output)
   assert.match(output, /供应商名重复/)
   assert.doesNotMatch(output, /bad-key-123/)
-  assert.doesNotMatch(output, /bad-password-123/)
 })
 
 test('config:check 配置文件不存在退出 1', () => {

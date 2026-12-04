@@ -17,6 +17,7 @@ import { runDocker } from '../src/sandbox/docker.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from '../src/sandbox/manager.ts'
 import type { SandboxManager } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { sleep } from './fake-upstream.ts'
 import {
   lastToolName,
@@ -281,7 +282,8 @@ before(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), 'chatbot-sandbox-e2e-'))
   manager = createSandboxManager({
     ...DEFAULT_SANDBOX_OPTIONS,
-    userDir: userDir(dataDir),
+    containerPrefix: `chatbot-sb-${runId}-`,
+    userDir: userDir(dataDir, ANONYMOUS_USER_ID),
     uid,
     gid,
     network,
@@ -297,7 +299,6 @@ before(async () => {
     listen: { host: '127.0.0.1', port: 0 },
     dataDir,
     staticDir: null,
-    auth: null,
     providers: [
       {
         id: 'deepseek',
@@ -441,7 +442,14 @@ test('创建沙箱和执行命令：事件顺序、退出码、宿主文件、do
     'end:done:0',
   ])
 
-  const hostFile = path.join(userDir(dataDir), 'workspaces', session, 'files', 'output', 't.csv')
+  const hostFile = path.join(
+    userDir(dataDir, ANONYMOUS_USER_ID),
+    'workspaces',
+    session,
+    'files',
+    'output',
+    't.csv'
+  )
   assert.equal(await readFile(hostFile, 'utf8'), 'a,b\n1,2\n')
 
   const done = events.at(-1)

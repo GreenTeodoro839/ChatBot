@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { Hono } from 'hono'
+import type { Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { SimpleStreamOptions } from '@earendil-works/pi-ai'
 import type {
@@ -18,14 +19,11 @@ import type { AssistantMessage } from '../../../shared/session.ts'
 import {
   clearSessionCookie,
   createLoginLimiter,
-  createSessionToken,
   readBearerToken,
   readCookie,
   SESSION_COOKIE,
   SESSION_TTL_MS,
   sessionCookie,
-  verifyPassword,
-  verifySessionToken,
 } from '../auth.ts'
 import type { Config } from '../config.ts'
 import { buildContext, historyUsesSandbox, isInlineText, sandboxModeFor } from '../chat/context.ts'
@@ -51,11 +49,14 @@ import {
 } from '../sandbox/types.ts'
 import { createSearchAdapter } from '../search/index.ts'
 import type { SearchAdapter } from '../search/types.ts'
-import { createFileStore, isFileId, userDir } from '../storage/files.ts'
+import { createFileStore, isFileId, userDir, type FileStore } from '../storage/files.ts'
 import { createSessionStore, type SessionStore } from '../storage/sessions.ts'
 import { createTurnSync, type WorkspaceAttachment } from '../storage/workspace.ts'
 import { createTools } from '../tools/index.ts'
 import { createMemoryTools } from '../tools/memory.ts'
+import { ANONYMOUS_USER_ID } from '../users/ids.ts'
+import type { UserScope, UserScopes } from '../users/scope.ts'
+import { createUserStore, type UserStore } from '../users/store.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
 import { registerMemoryRoutes } from './memory.ts'
@@ -86,10 +87,15 @@ export type AppDeps = {
   registry?: ModelRegistry
   /** 热更新的运行时；提供后接口每次从它取当前配置、模型和搜索 */
   runtime?: RuntimeHolder
-  turns: TurnRegistry
+  /** 单用户测试的轮次表；提供 scopes 时可以省略 */
+  turns?: TurnRegistry
+  /** 登录用户；不传时从启动 dataDir 的 users.json 读 */
+  users?: UserStore
+  /** 每个用户的一组存储；提供后不再建默认的单用户存储，turns 也可以省略 */
+  scopes?: UserScopes
   /** 联网搜索适配器；不传时按配置里的搜索密钥新建，null 表示联网不可用 */
   search?: SearchAdapter | null
-  /** 沙箱管理器；不传或 null 表示沙箱不可用（测试里注入假的） */
+  /** 沙箱管理器；提供 scopes 时只作为根控制器查询可用性（测试里注入假的） */
   sandbox?: SandboxManager | null
   /** 启动时查好的沙箱可用性，之后由这里缓存 */
   sandboxAvailability?: SandboxAvailability
@@ -225,7 +231,6 @@ const buildStaticSnapshot = (deps: AppDeps, logger: Logger): RuntimeSnapshot => 
 }
 
 export const createApp = (deps: AppDeps): Hono<AppEnv> => {
-  const { turns } = deps
   const logger = deps.logger ?? createLogger()
   const staticSnapshot = deps.runtime === undefined ? buildStaticSnapshot(deps, logger) : null
   const getRuntime = (): RuntimeSnapshot => {
@@ -245,22 +250,61 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const now = deps.now ?? Date.now
   const limiter = createLoginLimiter({ now })
   const staticRoot = deps.staticRoot === undefined ? startupConfig.staticDir : deps.staticRoot
+  // 根控制器只用来查 Docker 和镜像；每个用户的沙箱从 scopes 里取。
   const manager = deps.sandbox ?? null
-  const user = userDir(startupConfig.dataDir)
-  const store = createFileStore(user)
-  const sessions = deps.sessions ?? createSessionStore(user)
-  const memory =
-    deps.memory ??
-    createMemoryStore(user, {
-      log: (message) => logger.error(message),
-      now,
-    })
-  const autoMemory =
-    deps.autoMemory ??
-    createAutoMemoryStore(user, {
-      log: (message) => logger.error(message),
-      now,
-    })
+  const users = deps.users ?? createUserStore({ dataDir: startupConfig.dataDir, now })
+  const scopes = deps.scopes ?? null
+
+  /**
+   * 没提供 scopes 时保持旧的单用户构造：测试注入自己的存储，所有请求共用这一份。
+   * 有多个登录用户时拒绝走这条路，免得一个进程里多人共用一份数据。
+   */
+  const fallbackScope: UserScope | null =
+    scopes !== null
+      ? null
+      : (() => {
+          const user = userDir(startupConfig.dataDir, ANONYMOUS_USER_ID)
+          const sessions = deps.sessions ?? createSessionStore(user)
+          const memory =
+            deps.memory ??
+            createMemoryStore(user, {
+              log: (message) => logger.error(message),
+              now,
+            })
+          const autoMemory =
+            deps.autoMemory ??
+            createAutoMemoryStore(user, {
+              log: (message) => logger.error(message),
+              now,
+            })
+          if (deps.turns === undefined) {
+            throw new Error('createApp 需要 turns，或者提供 scopes')
+          }
+          return {
+            id: ANONYMOUS_USER_ID,
+            userDir: user,
+            sessions,
+            files: createFileStore(user),
+            memory,
+            autoMemory,
+            turns: deps.turns,
+            sandbox: deps.sandbox ?? null,
+          }
+        })()
+
+  /** 本次请求的存储全部来自这个用户；同一个 handler 只取一次，整个请求用同一份。 */
+  const scopeOf = (c: Context<AppEnv>): UserScope => {
+    if (scopes !== null) {
+      return scopes.get(c.get('userId'))
+    }
+    if (users.count() > 1) {
+      throw new Error('有多个登录用户时必须提供 scopes，不能共用一份数据')
+    }
+    if (fallbackScope === null) {
+      throw new Error('createApp 没有可用的用户作用域')
+    }
+    return fallbackScope
+  }
 
   // Docker 和镜像的状态查一次就缓存；只有上次不可用时，聊天请求会再查一次，
   // 这样构建镜像之后不用重启服务。配置热更新后镜像可能变了，缓存一并清掉。
@@ -309,12 +353,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
   /** 有读不进上下文的文件时，这一轮需要沙箱。图片不算：它们直接内联。 */
   const hasNonInlinableFiles = async (
+    files: FileStore,
     history: ChatTurn[],
     question: ChatQuestion
   ): Promise<boolean> => {
     for (const item of [...history.map((turn) => turn.user), question]) {
       for (const file of item.files) {
-        const stored = await store.get(file.fileId)
+        const stored = await files.get(file.fileId)
         if (stored !== null && !isInlineText(stored.data)) {
           return true
         }
@@ -337,13 +382,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.use('/api/*', async (c, next) => {
-    const auth = getRuntime().config.auth
     if (c.req.method !== 'GET' && !isSameOrigin(c)) {
       return jsonError(c, 403, 'Origin 不一致')
-    }
-    if (!auth) {
-      await next()
-      return
     }
     if (c.req.path === '/api/status' || c.req.path === '/api/auth/login') {
       await next()
@@ -352,31 +392,28 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     const token =
       readBearerToken(c.req.header('authorization')) ??
       readCookie(c.req.header('cookie'), SESSION_COOKIE)
-    if (!verifySessionToken(token, auth.password, now())) {
+    // 没有用户时所有人共用匿名的 default，和以前没配口令一样
+    const userId = users.count() === 0 ? ANONYMOUS_USER_ID : users.userIdFromToken(token, now())
+    if (userId === null) {
       return jsonError(c, 401, '需要登录')
     }
+    c.set('userId', userId)
     await next()
     return
   })
 
   app.get('/api/status', (c) => {
-    const auth = getRuntime().config.auth
+    const token =
+      readBearerToken(c.req.header('authorization')) ??
+      readCookie(c.req.header('cookie'), SESSION_COOKIE)
     const response: StatusResponse = {
-      authRequired: auth !== null,
-      loggedIn:
-        auth === null ||
-        verifySessionToken(
-          readBearerToken(c.req.header('authorization')) ??
-            readCookie(c.req.header('cookie'), SESSION_COOKIE),
-          auth.password,
-          now()
-        ),
+      authRequired: users.count() > 0,
+      loggedIn: users.count() === 0 || users.userIdFromToken(token, now()) !== null,
     }
     return c.json(response)
   })
 
   app.post('/api/auth/login', async (c) => {
-    const auth = getRuntime().config.auth
     const address = clientAddress(c)
     if (limiter.isLimited(address)) {
       return jsonError(c, 429, '尝试太多次，请稍后再试')
@@ -402,27 +439,30 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
       return jsonError(c, 400, 'mode 只能是 cookie 或 bearer', 'bad_request')
     }
     const mode = headerMode ?? bodyMode ?? 'cookie'
-    if (!auth) {
+    if (users.count() === 0) {
       if (mode === 'bearer') {
         const response: LoginTokenResponse = { token: null, expiresAt: null }
         return c.json(response)
       }
       return c.body(null, 204)
     }
-    if (!verifyPassword(body.value.password, auth.password)) {
+    // 登录只填口令，第一个匹配的用户就是登录的人
+    const user = users.authenticate(body.value.password)
+    if (user === null) {
       limiter.recordFailure(address)
       return jsonError(c, 401, '口令错误')
     }
     limiter.reset(address)
     const at = now()
+    const token = users.createToken(user.id, at)
     if (mode === 'bearer') {
       const response: LoginTokenResponse = {
-        token: createSessionToken(auth.password, at),
+        token,
         expiresAt: at + SESSION_TTL_MS,
       }
       return c.json(response)
     }
-    c.header('Set-Cookie', sessionCookie(createSessionToken(auth.password, at), isSecureRequest(c)))
+    c.header('Set-Cookie', sessionCookie(token, isSecureRequest(c)))
     return c.body(null, 204)
   })
 
@@ -438,6 +478,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   app.post('/api/chat', async (c) => {
     // 这一轮从头到尾都用开始时抓到的快照：并发的配置热更新不影响进行中的生成。
     const snap = getRuntime()
+    // 这一轮只碰这个用户的那一份：会话、附件、记忆、轮次和沙箱
+    const scope = scopeOf(c)
+    const turns = scope.turns
+    const sessions = scope.sessions
+    const store = scope.files
+    const memory = scope.memory
+    const autoMemory = scope.autoMemory
+    const sandbox = scope.sandbox
     const idleMs = deps.idleMs ?? snap.config.limits.idleMs ?? 600_000
     const body = await readJsonBody(c.req.raw, bodyLimit)
     if (!body.ok) {
@@ -562,9 +610,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           // 历史里用过沙箱时，问一下容器还在不在运行。闲置回收之后是停着的，
           // 这一轮按提示模式走：模型重新 create_sandbox 才会启动它。
           let sandboxRunning = false
-          if (manager !== null && status.available && historyUsesSandbox(history)) {
+          if (sandbox !== null && status.available && historyUsesSandbox(history)) {
             try {
-              sandboxRunning = (await manager.state(command.sessionId)) === 'running'
+              sandboxRunning = (await sandbox.state(command.sessionId)) === 'running'
             } catch {
               sandboxRunning = false
             }
@@ -575,12 +623,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             sandboxRunning,
           })
           // 这一轮可能用到沙箱：整个轮次里暂停闲置回收，done、出错、中止、断开都在 finally 里释放
-          if (manager !== null && sandboxMode !== 'off') {
-            manager.beginTurn(command.sessionId)
+          if (sandbox !== null && sandboxMode !== 'off') {
+            sandbox.beginTurn(command.sessionId)
             sandboxTurn = true
           }
           const attachments = attachmentsOf(history, question)
-          if (!status.available && (await hasNonInlinableFiles(history, question))) {
+          if (!status.available && (await hasNonInlinableFiles(store, history, question))) {
             await emit({
               type: 'error',
               kind: 'sandbox_unavailable',
@@ -589,12 +637,12 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             return
           }
           // 一轮只同步一次附件：完整模式在调模型前先同步，提示模式在第一次用到沙箱时同步。
-          const syncForTurn = createTurnSync({ userDir: user, store }, command.sessionId)
+          const syncForTurn = createTurnSync({ userDir: scope.userDir, store }, command.sessionId)
           // 完整模式在调模型之前就把容器和附件准备好；本轮产出的时间点也从这里算。
           let turnStartedAt = now()
-          if (sandboxMode === 'full' && manager !== null) {
+          if (sandboxMode === 'full' && sandbox !== null) {
             try {
-              await manager.ensure(command.sessionId)
+              await sandbox.ensure(command.sessionId)
               await syncForTurn(attachments)
             } catch (error) {
               const safe = sanitizeMessage(
@@ -635,13 +683,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
             },
             now,
           })
-          const sandbox: LoopSandbox | undefined =
-            manager !== null && sandboxMode !== 'off'
+          const loopSandbox: LoopSandbox | undefined =
+            sandbox !== null && sandboxMode !== 'off'
               ? {
                   mode: sandboxMode,
                   context: {
                     sessionId: command.sessionId,
-                    manager,
+                    manager: sandbox,
                     attachments,
                     syncUploads: syncForTurn,
                   },
@@ -677,7 +725,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
               : createTools(),
             toolsEnabled: command.tools.web,
             memoryTools: memoryEnabled,
-            sandbox,
+            sandbox: loopSandbox,
             search: snap.search,
             emit,
             idle: { idleMs, abort: () => controller.abort() },
@@ -736,9 +784,9 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           }
           // 这一轮跑过沙箱工具时，列出时间点之后新增或修改的文件；出错时只是空列表
           let files: OutputFile[] = []
-          if (outcome.sandboxUsed && manager !== null) {
+          if (outcome.sandboxUsed && sandbox !== null) {
             try {
-              const entries = await manager.list(command.sessionId, { since: turnStartedAt })
+              const entries = await sandbox.list(command.sessionId, { since: turnStartedAt })
               files = entries
                 .filter(
                   (entry) => !entry.path.split('/').some((segment) => OUTPUT_SKIP_DIRS.has(segment))
@@ -782,8 +830,8 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
           }
         } finally {
           // done.files 已经列完；正常结束、出错、中止、断开都从这里收尾
-          if (sandboxTurn && manager !== null) {
-            manager.endTurn(command.sessionId)
+          if (sandboxTurn && sandbox !== null) {
+            sandbox.endTurn(command.sessionId)
           }
           clearInterval(ping)
           // 收尾：回复标成 done / error / stopped，写回会话，然后才发终止事件、关流。
@@ -831,7 +879,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   app.post('/api/chat/:turnId/stop', (c) => {
-    if (!turns.stop(c.req.param('turnId'))) {
+    if (!scopeOf(c).turns.stop(c.req.param('turnId'))) {
       return jsonError(c, 404, '没有这一轮生成')
     }
     return c.body(null, 204)
@@ -843,6 +891,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     if (!isSessionId(id)) {
       return jsonError(c, 400, '会话 id 不合法', 'bad_request')
     }
+    const turns = scopeOf(c).turns
     const turnId = turns.currentTurn(id)
     if (turnId === null) {
       return jsonError(c, 404, '这个会话没有进行中的一轮生成')
@@ -870,10 +919,13 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     return response
   })
 
-  app.put('/api/files/:id', (c) => handleFileUpload(c, store, c.req.param('id'), bodyLimit, logger))
+  app.put('/api/files/:id', (c) =>
+    handleFileUpload(c, scopeOf(c).files, c.req.param('id'), bodyLimit, logger)
+  )
 
   app.get('/api/files/:id', async (c) => {
     const id = c.req.param('id')
+    const store = scopeOf(c).files
     const file = isFileId(id) ? await store.get(id) : null
     if (file === null) {
       return jsonError(c, 404, '文件不存在')
@@ -897,12 +949,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     if (filePath.includes('\u0000')) {
       return jsonError(c, 400, 'path 不合法', 'bad_request')
     }
-    // 工作区目录不在就直接 404，不碰 Docker
-    if (!isDirectory(workspaceDir(user, sessionId))) {
+    const scope = scopeOf(c)
+    // 工作区目录不在就直接 404，不碰 Docker；每个用户的工作区在自己的数据目录下
+    if (!isDirectory(workspaceDir(scope.userDir, sessionId))) {
       return jsonError(c, 404, '工作区不存在')
     }
     const status = await sandboxStatus(false)
-    if (!status.available || manager === null) {
+    const sandbox = scope.sandbox
+    if (!status.available || sandbox === null) {
       return jsonError(c, 503, unavailableMessage(status), 'sandbox_unavailable')
     }
     const fail = (error: unknown): Response => {
@@ -926,7 +980,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
     }
 
     try {
-      const entries = await manager.list(sessionId, { path: filePath })
+      const entries = await sandbox.list(sessionId, { path: filePath })
       if (entries.length === 0) {
         return jsonError(c, 404, '文件不存在')
       }
@@ -936,7 +990,7 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
 
     let stream: ReadableStream<Uint8Array>
     try {
-      stream = await manager.openFile(sessionId, filePath)
+      stream = await sandbox.openFile(sessionId, filePath)
     } catch (error) {
       return fail(error)
     }
@@ -959,20 +1013,14 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   })
 
   registerSessionRoutes(app, {
-    sessions,
-    files: store,
-    userDir: user,
-    turns,
-    manager,
+    scope: scopeOf,
     logger,
     bodyLimit,
     now,
   })
 
   registerMemoryRoutes(app, {
-    memory,
-    autoMemory,
-    sessions,
+    scope: scopeOf,
     runtime: () => getRuntime().memoryRuntime,
     bodyLimit,
     now,

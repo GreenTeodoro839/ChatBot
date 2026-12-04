@@ -2,7 +2,11 @@ import type { Context } from 'hono'
 import type { HttpBindings } from '@hono/node-server'
 
 /** 这些请求处理只跑在 Node 适配器上，绑定里有原始请求和响应。 */
-export type AppEnv = { Bindings: HttpBindings }
+export type AppEnv = {
+  Bindings: HttpBindings
+  /** 鉴权中间件放进去的登录用户 id；没有用户时是匿名的 default */
+  Variables: { userId: string }
+}
 
 const firstHeader = (value: string | undefined): string | undefined =>
   value?.split(',')[0]?.trim() || undefined

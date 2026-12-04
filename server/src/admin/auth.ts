@@ -1,7 +1,8 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  ADMIN_SUBJECT,
   createSessionToken,
   readCookie,
   SESSION_TTL_MS,
@@ -9,6 +10,14 @@ import {
   verifySessionToken,
 } from '../auth.ts'
 import { ConfigError } from '../config.ts'
+import {
+  derivePassword,
+  HASH_BYTES,
+  isHexBytes,
+  normalizePassword,
+  passwordMatches,
+  SALT_BYTES,
+} from '../passwords.ts'
 
 /**
  * 管理后台自己的鉴权，和聊天用的 chatbot_session 完全隔离：
@@ -61,16 +70,11 @@ type AdminState =
   | { source: 'file'; salt: Buffer; hash: Buffer; hashHex: string; secret: string }
 
 const ADMIN_FILE = 'admin.json'
-const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 } as const
-const SCRYPT_KEY_LENGTH = 32
-const SALT_BYTES = 16
 
 const stateOfUninitialized = (): AdminState => ({ source: 'uninitialized' })
 
 const envSecret = (password: string): string => `admin-env:${password}`
 const fileSecret = (hashHex: string): string => `admin-file:${hashHex}`
-
-const hexPattern = (bytes: number): RegExp => new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`)
 
 const isStoredPassword = (value: unknown): value is StoredPassword => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -80,24 +84,11 @@ const isStoredPassword = (value: unknown): value is StoredPassword => {
   return (
     record.version === 1 &&
     typeof record.salt === 'string' &&
-    hexPattern(SALT_BYTES).test(record.salt) &&
+    isHexBytes(record.salt, SALT_BYTES) &&
     typeof record.hash === 'string' &&
-    hexPattern(SCRYPT_KEY_LENGTH).test(record.hash)
+    isHexBytes(record.hash, HASH_BYTES)
   )
 }
-
-const derive = (password: string, salt: Buffer): Buffer =>
-  scryptSync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTIONS)
-
-const matchesStoredPassword = (password: string, salt: Buffer, hash: Buffer): boolean => {
-  try {
-    return timingSafeEqual(derive(password, salt), hash)
-  } catch {
-    return false
-  }
-}
-
-const normalizePassword = (value: string): string => value.trim()
 
 /** 临时文件写在目标旁边，chmod 之后再 rename，避免留下宽权限的文件。 */
 const writeAdminFileAtomic = async (filePath: string, content: string): Promise<void> => {
@@ -215,7 +206,7 @@ export const createAdminAuth = (options: AdminAuthOptions): AdminAuth => {
       return verifyPassword(password, state.password)
     }
     if (state.source === 'file') {
-      return matchesStoredPassword(password, state.salt, state.hash)
+      return passwordMatches(password, state.salt, state.hash)
     }
     return false
   }
@@ -224,7 +215,7 @@ export const createAdminAuth = (options: AdminAuthOptions): AdminAuth => {
     if (state.source === 'uninitialized') {
       return null
     }
-    return createSessionToken(state.secret, now())
+    return createSessionToken(state.secret, ADMIN_SUBJECT, now())
   }
 
   const isLoggedIn = (cookieHeader: string | undefined): boolean => {
@@ -232,13 +223,13 @@ export const createAdminAuth = (options: AdminAuthOptions): AdminAuth => {
       return false
     }
     const token = readCookie(cookieHeader, ADMIN_COOKIE)
-    return verifySessionToken(token, state.secret, now())
+    return verifySessionToken(token, state.secret, now()) === ADMIN_SUBJECT
   }
 
   /** 写一份新的 admin.json 并切换状态，返回新令牌。调用方已经串行化过。 */
   const writePassword = async (password: string): Promise<AdminAuthSuccess> => {
     const salt = randomBytes(SALT_BYTES)
-    const hash = derive(password, salt)
+    const hash = derivePassword(password, salt)
     const hashHex = hash.toString('hex')
     const stored: StoredPassword = {
       version: 1,

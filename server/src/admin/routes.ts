@@ -4,7 +4,6 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { createLoginLimiter } from '../auth.ts'
 import { redactSecrets } from '../chat/errors.ts'
-import type { TurnRegistry } from '../chat/turns.ts'
 import { ConfigError } from '../config.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from '../http/body.ts'
 import type { AppEnv } from '../http/origin.ts'
@@ -15,6 +14,7 @@ import { createLogger, type Logger } from '../log.ts'
 import type { RegistryDeps } from '../providers/registry.ts'
 import type { RuntimeHolder } from '../runtime.ts'
 import type { SandboxAvailability, SandboxManager } from '../sandbox/types.ts'
+import type { UserStore } from '../users/store.ts'
 import { isRecord } from '../values.ts'
 import { adminSessionCookie, clearAdminSessionCookie, type AdminAuth } from './auth.ts'
 import {
@@ -27,6 +27,7 @@ import {
 } from './config-dto.ts'
 import { buildCatalog, discoverUpstreamModels, testProviderConnection } from './presets.ts'
 import { collectSubmittedSecrets, type SecretInput } from './secrets.ts'
+import { registerAdminUserRoutes, type AdminUserScopes } from './users.ts'
 
 /** 管理后台的 HTTP 接口。挂在 /admin 下，和聊天用的 /api 完全分开。 */
 
@@ -34,7 +35,10 @@ export type AdminAppDeps = {
   auth: AdminAuth
   runtime: RuntimeHolder
   sandbox: SandboxManager | null
-  turns: TurnRegistry
+  /** 登录用户；「安全」页的用户卡片读写这个 */
+  users: UserStore
+  /** 用户作用域里管理后台用到的几项：进行中的轮次数、删除用户、关掉匿名数据 */
+  scopes: AdminUserScopes
   adminStaticRoot: string | null
   env?: NodeJS.ProcessEnv
   startupDefaults: StartupParseDefaults
@@ -103,7 +107,7 @@ const availabilityOf = async (sandbox: SandboxManager | null): Promise<SandboxAv
 }
 
 export const createAdminApp = (deps: AdminAppDeps): Hono<AppEnv> => {
-  const { auth, runtime, sandbox, turns } = deps
+  const { auth, runtime, sandbox, users, scopes } = deps
   const env = deps.env ?? process.env
   const logger = deps.logger ?? createLogger()
   const now = deps.now ?? Date.now
@@ -394,7 +398,7 @@ export const createAdminApp = (deps: AdminAppDeps): Hono<AppEnv> => {
         active: snap.memoryRuntime !== null,
         configuredModel: snap.config.memory?.model ?? null,
       },
-      activeTurns: turns.size(),
+      activeTurns: scopes.activeTurns(),
       uptimeSec: Math.floor(process.uptime()),
     })
   })
@@ -443,6 +447,8 @@ export const createAdminApp = (deps: AdminAppDeps): Hono<AppEnv> => {
       pulling = false
     }
   })
+
+  registerAdminUserRoutes(app, { users, scopes })
 
   app.all('/api', (c) => jsonError(c, 404, 'Not Found'))
   app.all('/api/*', (c) => jsonError(c, 404, 'Not Found'))

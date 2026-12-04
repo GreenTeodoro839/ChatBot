@@ -18,7 +18,6 @@ const makeConfig = (options: ConfigOptions): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir: '/tmp',
   staticDir: null,
-  auth: null,
   providers: [],
   search:
     options.search === null

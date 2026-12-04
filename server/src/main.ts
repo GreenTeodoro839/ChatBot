@@ -1,9 +1,7 @@
 import { statSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { serve } from '@hono/node-server'
 import { createAdminApp, createAdminAuth, type StartupParseDefaults } from './admin/index.ts'
-import { createTurnRegistry } from './chat/turns.ts'
 import {
   ConfigError,
   ConfigMissingError,
@@ -11,17 +9,25 @@ import {
   loadStartupConfig,
   parseListen,
   type Config,
+  type SandboxConfig,
   type StartupConfigResult,
 } from './config.ts'
 import { createApp, type SandboxAvailabilityCache } from './http/app.ts'
 import { createLogger } from './log.ts'
-import { createAutoMemoryStore } from './memory/auto-store.ts'
 import { runScheduledDistill } from './memory/scheduler.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from './sandbox/manager.ts'
-import type { SandboxAvailability, SandboxController } from './sandbox/types.ts'
+import type {
+  SandboxAvailability,
+  SandboxController,
+  SandboxDynamicConfig,
+} from './sandbox/types.ts'
 import { buildRuntimeSnapshot, createRuntimeHolder } from './runtime.ts'
+import { loadAllSessions } from './storage/sessions.ts'
 import { userDir } from './storage/files.ts'
-import { createSessionStore, loadAllSessions } from './storage/sessions.ts'
+import { ANONYMOUS_USER_ID } from './users/ids.ts'
+import { createUserSandboxFactory } from './users/sandbox.ts'
+import { createUserScopes } from './users/scope.ts'
+import { createUserStore } from './users/store.ts'
 
 /** 读配置、注册模型、启动 HTTP 服务。 */
 
@@ -65,13 +71,28 @@ const startupParseDefaults = (startup: StartupConfigResult): StartupParseDefault
   }
 }
 
-/** 建沙箱管理器。运行时还没合并或初始化失败时只记一行，服务照常启动。 */
-const createSandbox = (config: Config, hostDataDir: string | null): SandboxController | null => {
+/** 配置里的沙箱字段转成运行中可以推送的那几项。 */
+const dynamicSandbox = (sandbox: SandboxConfig): SandboxDynamicConfig => ({
+  image: sandbox.image,
+  pidsLimit: sandbox.pidsLimit,
+  idleMs: sandbox.idleMs,
+  ...(sandbox.memoryMb === undefined ? {} : { memoryMb: sandbox.memoryMb }),
+  ...(sandbox.cpus === undefined ? {} : { cpus: sandbox.cpus }),
+})
+
+/**
+ * 建根沙箱控制器：只查可用性、拉镜像、启动时清理旧容器，不替任何用户建容器。
+ * 运行时还没合并或初始化失败时只记一行，服务照常启动。
+ */
+const createRootSandbox = (
+  config: Config,
+  hostDataDir: string | null
+): SandboxController | null => {
   try {
     return createSandboxManager({
       ...DEFAULT_SANDBOX_OPTIONS,
-      userDir: userDir(config.dataDir),
-      ...(hostDataDir === null ? {} : { hostUserDir: userDir(hostDataDir) }),
+      userDir: userDir(config.dataDir, ANONYMOUS_USER_ID),
+      ...(hostDataDir === null ? {} : { hostUserDir: userDir(hostDataDir, ANONYMOUS_USER_ID) }),
       uid: process.getuid?.() ?? 0,
       gid: process.getgid?.() ?? 0,
       image: config.sandbox.image,
@@ -109,9 +130,24 @@ const start = async (): Promise<void> => {
     logger.info(`未找到配置文件 ${startup.configPath}，以默认空配置启动，可通过管理后台进行配置`)
   }
 
-  if (!config.auth) {
-    logger.info('没有配置登录口令，所有接口直接可用')
+  // 登录用户不在配置文件里：users.json 读不出来、格式不对时启动失败，不当作没有用户
+  let users: ReturnType<typeof createUserStore>
+  try {
+    users = createUserStore({ dataDir: config.dataDir })
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      logger.error(error.message)
+      process.exitCode = 1
+      return
+    }
+    throw error
   }
+  if (users.count() === 0) {
+    logger.info('没有登录用户，所有接口直接可用')
+  } else {
+    logger.info(`登录用户：${users.count()} 个`)
+  }
+
   const staticDir = config.staticDir && isDirectory(config.staticDir) ? config.staticDir : null
   if (config.staticDir && !staticDir) {
     logger.info(`静态文件目录 ${config.staticDir} 不存在，只提供 /api`)
@@ -150,44 +186,52 @@ const start = async (): Promise<void> => {
     log: (message) => logger.info(message),
   })
 
-  // 目前只有一个默认用户，先把它的目录建出来
-  try {
-    await mkdir(userDir(config.dataDir), { recursive: true })
-  } catch (error) {
-    logger.info(`无法创建用户数据目录：${describe(error)}`)
-  }
-
-  const turns = createTurnRegistry()
-  const sandbox = createSandbox(config, startup.hostDataDir)
-  runtime.subscribe((snapshot) => {
-    sandbox?.configure(snapshot.config.sandbox)
+  const rootSandbox = createRootSandbox(config, startup.hostDataDir)
+  const userSandboxes = createUserSandboxFactory({
+    dataDir: config.dataDir,
+    hostDataDir: startup.hostDataDir,
+    sandbox: config.sandbox,
+    uid: process.getuid?.() ?? 0,
+    gid: process.getgid?.() ?? 0,
+    log: (message) => logger.info(message),
   })
+  const scopes = createUserScopes({
+    users,
+    dataDir: config.dataDir,
+    createSandbox: userSandboxes,
+    sandboxConfig: dynamicSandbox(config.sandbox),
+    log: (message) => logger.error(message),
+  })
+  runtime.subscribe((snapshot) => {
+    rootSandbox?.configure(snapshot.config.sandbox)
+    scopes.configureSandbox(dynamicSandbox(snapshot.config.sandbox))
+  })
+  // 没有用户时打开匿名的 default；有用户时只打开目录已经存在的，坏库在这里失败并指名用户
+  scopes.openExisting()
+
   try {
-    await sandbox?.startup()
+    await rootSandbox?.startup()
   } catch (error) {
     logger.info(`沙箱启动失败：${describe(error)}`)
   }
   let sandboxAvailability: SandboxAvailability | undefined
-  if (sandbox !== null) {
+  if (rootSandbox !== null) {
     try {
-      sandboxAvailability = await sandbox.availability()
+      sandboxAvailability = await rootSandbox.availability()
     } catch (error) {
       logger.info(`沙箱不可用：${describe(error)}`)
       sandboxAvailability = { available: false, reason: 'docker' }
     }
   }
-  // 会话库和自动记忆在 HTTP 服务与后台巡检之间共用一份；配置的模型找不到时只记一行日志
-  const user = userDir(config.dataDir)
-  const sessions = createSessionStore(user)
-  const autoMemory = createAutoMemoryStore(user, { log: (message) => logger.error(message) })
 
   // 管理后台路由挂在 /admin 下；它拉取镜像成功后清掉聊天侧的沙箱可用性缓存。
   const sandboxAvailabilityCache: SandboxAvailabilityCache = { invalidate: () => undefined }
   const adminApp = createAdminApp({
     auth: adminAuth,
     runtime,
-    sandbox,
-    turns,
+    sandbox: rootSandbox,
+    users,
+    scopes,
     adminStaticRoot: staticDir === null ? null : path.join(staticDir, 'admin'),
     env: process.env,
     startupDefaults: startupParseDefaults(startup),
@@ -197,11 +241,9 @@ const start = async (): Promise<void> => {
 
   const app = createApp({
     runtime,
-    turns,
-    sandbox,
+    scopes,
+    sandbox: rootSandbox,
     ...(sandboxAvailability === undefined ? {} : { sandboxAvailability }),
-    sessions,
-    autoMemory,
     logger,
     staticRoot: staticDir,
     admin: adminApp,
@@ -215,7 +257,16 @@ const start = async (): Promise<void> => {
     }
   )
 
-  // 后台每 30 分钟做一次纯本地巡检；定时器 unref，退出信号时清掉。
+  /** 日志里的用户称呼：匿名用户，或者名称（id）；用户已经删掉时退回 id。 */
+  const labelOf = (scopeId: string): string => {
+    if (scopeId === ANONYMOUS_USER_ID) {
+      return '匿名用户'
+    }
+    const user = users.list().find((item) => item.id === scopeId)
+    return user === undefined ? scopeId : `${user.name}（${user.id}）`
+  }
+
+  // 后台每 30 分钟做一次纯本地巡检，每个已打开的用户各跑一遍；定时器 unref，退出信号时清掉。
   // 无论启动时有没有记忆配置都挂上，之后在管理后台打开记忆也能直接生效。
   let memoryTimer: NodeJS.Timeout | null = null
   let memoryTicking = false
@@ -226,24 +277,29 @@ const start = async (): Promise<void> => {
     }
     memoryTicking = true
     try {
-      const outcome = await runScheduledDistill({
-        store: autoMemory,
-        sessions: () => loadAllSessions(sessions),
-        complete: memoryRuntime.complete,
-        settings: memoryRuntime.settings,
-        log: (message) => logger.info(message),
-      })
-      if (outcome.type === 'distilled') {
-        logger.info(
-          `自动记忆蒸馏完成：${outcome.sessions} 个会话，${outcome.chars} 字${
-            outcome.reanchored ? '，已重锚定' : ''
-          }`
-        )
-      } else if (outcome.type === 'error') {
-        logger.info(`自动记忆蒸馏失败：${outcome.message}`)
+      for (const scope of scopes.all()) {
+        const label = labelOf(scope.id)
+        try {
+          const outcome = await runScheduledDistill({
+            store: scope.autoMemory,
+            sessions: () => loadAllSessions(scope.sessions),
+            complete: memoryRuntime.complete,
+            settings: memoryRuntime.settings,
+            log: (message) => logger.info(`${label}：${message}`),
+          })
+          if (outcome.type === 'distilled') {
+            logger.info(
+              `自动记忆蒸馏完成（${label}）：${outcome.sessions} 个会话，${outcome.chars} 字${
+                outcome.reanchored ? '，已重锚定' : ''
+              }`
+            )
+          } else if (outcome.type === 'error') {
+            logger.info(`自动记忆蒸馏失败（${label}）：${outcome.message}`)
+          }
+        } catch (error) {
+          logger.info(`自动记忆巡检失败（${label}）：${describe(error)}`)
+        }
       }
-    } catch (error) {
-      logger.info(`自动记忆巡检失败：${describe(error)}`)
     } finally {
       memoryTicking = false
     }
@@ -263,10 +319,11 @@ const start = async (): Promise<void> => {
       clearInterval(memoryTimer)
       memoryTimer = null
     }
-    turns.abortAll()
-    sandbox?.dispose()
+    scopes.abortAll()
+    scopes.disposeSandboxes()
+    rootSandbox?.dispose()
     server.close(() => {
-      sessions.close()
+      scopes.closeStores()
       process.exit(0)
     })
     const timer = setTimeout(() => process.exit(0), 2000)

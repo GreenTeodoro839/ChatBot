@@ -7,9 +7,11 @@ import {
   type StartupConfigResult,
 } from '../config.ts'
 import { buildRuntimeSnapshot, type RuntimeSnapshot } from '../runtime.ts'
+import { createUserStore } from '../users/store.ts'
 
 /**
  * 检查配置并打印一份人能读的摘要。只显示「已配置 / 未配置」，绝不输出密钥和口令。
+ * 登录用户数从 users.json 读，不打印盐和哈希。
  * 配置合法时退出码 0，ConfigError / ConfigMissingError 时退出码 1。
  */
 
@@ -36,13 +38,14 @@ const secretsOf = (config: Config): string[] => {
   if (config.fetch.apiKey !== undefined) {
     secrets.push(config.fetch.apiKey)
   }
-  if (config.auth !== null) {
-    secrets.push(config.auth.password)
-  }
   return secrets
 }
 
-const describe = (startup: StartupConfigResult, snapshot: RuntimeSnapshot): string[] => {
+const describe = (
+  startup: StartupConfigResult,
+  snapshot: RuntimeSnapshot,
+  loginUsers: number
+): string[] => {
   const config = startup.config
   const lines: string[] = []
   lines.push(
@@ -62,7 +65,7 @@ const describe = (startup: StartupConfigResult, snapshot: RuntimeSnapshot): stri
   lines.push(
     `静态目录：${config.staticDir === null ? '不提供' : config.staticDir === DEFAULT_STATIC_DIR ? `${config.staticDir}（默认）` : config.staticDir}`
   )
-  lines.push(`登录：${config.auth === null ? '未启用' : '已启用'}`)
+  lines.push(loginUsers === 0 ? '登录用户：没有，前台接口不需要登录' : `登录用户：${loginUsers} 个`)
 
   if (config.providers.length === 0) {
     lines.push('供应商：没有配置')
@@ -126,6 +129,16 @@ const main = async (): Promise<number> => {
     throw error
   }
 
+  let users: ReturnType<typeof createUserStore>
+  try {
+    users = createUserStore({ dataDir: startup.config.dataDir })
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      return configError(error, [])
+    }
+    throw error
+  }
+
   let snapshot: RuntimeSnapshot
   try {
     snapshot = await buildRuntimeSnapshot(startup.config, startup.rawDoc)
@@ -136,7 +149,7 @@ const main = async (): Promise<number> => {
     throw error
   }
 
-  for (const line of describe(startup, snapshot)) {
+  for (const line of describe(startup, snapshot, users.count())) {
     write(line)
   }
   return 0

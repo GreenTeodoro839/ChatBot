@@ -27,7 +27,6 @@ const config = (
   listen: { host: '127.0.0.1', port: 8790 },
   dataDir: '/tmp',
   staticDir: null,
-  auth: null,
   providers,
   search,
   fetch,

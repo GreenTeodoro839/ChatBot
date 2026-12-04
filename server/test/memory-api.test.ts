@@ -18,6 +18,7 @@ import { createMemoryStore, type MemoryStore } from '../src/memory/store.ts'
 import { DAY_MS } from '../src/memory/time.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { MEMORY_TOOL_NAMES } from '../src/tools/memory.ts'
 import { replyWithText, startFakeUpstream } from './fake-upstream.ts'
@@ -65,7 +66,6 @@ const makeConfig = (
   listen: { host: '127.0.0.1', port: 0 },
   dataDir,
   staticDir: null,
-  auth: null,
   providers: [
     {
       id: 'deepseek',
@@ -135,12 +135,16 @@ const makeHarness = async (options: HarnessOptions = {}): Promise<Harness> => {
           loadApi: async () => fakeApi,
           lookupBuiltin: () => undefined,
         })
-  const sessions = createSessionStore(userDir(dataDir))
+  const sessions = createSessionStore(userDir(dataDir, ANONYMOUS_USER_ID))
   let clock = NOW - 10_000
   const now = (): number => (clock += 1000)
-  const memory = createMemoryStore(userDir(dataDir), { now, log: () => undefined })
+  const memory = createMemoryStore(userDir(dataDir, ANONYMOUS_USER_ID), {
+    now,
+    log: () => undefined,
+  })
   const autoMemory =
-    options.autoMemory ?? createAutoMemoryStore(userDir(dataDir), { now, log: () => undefined })
+    options.autoMemory ??
+    createAutoMemoryStore(userDir(dataDir, ANONYMOUS_USER_ID), { now, log: () => undefined })
   const app = createApp({
     config,
     registry,

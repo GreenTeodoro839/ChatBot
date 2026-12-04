@@ -1,16 +1,12 @@
 import type { Context, Hono } from 'hono'
 import type { MemoryClearScope, MemoryEntry, MemoryResponse } from '../../../shared/protocol.ts'
-import type { AutoMemoryStore, CommitFailure } from '../memory/auto-store.ts'
+import type { CommitFailure } from '../memory/auto-store.ts'
 import type { MemoryRuntime } from '../memory/runtime.ts'
 import { runScheduledDistill } from '../memory/scheduler.ts'
-import {
-  MAX_MEMORY_ENTRIES,
-  MAX_MEMORY_TEXT,
-  type MemoryFailure,
-  type MemoryStore,
-} from '../memory/store.ts'
+import { MAX_MEMORY_ENTRIES, MAX_MEMORY_TEXT, type MemoryFailure } from '../memory/store.ts'
 import type { MemoryState } from '../memory/types.ts'
-import { loadAllSessions, type SessionStore } from '../storage/sessions.ts'
+import { loadAllSessions } from '../storage/sessions.ts'
+import type { UserScope } from '../users/scope.ts'
 import { isRecord } from '../values.ts'
 import { DEFAULT_BODY_LIMIT, readJsonBody } from './body.ts'
 import type { AppEnv } from './origin.ts'
@@ -19,15 +15,15 @@ import { jsonError } from './responses.ts'
 /**
  * 用户级记忆的 HTTP 路由，规则见 doc/plan/16-m5-memory.md 和 doc/plan/25-auto-memory.md。
  * entries 是 M5 手动设定，profile 是自动整理出的动态画像，两者共用 /api/memory。
+ * 每个登录用户只读自己的 memory/ 和自己的会话。
  */
 
 /** 手动编辑动态画像最多多少个字符（按 Unicode 码点）。 */
 export const MAX_MEMORY_PROFILE = 2000
 
 export type MemoryRoutesDeps = {
-  memory: MemoryStore
-  autoMemory: AutoMemoryStore
-  sessions: SessionStore
+  /** 每个请求的登录用户；记忆和会话都只碰这个用户的那一份 */
+  scope: (c: Context<AppEnv>) => UserScope
   /** 蒸馏模型和调度设置；config.memory 没配置或模型找不到时为 null。传函数时每次请求取最新值。 */
   runtime?: MemoryRuntime | (() => MemoryRuntime | null) | null
   bodyLimit?: number
@@ -107,15 +103,16 @@ const readTextBody = async (
 }
 
 export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps): void => {
-  const { memory, autoMemory, sessions } = deps
+  const { scope } = deps
   const resolveRuntime = (): MemoryRuntime | null =>
     typeof deps.runtime === 'function' ? deps.runtime() : (deps.runtime ?? null)
   const bodyLimit = deps.bodyLimit ?? DEFAULT_BODY_LIMIT
   const now = deps.now ?? Date.now
   const log = deps.log ?? (() => undefined)
-  const allSessions = () => loadAllSessions(sessions)
+  const allSessions = (userScope: UserScope) => loadAllSessions(userScope.sessions)
 
   app.get('/api/memory', async (c) => {
+    const { memory, autoMemory } = scope(c)
     const state = await autoMemory.state()
     return c.json(responseOf(state, await memory.list()))
   })
@@ -125,6 +122,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     if (!body.ok) {
       return body.response
     }
+    const { memory, autoMemory } = scope(c)
     const result = await memory.add(body.text)
     if (!result.ok) {
       return failureResponse(c, result.reason)
@@ -142,12 +140,14 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
       return jsonError(c, 400, '请求体必须包含 enabled 布尔值', 'bad_request')
     }
     const enabled = body.value.enabled
+    const userScope = scope(c)
+    const { memory, autoMemory } = userScope
     const current = await autoMemory.state()
     if (current.enabled === enabled) {
       return c.json(responseOf(current, await memory.list()))
     }
     // 从关到开时把全部现有会话的水位推进到最新，关闭期间的内容不会被追溯蒸馏
-    const result = await autoMemory.setEnabled(enabled, allSessions())
+    const result = await autoMemory.setEnabled(enabled, allSessions(userScope))
     if (!result.ok) {
       return commitFailure(c, result.reason)
     }
@@ -166,6 +166,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     if ([...profile].length > MAX_MEMORY_PROFILE) {
       return jsonError(c, 400, `画像最多 ${MAX_MEMORY_PROFILE} 个字符`, 'bad_request')
     }
+    const { memory, autoMemory } = scope(c)
     const result = await autoMemory.manualEdit(profile)
     if (!result.ok) {
       return commitFailure(c, result.reason)
@@ -178,12 +179,14 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     if (!body.ok) {
       return body.response
     }
-    const scope = body.value.scope
-    if (scope !== 'auto' && scope !== 'all') {
+    const scopeValue = body.value.scope
+    if (scopeValue !== 'auto' && scopeValue !== 'all') {
       return jsonError(c, 400, '请求体必须包含 scope，取值 auto 或 all', 'bad_request')
     }
+    const userScope = scope(c)
+    const { memory, autoMemory } = userScope
     let entries: MemoryEntry[]
-    if (scope === 'all') {
+    if (scopeValue === 'all') {
       const cleared = await memory.clearAll()
       if (!cleared.ok) {
         return failureResponse(c, cleared.reason)
@@ -192,7 +195,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     } else {
       entries = await memory.list()
     }
-    const result = await autoMemory.clear(scope as MemoryClearScope, allSessions())
+    const result = await autoMemory.clear(scopeValue as MemoryClearScope, allSessions(userScope))
     if (!result.ok) {
       return commitFailure(c, result.reason)
     }
@@ -200,6 +203,8 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
   })
 
   app.post('/api/memory/distill', async (c) => {
+    const userScope = scope(c)
+    const { memory, autoMemory } = userScope
     const state = await autoMemory.state()
     if (!state.enabled) {
       return jsonError(c, 400, '记忆已经关闭，先打开记忆再蒸馏', 'bad_request')
@@ -210,7 +215,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     }
     const outcome = await runScheduledDistill({
       store: autoMemory,
-      sessions: allSessions,
+      sessions: () => allSessions(userScope),
       complete: runtime.complete,
       settings: runtime.settings,
       force: true,
@@ -237,6 +242,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
     if (!body.ok) {
       return body.response
     }
+    const { memory, autoMemory } = scope(c)
     const result = await memory.update(c.req.param('id'), body.text)
     if (!result.ok) {
       return failureResponse(c, result.reason)
@@ -246,7 +252,7 @@ export const registerMemoryRoutes = (app: Hono<AppEnv>, deps: MemoryRoutesDeps):
 
   // 这条记忆已经不在时也返回 204；文件坏了或写不进去时 500
   app.delete('/api/memory/:id', async (c) => {
-    const result = await memory.remove(c.req.param('id'))
+    const result = await scope(c).memory.remove(c.req.param('id'))
     if (!result.ok) {
       return failureResponse(c, result.reason)
     }

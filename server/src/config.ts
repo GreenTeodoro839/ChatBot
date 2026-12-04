@@ -48,10 +48,6 @@ export type ProviderConfig = {
   models: ModelConfig[]
 }
 
-export type AuthConfig = {
-  password: string
-}
-
 /** 搜索后端：DeepSeek 的 /v1/tools/search，或者 Anthropic 兼容 Messages 接口里的服务端搜索。 */
 export type SearchProviderKind = 'deepseek' | 'anthropic'
 
@@ -145,8 +141,6 @@ export type Config = {
   dataDir: string
   /** 前端构建产物目录；没配或不存在时为 null */
   staticDir: string | null
-  /** null 表示不需要登录 */
-  auth: AuthConfig | null
   providers: ProviderConfig[]
   /** null 表示没有配置联网搜索 */
   search: SearchConfig | null
@@ -270,43 +264,6 @@ export const parseListen = (value: unknown): { host: string; port: number } => {
     throw new ConfigError(`配置项 listen 的端口 ${port} 超出范围`)
   }
   return { host, port }
-}
-
-const parseAuth = async (
-  value: unknown,
-  configDir: string,
-  env: NodeJS.ProcessEnv
-): Promise<AuthConfig | null> => {
-  if (value === undefined || value === null) {
-    return null
-  }
-  const auth = expectRecord(value, 'auth')
-  const ways = (['password', 'passwordFile', 'passwordEnv'] as const).filter(
-    (key) => auth[key] !== undefined
-  )
-  if (ways.length === 0) {
-    return null
-  }
-  if (ways.length > 1) {
-    throw new ConfigError('配置项 auth 的 password、passwordFile、passwordEnv 只能写一个')
-  }
-  if (auth.password !== undefined) {
-    return { password: expectString(auth.password, 'auth.password') }
-  }
-  if (auth.passwordFile !== undefined) {
-    const file = resolvePath(configDir, auth.passwordFile, 'auth.passwordFile')
-    const text = (await readTextFile(file, 'auth.passwordFile')).trim()
-    if (!text) {
-      throw new ConfigError(`口令文件 ${file} 是空的`)
-    }
-    return { password: text }
-  }
-  const name = expectString(auth.passwordEnv, 'auth.passwordEnv')
-  const text = env[name]?.trim()
-  if (!text) {
-    throw new ConfigError(`配置项 auth.passwordEnv 指向的环境变量 ${name} 没有设置`)
-  }
-  return { password: text }
 }
 
 /** 供应商、搜索和读网页共用的密钥读取：apiKey、apiKeyFile、apiKeyEnv 三选一。 */
@@ -670,6 +627,13 @@ export const parseConfigObject = async (
   const root = expectRecord(raw, '根')
   const configDir = path.dirname(filePath)
   const envOverrides = defaults.envOverrides ?? {}
+  // 登录用户不在配置文件里了。旧配置里的 auth 不能静默忽略：否则原来有口令的站
+  // 升级后变成谁都能进。这里只报节名，不回显内容。
+  if (root.auth !== undefined) {
+    throw new ConfigError(
+      '配置项 auth 已移除：登录用户改为在管理后台的「安全」页添加和管理，请从配置里删掉这一节'
+    )
+  }
 
   const listen =
     envOverrides.listen ??
@@ -687,7 +651,6 @@ export const parseConfigObject = async (
       : root.staticDir === undefined
         ? (defaults.staticDir ?? null)
         : resolvePath(configDir, root.staticDir, 'staticDir')
-  const auth = await parseAuth(root.auth, configDir, env)
   const search = await parseSearch(root.search, configDir, env)
   const sandbox = parseSandbox(root.sandbox, defaults.defaultSandboxImage)
   const fetchSectionPresent = root.fetch !== undefined && root.fetch !== null
@@ -758,7 +721,6 @@ export const parseConfigObject = async (
     listen,
     dataDir,
     staticDir,
-    auth,
     providers,
     search,
     fetch,
@@ -890,7 +852,6 @@ export const loadStartupConfig = async (
     listen,
     dataDir,
     staticDir,
-    auth: null,
     providers: [],
     search: null,
     fetch: { provider: 'deepseek' },

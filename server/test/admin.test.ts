@@ -42,6 +42,8 @@ import type { RegistryDeps } from '../src/providers/registry.ts'
 import { buildRuntimeSnapshot, createRuntimeHolder, type RuntimeHolder } from '../src/runtime.ts'
 import type { SandboxAvailability, SandboxManager } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
+import { createUserStore, type UserStore } from '../src/users/store.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
@@ -127,6 +129,7 @@ type Harness = {
   app: ReturnType<typeof createApp>
   runtime: RuntimeHolder
   auth: AdminAuth
+  users: UserStore
   dataDir: string
   root: string
   startup: Awaited<ReturnType<typeof loadStartupConfig>>
@@ -183,12 +186,18 @@ const makeHarness = async (options: HarnessOptions = {}): Promise<Harness> => {
   const auth = options.auth ?? createAdminAuth({ dataDir, env })
   await auth.init()
   const turns = createTurnRegistry()
+  const users = createUserStore({ dataDir })
   const sandbox = options.sandbox === undefined ? null : options.sandbox
   const adminApp = createAdminApp({
     auth,
     runtime,
     sandbox,
-    turns,
+    users,
+    scopes: {
+      activeTurns: () => turns.size(),
+      purge: async () => undefined,
+      closeAnonymous: async () => undefined,
+    },
     adminStaticRoot: options.adminStaticRoot ?? null,
     env,
     startupDefaults: startupDefaultsOf(startup),
@@ -200,12 +209,13 @@ const makeHarness = async (options: HarnessOptions = {}): Promise<Harness> => {
       ? {}
       : { onSandboxAvailabilityChanged: options.onSandboxAvailabilityChanged }),
   })
-  const sessions = createSessionStore(userDir(startup.config.dataDir))
+  const sessions = createSessionStore(userDir(startup.config.dataDir, ANONYMOUS_USER_ID))
   openStores.push(sessions)
   const app = createApp({
     runtime,
     turns,
     sandbox,
+    users,
     sessions,
     logger,
     staticRoot: null,
@@ -218,6 +228,7 @@ const makeHarness = async (options: HarnessOptions = {}): Promise<Harness> => {
     app,
     runtime,
     auth,
+    users,
     dataDir,
     root,
     startup,
@@ -481,21 +492,8 @@ test('ADMIN_PASSWORD_FILE：读文件里的口令；文件读不到或为空时�
 })
 
 test('Cookie 隔离：聊天 Cookie 进不了后台，后台 Cookie 进不了聊天接口', async () => {
-  const harness = await makeHarness({
-    yaml: [
-      'auth:',
-      '  password: chat-secret',
-      'providers:',
-      '  - id: test',
-      '    name: Test',
-      '    api: anthropic-messages',
-      '    baseUrl: http://127.0.0.1:1',
-      '    apiKey: chat-provider-key',
-      '    models:',
-      '      - id: test-model',
-      '',
-    ].join('\n'),
-  })
+  const harness = await makeHarness()
+  assert.equal((await harness.users.add({ name: '甲', password: 'chat-secret' })).ok, true)
   const adminCookie = await setupAdmin(harness.app)
 
   const chatLogin = await harness.app.request(
@@ -567,8 +565,6 @@ test('GET 配置：不出现任何完整密钥或口令，inline 只给掩码，
   const envSearchKey = 'env-search-key-value'
   const harness = await makeHarness({
     yaml: [
-      'auth:',
-      '  password: chat-password-123456',
       'providers:',
       '  - id: inline',
       '    name: Inline',
@@ -606,22 +602,12 @@ test('GET 配置：不出现任何完整密钥或口令，inline 只给掩码，
   const response = await harness.app.request('/admin/api/config', { headers: { cookie } }, fakeEnv)
   assert.equal(response.status, 200)
   const text = await response.text()
-  for (const secret of [
-    'sk-inline-abcdefghijklmnop',
-    'chat-password-123456',
-    fileKey,
-    envProviderKey,
-    envSearchKey,
-  ]) {
+  for (const secret of ['sk-inline-abcdefghijklmnop', fileKey, envProviderKey, envSearchKey]) {
     assert.equal(text.includes(secret), false)
   }
 
   const body = JSON.parse(text) as {
     config: {
-      auth: {
-        enabled: boolean
-        password: { configured: boolean; source: string; preview?: string }
-      }
       providers: {
         id: string
         apiKey: { configured: boolean; source: string; preview?: string; ref?: string }
@@ -639,9 +625,6 @@ test('GET 配置：不出现任何完整密钥或口令，inline 只给掩码，
     resolvedModels: { providerId: string; modelId: string; modelName: string }[]
     infra: { configPath: string; dataDir: string; listen: string; nodeVersion: string }
   }
-  assert.equal(body.config.auth.enabled, true)
-  assert.equal(body.config.auth.password.source, 'inline')
-  assert.equal(body.config.auth.password.preview, 'chat…3456')
 
   const inline = body.config.providers.find((provider) => provider.id === 'inline')
   assert.ok(inline)
@@ -707,12 +690,11 @@ test('短密钥只显示圆点，不泄露任何字符', async () => {
   assert.equal(body.config.providers[0]?.apiKey.preview, '••••')
 })
 
-test('PUT 配置：新增供应商、聊天口令、搜索、标题和记忆，立即写盘且不用重启就生效', async () => {
+test('PUT 配置：新增供应商、搜索、标题和记忆，立即写盘且不用重启就生效', async () => {
   const harness = await makeHarness()
   const adminCookie = await setupAdmin(harness.app)
 
   const update = {
-    auth: { enabled: true, password: { mode: 'inline', value: 'new-chat-password' } },
     providers: [
       {
         id: 'deepseek',
@@ -770,7 +752,6 @@ test('PUT 配置：新增供应商、聊天口令、搜索、标题和记忆，�
   assert.equal(saved.status, 200)
   const savedBody = (await saved.json()) as {
     config: {
-      auth: { enabled: boolean; password: { source: string } }
       providers: { id: string; apiKey: { configured: boolean; source: string } }[]
       search: { enabled: boolean }
       title: { enabled: boolean }
@@ -778,8 +759,6 @@ test('PUT 配置：新增供应商、聊天口令、搜索、标题和记忆，�
       limits: { maxTokens?: number; maxSteps?: number }
     }
   }
-  assert.equal(savedBody.config.auth.enabled, true)
-  assert.equal(savedBody.config.auth.password.source, 'inline')
   assert.equal(savedBody.config.providers[0]?.apiKey.source, 'inline')
   assert.equal(savedBody.config.providers[0]?.apiKey.configured, true)
   assert.equal(savedBody.config.search.enabled, true)
@@ -797,27 +776,15 @@ test('PUT 配置：新增供应商、聊天口令、搜索、标题和记忆，�
   assert.doesNotMatch(yaml, /^dataDir:/m)
   assert.doesNotMatch(yaml, /^staticDir:/m)
 
-  // 聊天接口立即按新配置工作：未登录时要求登录
+  // 聊天接口立即按新配置工作：没有用户时不需要登录，模型列表已是新的
   const chatStatus = await harness.app.request('/api/status', {}, fakeEnv)
   const statusBody = (await chatStatus.json()) as {
     authRequired: boolean
     loggedIn: boolean
   }
-  assert.deepEqual(statusBody, { authRequired: true, loggedIn: false })
+  assert.deepEqual(statusBody, { authRequired: false, loggedIn: true })
 
-  const chatLogin = await harness.app.request(
-    '/api/auth/login',
-    postJson({ password: 'new-chat-password', mode: 'bearer' }),
-    fakeEnv
-  )
-  assert.equal(chatLogin.status, 200)
-  const tokenBody = (await chatLogin.json()) as { token: string | null }
-  assert.ok(typeof tokenBody.token === 'string')
-  const models = await harness.app.request(
-    '/api/models',
-    { headers: { authorization: `Bearer ${tokenBody.token}` } },
-    fakeEnv
-  )
+  const models = await harness.app.request('/api/models', {}, fakeEnv)
   assert.equal(models.status, 200)
   const modelsBody = (await models.json()) as {
     providers: { name: string; models: { name: string }[] }[]
@@ -930,8 +897,6 @@ test('保存无关改动时保留 apiKeyFile/apiKeyEnv，改名时用 previousId
 test('GET 出来的配置原样改成输入再 PUT 回去可以通过（密钥用 keep）', async () => {
   const harness = await makeHarness({
     yaml: [
-      'auth:',
-      '  password: chat-secret',
       'providers:',
       '  - id: deepseek',
       '    name: DeepSeek',
@@ -954,7 +919,6 @@ test('GET 出来的配置原样改成输入再 PUT 回去可以通过（密钥�
   assert.equal(read.status, 200)
   const dto = (await read.json()) as {
     config: {
-      auth: { enabled: boolean }
       providers: {
         id: string
         name: string
@@ -1001,7 +965,6 @@ test('GET 出来的配置原样改成输入再 PUT 回去可以通过（密钥�
     }
   }
   const input = {
-    auth: { enabled: dto.config.auth.enabled, password: { mode: 'keep' } },
     providers: dto.config.providers.map((provider) => ({
       id: provider.id,
       name: provider.name,
@@ -1038,7 +1001,6 @@ test('GET 出来的配置原样改成输入再 PUT 回去可以通过（密钥�
   const yaml = readFileSync(path.join(harness.dataDir, 'config.yaml'), 'utf8')
   assert.match(yaml, /apiKeyEnv: ADMIN_TEST_KEY/)
   assert.match(yaml, /apiKeyEnv: ADMIN_SEARCH_KEY/)
-  assert.match(yaml, /^auth:/m)
 })
 
 test('保存默认的 DeepSeek 读网页时不写空的 fetch 段，避免要求一个并不存在的密钥', async () => {
@@ -1784,7 +1746,6 @@ test('密钥工具：掩码、来源识别、保留/清除/替换和无密钥时
     collectSubmittedSecrets({
       providers: [{ apiKey: { mode: 'inline', value: 'one' } }],
       search: { apiKey: { mode: 'inline', value: 'two' } },
-      auth: { password: { mode: 'inline', value: 'one' } },
       note: { mode: 'inline', value: '' },
     }).sort(),
     ['one', 'two']

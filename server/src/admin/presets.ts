@@ -323,7 +323,6 @@ const minimalConfig = (provider: ProviderConfig): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir: '',
   staticDir: null,
-  auth: null,
   providers: [provider],
   search: null,
   fetch: { provider: 'local' },

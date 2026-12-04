@@ -103,7 +103,6 @@ export type AdminLimitsDto = {
 }
 
 export type AdminConfigDto = {
-  auth: { enabled: boolean; password: SecretView }
   providers: AdminProviderDto[]
   search: AdminSearchDto
   fetch: AdminFetchDto
@@ -151,11 +150,6 @@ export type AdminProviderInput = {
   previousId?: string
 }
 
-export type AdminAuthInput = {
-  enabled: boolean
-  password?: SecretInput
-}
-
 export type AdminSearchInput = {
   enabled: boolean
   provider: SearchProviderKind
@@ -177,7 +171,6 @@ export type AdminTitleInput = AdminTitleDto
 export type AdminLimitsInput = AdminLimitsDto
 
 export type AdminConfigInput = {
-  auth?: AdminAuthInput | null
   providers: AdminProviderInput[]
   search?: AdminSearchInput | null
   fetch?: AdminFetchInput | null
@@ -193,11 +186,6 @@ const PROVIDER_KEY_KEYS: SecretKeys = {
   inline: 'apiKey',
   file: 'apiKeyFile',
   env: 'apiKeyEnv',
-}
-const AUTH_KEY_KEYS: SecretKeys = {
-  inline: 'password',
-  file: 'passwordFile',
-  env: 'passwordEnv',
 }
 
 const expectRecord = (value: unknown, label: string): Record<string, unknown> => {
@@ -502,16 +490,11 @@ export const readAdminConfigInput = (body: unknown): AdminConfigInput => {
       readProviderInput(item, `providers[${index}]`)
     ),
   }
+  // 登录用户不在配置文件里了；旧页面还提交 auth 时明确拒绝，不静默丢掉。
   if (record.auth !== undefined) {
-    if (record.auth === null) {
-      result.auth = null
-    } else {
-      const auth = expectRecord(record.auth, 'auth')
-      result.auth = {
-        enabled: expectBoolean(auth.enabled, 'auth.enabled'),
-        password: readSecretInput(auth.password, 'auth.password'),
-      }
-    }
+    throw new ConfigError(
+      '配置项 auth 已移除：登录用户改为在管理后台的「安全」页添加和管理，请从请求里去掉这一节'
+    )
   }
   if (record.search !== undefined) {
     if (record.search === null) {
@@ -596,7 +579,6 @@ const modelFromConfig = (
 
 const buildConfigDto = (snap: RuntimeSnapshot): AdminConfigDto => {
   const rawDoc = snap.rawDoc
-  const rawAuth = rawRecordOf(rawDoc.auth)
   const rawSearch = rawRecordOf(rawDoc.search)
   const rawFetch = rawRecordOf(rawDoc.fetch)
 
@@ -626,10 +608,6 @@ const buildConfigDto = (snap: RuntimeSnapshot): AdminConfigDto => {
     snap.config.fetch.apiKey !== undefined
 
   return {
-    auth: {
-      enabled: snap.config.auth !== null,
-      password: secretViewFromRaw(rawAuth, snap.config.auth?.password, AUTH_KEY_KEYS),
-    },
     providers,
     search: {
       enabled: snap.config.search !== null,
@@ -759,19 +737,6 @@ const buildNextRawDoc = (
   // 零文件启动时继续靠环境变量和默认值，保存出来的 YAML 保持可移植。
   for (const key of ['listen', 'dataDir', 'staticDir']) {
     copyRawSection(next, previousRawDoc, key)
-  }
-
-  if (input.auth === undefined) {
-    copyRawSection(next, previousRawDoc, 'auth')
-  } else if (input.auth !== null && input.auth.enabled) {
-    const raw: Record<string, unknown> = {}
-    applySecretInput(raw, input.auth.password, rawRecordOf(previousRawDoc.auth), AUTH_KEY_KEYS)
-    const hasSecret =
-      AUTH_KEY_KEYS.inline in raw || AUTH_KEY_KEYS.file in raw || AUTH_KEY_KEYS.env in raw
-    if (!hasSecret) {
-      throw new ConfigError('启用登录口令时必须填写口令')
-    }
-    next.auth = raw
   }
 
   const previousProviders = rawProvidersOf(previousRawDoc)

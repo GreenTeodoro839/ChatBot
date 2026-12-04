@@ -10,6 +10,7 @@ import {
   type ListOptions,
   type ReadOptions,
   type SandboxAvailability,
+  type SandboxDynamicConfig,
   type SandboxManager,
   type SandboxState,
   type WorkspaceEntry,
@@ -61,6 +62,10 @@ export class FakeSandboxManager implements SandboxManager {
   /** 见过的会话（有容器）和正在运行的会话 */
   private readonly known = new Set<string>()
   private readonly running = new Set<string>()
+  /** configure 收到的参数，按调用顺序 */
+  readonly configured: SandboxDynamicConfig[] = []
+  /** removeAll 的调用次数（删除用户时用） */
+  removeAllCalls = 0
   started = 0
   disposed = 0
 
@@ -255,5 +260,15 @@ export class FakeSandboxManager implements SandboxManager {
     this.removed.push(sessionId)
     this.known.delete(sessionId)
     this.running.delete(sessionId)
+  }
+
+  async removeAll(): Promise<void> {
+    this.removeAllCalls += 1
+    this.known.clear()
+    this.running.clear()
+  }
+
+  configure(next: SandboxDynamicConfig): void {
+    this.configured.push(next)
   }
 }

@@ -6,6 +6,7 @@ import {
   createSessionToken,
   readBearerToken,
   readCookie,
+  readSessionSubject,
   SESSION_COOKIE,
   sessionCookie,
   SESSION_TTL_MS,
@@ -21,37 +22,62 @@ test('口令比对：正确通过，错误不通过', () => {
 })
 
 test('会话令牌无状态有效：不需要共享内存，重启后照样能用', () => {
-  const token = createSessionToken('secret', 1000)
-  assert.equal(verifySessionToken(token, 'secret', 2000), true)
-  // 另一个进程只知道口令，也能验证
-  assert.equal(verifySessionToken(token, 'secret', SESSION_TTL_MS + 500), true)
+  const token = createSessionToken('secret', 'u_7f3a9c21', 1000)
+  assert.equal(verifySessionToken(token, 'secret', 2000), 'u_7f3a9c21')
+  // 另一个进程只知道密钥，也能验证
+  assert.equal(verifySessionToken(token, 'secret', SESSION_TTL_MS + 500), 'u_7f3a9c21')
 })
 
 test('会话令牌 30 天后过期', () => {
   const now = 1_000_000
-  const token = createSessionToken('secret', now)
-  assert.equal(verifySessionToken(token, 'secret', now + SESSION_TTL_MS - 1), true)
-  assert.equal(verifySessionToken(token, 'secret', now + SESSION_TTL_MS + 1), false)
+  const token = createSessionToken('secret', 'admin', now)
+  assert.equal(verifySessionToken(token, 'secret', now + SESSION_TTL_MS - 1), 'admin')
+  assert.equal(verifySessionToken(token, 'secret', now + SESSION_TTL_MS + 1), null)
 })
 
-test('换口令、改令牌都验证不过', () => {
-  const token = createSessionToken('secret', 1000)
-  assert.equal(verifySessionToken(token, 'other', 2000), false)
+test('换密钥、改令牌、换身份都验证不过', () => {
+  const token = createSessionToken('secret', 'u_7f3a9c21', 1000)
+  assert.equal(verifySessionToken(token, 'other', 2000), null)
   const parts = token.split('.')
-  const tampered = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -2)}xx`
-  assert.equal(verifySessionToken(tampered, 'secret', 2000), false)
-  assert.equal(verifySessionToken(parts[0], 'secret', 2000), false)
-  assert.equal(verifySessionToken('', 'secret', 2000), false)
-  assert.equal(verifySessionToken(undefined, 'secret', 2000), false)
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3].slice(0, -2)}xx`
+  assert.equal(verifySessionToken(tampered, 'secret', 2000), null)
+  // 把身份换成另一个用户，签名还对不上
+  const otherSubject = `${Buffer.from('u_other', 'utf8').toString('base64url')}.${parts[1]}.${parts[2]}.${parts[3]}`
+  assert.equal(verifySessionToken(otherSubject, 'secret', 2000), null)
+  assert.equal(verifySessionToken(parts[0], 'secret', 2000), null)
+  assert.equal(verifySessionToken('', 'secret', 2000), null)
+  assert.equal(verifySessionToken(undefined, 'secret', 2000), null)
 })
 
-test('令牌三段都是 base64url', () => {
-  const token = createSessionToken('secret', 1000)
+test('身份必须在允许的字符集里，最长 64 个字符', () => {
+  const long = 'a'.repeat(65)
+  const token = createSessionToken('secret', long, 1000)
+  assert.equal(verifySessionToken(token, 'secret', 2000), null)
+  assert.equal(readSessionSubject(token), null)
+  assert.equal(verifySessionToken(createSessionToken('secret', 'a.b', 1000), 'secret', 2000), null)
+  assert.equal(verifySessionToken(createSessionToken('secret', '', 1000), 'secret', 2000), null)
+})
+
+test('令牌是四段 base64url：身份、过期时间、随机串、签名', () => {
+  const token = createSessionToken('secret', 'u_7f3a9c21', 1000)
   const parts = token.split('.')
-  assert.equal(parts.length, 3)
+  assert.equal(parts.length, 4)
   for (const part of parts) {
     assert.match(part, /^[A-Za-z0-9_-]+$/)
   }
+  assert.equal(Buffer.from(parts[0], 'base64url').toString('utf8'), 'u_7f3a9c21')
+  assert.equal(Number(Buffer.from(parts[1], 'base64url').toString('utf8')), 1000 + SESSION_TTL_MS)
+})
+
+test('readSessionSubject 只挑密钥：不验签，格式不对才返回 null', () => {
+  const token = createSessionToken('secret', 'u_7f3a9c21', 1000)
+  const parts = token.split('.')
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.xx`
+  assert.equal(readSessionSubject(token), 'u_7f3a9c21')
+  assert.equal(readSessionSubject(tampered), 'u_7f3a9c21')
+  assert.equal(readSessionSubject('not-a-token'), null)
+  assert.equal(readSessionSubject(undefined), null)
+  assert.equal(readSessionSubject(''), null)
 })
 
 test('HTTP 下的 Cookie 没有 Secure', () => {

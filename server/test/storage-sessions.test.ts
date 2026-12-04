@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
 import type { AssistantMessage, Session, UserMessage } from '../../shared/session.ts'
 import { createFileStore, userDir, type FileStore } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import {
   applyImportTypes,
   collectFileIds,
@@ -71,7 +72,7 @@ const withStore = async (
   fn: (store: SessionStore, root: string) => Promise<void> | void
 ): Promise<void> => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root))
+  const store = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     await fn(store, root)
   } finally {
@@ -165,11 +166,11 @@ test('applyImportTypes：按 types 回填 mimeType，没有的改成空字符串
 test('关掉再打开 chat.db，数据还在；库是 WAL、版本号 1、没有 rev 列', async () => {
   const root = makeRoot()
   const sessionValue = makeSession('s1', { title: '你好', updatedAt: 3000 })
-  const first = createSessionStore(userDir(root))
+  const first = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   first.save(sessionValue)
   first.close()
 
-  const second = createSessionStore(userDir(root))
+  const second = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     assert.deepEqual(second.list(), [{ id: 's1', title: '你好', createdAt: 1000, updatedAt: 3000 }])
     assert.deepEqual(second.get('s1'), sessionValue)
@@ -177,7 +178,7 @@ test('关掉再打开 chat.db，数据还在；库是 WAL、版本号 1、没有
     second.close()
   }
 
-  const db = new DatabaseSync(sessionDbPath(userDir(root)))
+  const db = new DatabaseSync(sessionDbPath(userDir(root, ANONYMOUS_USER_ID)))
   try {
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1)
     assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
@@ -241,7 +242,7 @@ test('附件引用：共用的附件留着，最后一个引用删掉才跟着�
 
 test('导入：提交后旧会话和旧附件被替换，暂存清空', async () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const store = createSessionStore(user)
   const files = createFileStore(user)
   try {
@@ -279,7 +280,7 @@ test('导入：提交后旧会话和旧附件被替换，暂存清空', async ()
 
 test('导入：提交中途写附件失败时，旧会话和旧附件都还在', async () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const store = createSessionStore(user)
   const files = createFileStore(user)
   try {
@@ -318,7 +319,7 @@ test('导入：提交中途写附件失败时，旧会话和旧附件都还在',
 
 test('重新打开库会清掉没完成的导入', async () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const first = createSessionStore(user)
   const importId = first.beginImport()
   first.stageSessions(importId, [makeSession('staged')])
@@ -429,7 +430,7 @@ test('saveReply：只替换这一条消息，标题不覆盖，行或消息没�
 
 test('FileStore.remove：删掉附件，重复删和不合法 id 都什么也不做', async () => {
   await withStore(async (_store, root) => {
-    const files = createFileStore(userDir(root))
+    const files = createFileStore(userDir(root, ANONYMOUS_USER_ID))
     await files.save('f1', Buffer.from('x'), 'x.txt', 'text/plain')
     await files.save('f2', Buffer.from('y'), 'y.txt', 'text/plain')
     await files.remove('f1')

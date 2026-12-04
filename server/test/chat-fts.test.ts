@@ -7,6 +7,7 @@ import { after, test } from 'node:test'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { AssistantMessage, ReplyBlock, Session, UserMessage } from '../../shared/session.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import {
   buildFtsMatchQuery,
   DEFAULT_SEARCH_LIMIT,
@@ -101,7 +102,7 @@ const makeSession = (
 
 const withStore = async (fn: (store: SessionStore) => Promise<void> | void): Promise<void> => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root))
+  const store = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     await fn(store)
   } finally {
@@ -511,7 +512,7 @@ test('只索引当前选中的分支', async () => {
 
 test('导入提交和清空导入时索引跟着换', async () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const store = createSessionStore(user)
   const files = createFileStore(user)
   try {
@@ -544,7 +545,7 @@ test('导入提交和清空导入时索引跟着换', async () => {
 
 test('老库没有 chats_fts 时，打开后自动回填一次索引', () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const at = localNoon(2026, 11, 29)
   createLegacyDb(user, [
     makeSession('old', {
@@ -576,7 +577,7 @@ test('老库没有 chats_fts 时，打开后自动回填一次索引', () => {
 
 test('老库已有空的 chats_fts 表时也会回填', () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   createLegacyDb(
     user,
     [makeSession('old', { title: '旧会话', messages: [userMessage('u1', '旧内容甲')] })],
@@ -592,7 +593,7 @@ test('老库已有空的 chats_fts 表时也会回填', () => {
 
 test('重新打开已有索引的库不会重复回填', () => {
   const root = makeRoot()
-  const user = userDir(root)
+  const user = userDir(root, ANONYMOUS_USER_ID)
   const first = createSessionStore(user)
   first.save(makeSession('s1', { messages: [userMessage('u1', '租房')] }))
   first.close()
@@ -818,7 +819,7 @@ test('read_monthly_digests：没有摘要和读取失败时', async () => {
 
 test('三个工具接到真实会话库：先搜索再读正文和月度摘要', async () => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root))
+  const store = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     const at = localNoon(2026, 11, 29)
     store.save(
@@ -875,7 +876,7 @@ test('三个工具接到真实会话库：先搜索再读正文和月度摘要',
 
 test('历史检索工具自动排除当前进行中的会话，read_chat 也不重复读取当前会话', async () => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root))
+  const store = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     const at = localNoon(2026, 11, 29)
     store.save(
@@ -933,7 +934,7 @@ test('历史检索工具自动排除当前进行中的会话，read_chat 也不�
 
 test('read_chat：超长会话按消息边界翻页，支持正数 offset 和负数直达末尾', async () => {
   const root = makeRoot()
-  const store = createSessionStore(userDir(root))
+  const store = createSessionStore(userDir(root, ANONYMOUS_USER_ID))
   try {
     const chunk = (label: string, size: number): string => `${label}-${'文'.repeat(size)}`
     store.save(

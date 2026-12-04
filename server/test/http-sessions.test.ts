@@ -14,6 +14,7 @@ import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { workspaceDir } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { FakeSandboxManager } from './fake-sandbox.ts'
 import { replyWithText, sleep, startFakeUpstream, writeEvent } from './fake-upstream.ts'
@@ -33,7 +34,6 @@ const makeConfig = (dataDir: string, baseUrl: string): Config => ({
   listen: { host: '127.0.0.1', port: 0 },
   dataDir,
   staticDir: null,
-  auth: null,
   providers: [
     {
       id: 'deepseek',
@@ -80,10 +80,12 @@ const withContext = async (
           loadApi: async () => fakeApi,
           lookupBuiltin: () => undefined,
         })
-  const sessions = createSessionStore(userDir(dataDir))
+  const sessions = createSessionStore(userDir(dataDir, ANONYMOUS_USER_ID))
   const turns = createTurnRegistry()
   const manager =
-    options.sandbox === true ? new FakeSandboxManager({ userDir: userDir(dataDir) }) : null
+    options.sandbox === true
+      ? new FakeSandboxManager({ userDir: userDir(dataDir, ANONYMOUS_USER_ID) })
+      : null
   const app = createApp({
     config,
     registry,
@@ -443,7 +445,7 @@ test('导入：暂存会话和附件、回填 MIME、提交替换旧数据', asy
 test('导入提交替换全部：删掉不再存在的会话的容器和工作区，空暂存就是删除全部对话', async () => {
   await withContext({ sandbox: true }, async ({ app, sessions, dataDir, manager }) => {
     assert.ok(manager)
-    const user = userDir(dataDir)
+    const user = userDir(dataDir, ANONYMOUS_USER_ID)
     sessions.save(makeSession('gone', '要删的'))
     const goneDir = path.join(workspaceDir(user, 'gone'), 'files')
     mkdirSync(goneDir, { recursive: true })
@@ -487,7 +489,7 @@ test('导入提交替换全部：删掉不再存在的会话的容器和工作�
 test('导入提交时归档里同 id 的会话保留容器和工作区', async () => {
   await withContext({ sandbox: true }, async ({ app, sessions, dataDir, manager }) => {
     assert.ok(manager)
-    const user = userDir(dataDir)
+    const user = userDir(dataDir, ANONYMOUS_USER_ID)
     sessions.save(makeSession('keep', '原来的'))
     const keepDir = path.join(workspaceDir(user, 'keep'), 'files')
     mkdirSync(keepDir, { recursive: true })

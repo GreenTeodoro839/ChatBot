@@ -36,6 +36,8 @@ import type {
 /** 配置里没有的字段用的默认值 */
 export const DEFAULT_SANDBOX_OPTIONS = {
   image: 'chatbot-sandbox:local',
+  /** 根控制器的容器前缀；每个用户的实例换成 chatbot-sb-<用户id>- */
+  containerPrefix: 'chatbot-sb-',
   network: 'chatbot-sandbox-net',
   label: 'chatbot.sandbox=1',
   pidsLimit: 1024,
@@ -139,6 +141,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
   // 可以运行中修改的参数放在这里，其余字段是启动级的；已有容器不跟着变。
   const current: SandboxOptions = { ...options }
   let disposed = false
+  const nameOf = (sessionId: string): string => containerName(options.containerPrefix, sessionId)
 
   const stateFor = (sessionId: string): SessionState => {
     const existing = sessions.get(sessionId)
@@ -173,12 +176,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
   }
 
   const inspectState = async (sessionId: string): Promise<'running' | 'stopped' | 'missing'> => {
-    const result = await docker([
-      'inspect',
-      '--format',
-      '{{.State.Running}}',
-      containerName(sessionId),
-    ])
+    const result = await docker(['inspect', '--format', '{{.State.Running}}', nameOf(sessionId)])
     if (result.exitCode === 0) {
       return result.stdout.toString('utf8').trim() === 'true' ? 'running' : 'stopped'
     }
@@ -215,7 +213,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
       if (state.stopping !== undefined) {
         await state.stopping
       }
-      const name = containerName(sessionId)
+      const name = nameOf(sessionId)
       const existing = await inspectState(sessionId)
       if (existing !== 'missing') {
         state.hasContainer = true
@@ -271,7 +269,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
   const stopContainer = (sessionId: string): Promise<void> => {
     const state = stateFor(sessionId)
     const task = (async (): Promise<void> => {
-      const result = await docker(['stop', containerName(sessionId)], {
+      const result = await docker(['stop', nameOf(sessionId)], {
         timeoutMs: DOCKER_TIMEOUT_MS,
       })
       if (result.exitCode === 0 || isMissingContainer(result)) {
@@ -393,7 +391,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
     toolArgs: readonly string[],
     input?: string | Uint8Array
   ): Promise<DockerResult> => {
-    const args = buildToolsArgs(containerName(sessionId), options.uid, options.gid, toolArgs)
+    const args = buildToolsArgs(nameOf(sessionId), options.uid, options.gid, toolArgs)
     let result: DockerResult
     try {
       result = await docker(args, {
@@ -425,7 +423,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
     execOptions: ExecOptions
   ): Promise<ExecResult> =>
     new Promise((resolve, reject) => {
-      const name = containerName(sessionId)
+      const name = nameOf(sessionId)
       const startedAt = performance.now()
       const child = spawnDocker(buildShellArgs(name, options.uid, options.gid))
       const stdoutDecoder = new StringDecoder('utf8')
@@ -661,7 +659,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
     try {
       const current = await inspectState(sessionId)
       if (current === 'running') {
-        await killSandboxProcesses(containerName(sessionId))
+        await killSandboxProcesses(nameOf(sessionId))
       }
     } finally {
       endUse(sessionId)
@@ -754,7 +752,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
       throw error
     }
 
-    const name = containerName(sessionId)
+    const name = nameOf(sessionId)
     const child = spawnDocker(
       buildToolsArgs(name, options.uid, options.gid, ['cat', `--path=${target}`])
     )
@@ -863,11 +861,52 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
     assertSession(sessionId)
     clearTimer(stateFor(sessionId))
     sessions.delete(sessionId)
-    const result = await docker(['rm', '-f', containerName(sessionId)], {
+    const result = await docker(['rm', '-f', nameOf(sessionId)], {
       timeoutMs: DOCKER_TIMEOUT_MS,
     })
     if (result.exitCode !== 0 && !isMissingContainer(result)) {
       throw new SandboxError('unavailable', sessionId, firstLine(result.stderr.toString('utf8')))
+    }
+  }
+
+  /** 按标签和容器名前缀找全部容器（包括停着的）一起删，删除用户时用。 */
+  const removeAll = async (): Promise<void> => {
+    const listed = await docker(
+      [
+        'ps',
+        '-aq',
+        '--filter',
+        `label=${options.label}`,
+        '--filter',
+        `name=^${options.containerPrefix}`,
+      ],
+      { timeoutMs: DOCKER_TIMEOUT_MS }
+    )
+    if (listed.exitCode !== 0) {
+      throw new SandboxError(
+        'unavailable',
+        options.containerPrefix,
+        firstLine(listed.stderr.toString('utf8'))
+      )
+    }
+    const ids = listed.stdout
+      .toString('utf8')
+      .split(/\s+/)
+      .filter((id) => id !== '')
+    for (const state of sessions.values()) {
+      clearTimer(state)
+    }
+    sessions.clear()
+    if (ids.length === 0) {
+      return
+    }
+    const removed = await docker(['rm', '-f', ...ids], { timeoutMs: DOCKER_TIMEOUT_MS })
+    if (removed.exitCode !== 0 && !isMissingContainer(removed)) {
+      throw new SandboxError(
+        'unavailable',
+        options.containerPrefix,
+        firstLine(removed.stderr.toString('utf8'))
+      )
     }
   }
 
@@ -924,6 +963,7 @@ export const createSandboxManager = (options: SandboxOptions): SandboxController
     openFile,
     stop,
     remove,
+    removeAll,
     configure,
     pullImage,
     currentOptions,

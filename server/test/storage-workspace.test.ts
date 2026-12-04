@@ -6,6 +6,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { SandboxError, workspaceDir } from '../src/sandbox/types.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import {
   createTurnSync,
   removeSessionWorkspace,
@@ -15,7 +16,7 @@ import {
 import { FakeSandboxManager } from './fake-sandbox.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-workspace-'))
-const user = userDir(root)
+const user = userDir(root, ANONYMOUS_USER_ID)
 
 after(() => {
   rmSync(root, { recursive: true, force: true })

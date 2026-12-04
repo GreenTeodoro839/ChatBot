@@ -25,6 +25,7 @@ import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { createDeepSeekSearch } from '../src/search/deepseek.ts'
+import { createUserStore } from '../src/users/store.ts'
 import {
   lastToolName,
   lastUserText,
@@ -303,8 +304,6 @@ before(async () => {
     `
 listen: 127.0.0.1:0
 dataDir: ./data
-auth:
-  password: e2e-secret
 providers:
   - id: deepseek
     name: DeepSeek
@@ -323,6 +322,9 @@ limits:
   const config = await loadConfig(path.join(workDir, 'config.yaml'))
   const registry = await createModelRegistry(config)
   turns = createTurnRegistry()
+  const users = createUserStore({ dataDir: config.dataDir })
+  const added = await users.add({ name: '甲', password: 'e2e-secret' })
+  assert.equal(added.ok, true)
   const search = createDeepSeekSearch({
     apiKey: 'search-e2e-key',
     baseUrl: searchUpstream.url,
@@ -331,6 +333,7 @@ limits:
   const app = createApp({
     config,
     registry,
+    users,
     turns,
     search,
     // 这组用例只关心联网和沙箱，关掉默认为开的自动记忆，工具列表保持原样
@@ -999,8 +1002,6 @@ test('服务收到退出信号时中止进行中的轮次', async () => {
     `
 listen: 127.0.0.1:0
 dataDir: ./data-shutdown
-auth:
-  password: shutdown-secret
 providers:
   - id: deepseek
     name: DeepSeek
@@ -1011,6 +1012,9 @@ providers:
       - id: deepseek-flash
 `
   )
+  const childUsers = createUserStore({ dataDir: path.join(workDir, 'data-shutdown') })
+  const childUserAdded = await childUsers.add({ name: '甲', password: 'shutdown-secret' })
+  assert.equal(childUserAdded.ok, true)
   const child = spawn(
     process.execPath,
     [path.join(serverDir, 'src/main.ts'), '--config', childConfig],

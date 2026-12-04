@@ -7,6 +7,7 @@ import { after, test } from 'node:test'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import { SandboxError, workspaceDir, type ExecResult } from '../src/sandbox/types.ts'
 import { createFileStore, userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { syncUploads, type WorkspaceAttachment } from '../src/storage/workspace.ts'
 import { bashTool } from '../src/tools/bash.ts'
 import { createSandboxTool, listDirTool, readFileTool, writeFileTool } from '../src/tools/files.ts'
@@ -15,7 +16,7 @@ import { SANDBOX_PROMPT, SANDBOX_DELIVERABLE_HINT } from '../src/tools/sandbox.t
 import { FakeSandboxManager, type FakeExec } from './fake-sandbox.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'chatbot-sandbox-tools-'))
-const user = userDir(root)
+const user = userDir(root, ANONYMOUS_USER_ID)
 
 after(() => {
   rmSync(root, { recursive: true, force: true })

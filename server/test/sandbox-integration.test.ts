@@ -17,6 +17,7 @@ const image = 'chatbot-sandbox:local'
 const runId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 const network = `chatbot-sandbox-test-${runId}`
 const label = `chatbot.sandbox.test=${runId}`
+const containerPrefix = `chatbot-sb-${runId}-`
 const session = 'it'
 
 const dockerReady =
@@ -39,6 +40,7 @@ const gid = process.getgid?.() ?? 1000
 const options = (): SandboxOptions => ({
   image,
   userDir,
+  containerPrefix,
   uid,
   gid,
   network,
@@ -57,7 +59,7 @@ const inspectRunning = async (name: string): Promise<boolean | null> => {
   return result.stdout.toString('utf8').trim() === 'true'
 }
 
-const containerOf = (id: string): string => `chatbot-sb-${id}`
+const containerOf = (id: string): string => `${containerPrefix}${id}`
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {

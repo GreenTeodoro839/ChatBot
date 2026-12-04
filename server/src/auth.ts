@@ -5,61 +5,84 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 export const SESSION_COOKIE = 'chatbot_session'
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
+/** 令牌里的身份：登录用户的 id，或者管理员的 admin。 */
+export const ADMIN_SUBJECT = 'admin'
+
+/** 身份在令牌的第一段里；用户 id 都在这个字符集里，管理员是 admin。 */
+const SUBJECT_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
 const digest = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest()
 
 /** 两边都先取 SHA-256，长度固定后再比，避免长度泄露。 */
 export const verifyPassword = (input: string, password: string): boolean =>
   timingSafeEqual(digest(input), digest(password))
 
-export const sessionKey = (password: string): Buffer => digest(password)
+const sign = (secret: string, payload: string): string =>
+  createHmac('sha256', Buffer.from(secret, 'utf8')).update(payload, 'utf8').digest('base64url')
 
-const sign = (key: Buffer, payload: string): string =>
-  createHmac('sha256', key).update(payload, 'utf8').digest('base64url')
+const encodePart = (value: string): string => Buffer.from(value, 'utf8').toString('base64url')
+
+/** base64url 解码；不是合法 UTF-8 时照样可能得到字节，交给后面的格式检查。 */
+const decodePart = (value: string): string => Buffer.from(value, 'base64url').toString('utf8')
+
+const signatureMatches = (expected: string, actual: string): boolean => {
+  const expectedBuffer = Buffer.from(expected, 'utf8')
+  const actualBuffer = Buffer.from(actual, 'utf8')
+  return (
+    expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer)
+  )
+}
 
 /**
- * 过期时间戳.随机串.HMAC-SHA256(口令的 SHA-256, "过期时间戳.随机串")，三段都 base64url。
- * 无状态，后端重启后旧 Cookie 仍然有效。
+ * 身份.过期时间戳.随机串.HMAC-SHA256(密钥, "身份.过期时间戳.随机串")，四段都 base64url。
+ * 无状态，后端重启后旧 Cookie 仍然有效；验签成功后返回的身份必须和调用方预期的一致。
  */
-export const createSessionToken = (password: string, now: number = Date.now()): string => {
+export const createSessionToken = (
+  secret: string,
+  subject: string,
+  now: number = Date.now()
+): string => {
   const expires = String(now + SESSION_TTL_MS)
   const nonce = randomBytes(18).toString('base64url')
-  const payload = `${expires}.${nonce}`
-  const signature = sign(sessionKey(password), payload)
-  return [
-    Buffer.from(expires, 'utf8').toString('base64url'),
-    Buffer.from(nonce, 'utf8').toString('base64url'),
-    signature,
-  ].join('.')
+  const signature = sign(secret, `${subject}.${expires}.${nonce}`)
+  return [encodePart(subject), encodePart(expires), encodePart(nonce), signature].join('.')
+}
+
+/** 只解析不验签的身份，用来按用户挑选密钥；没通过格式检查时返回 null。 */
+export const readSessionSubject = (token: string | undefined): string | null => {
+  if (!token) {
+    return null
+  }
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] === '') {
+    return null
+  }
+  const subject = decodePart(parts[0])
+  return SUBJECT_PATTERN.test(subject) ? subject : null
 }
 
 export const verifySessionToken = (
   token: string | undefined,
-  password: string,
+  secret: string,
   now: number = Date.now()
-): boolean => {
+): string | null => {
   if (!token) {
-    return false
+    return null
   }
   const parts = token.split('.')
-  if (parts.length !== 3) {
-    return false
+  if (parts.length !== 4) {
+    return null
   }
-  const expiresText = Buffer.from(parts[0], 'base64url').toString('utf8')
-  const nonce = Buffer.from(parts[1], 'base64url').toString('utf8')
-  if (!/^\d+$/.test(expiresText) || nonce === '') {
-    return false
+  const subject = decodePart(parts[0])
+  const expiresText = decodePart(parts[1])
+  const nonce = decodePart(parts[2])
+  if (!SUBJECT_PATTERN.test(subject) || !/^\d+$/.test(expiresText) || nonce === '') {
+    return null
   }
-  const expected = sign(sessionKey(password), `${expiresText}.${nonce}`)
-  const actual = parts[2]
-  const expectedBuffer = Buffer.from(expected, 'utf8')
-  const actualBuffer = Buffer.from(actual, 'utf8')
-  if (expectedBuffer.length !== actualBuffer.length) {
-    return false
+  if (!signatureMatches(sign(secret, `${subject}.${expiresText}.${nonce}`), parts[3])) {
+    return null
   }
-  if (!timingSafeEqual(expectedBuffer, actualBuffer)) {
-    return false
-  }
-  return Number(expiresText) > now
+  return Number(expiresText) > now ? subject : null
 }
 
 export const sessionCookie = (token: string, secure: boolean): string =>

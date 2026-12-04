@@ -20,6 +20,7 @@ import {
 } from '../src/memory/store.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { createSessionStore } from '../src/storage/sessions.ts'
 import { SANDBOX_HINT } from '../src/tools/sandbox.ts'
 import { replyWithText, startFakeUpstream } from './fake-upstream.ts'
@@ -266,7 +267,6 @@ const makeConfig = (dataDir: string, baseUrl = 'http://127.0.0.1:1'): Config => 
   listen: { host: '127.0.0.1', port: 0 },
   dataDir,
   staticDir: null,
-  auth: null,
   providers: [
     {
       id: 'deepseek',
@@ -301,11 +301,11 @@ const withMemoryApp = async (
           loadApi: async () => fakeApi,
           lookupBuiltin: () => undefined,
         })
-  const sessions = createSessionStore(userDir(dataDir))
+  const sessions = createSessionStore(userDir(dataDir, ANONYMOUS_USER_ID))
   let clock = 1_700_000_000_000
   const store =
     options.memory ??
-    createMemoryStore(userDir(dataDir), {
+    createMemoryStore(userDir(dataDir, ANONYMOUS_USER_ID), {
       now: () => (clock += 1000),
       log: () => undefined,
     })
@@ -452,7 +452,7 @@ test('记忆接口：不合法输入 400，未知 id 404，超过上限 400', as
 
 test('记忆接口：文件坏了时写接口 500 且不覆盖，GET 仍然是空列表', async () => {
   await withMemoryApp('http://127.0.0.1:1', async ({ app, dataDir }) => {
-    const dir = path.join(userDir(dataDir), 'memory')
+    const dir = path.join(userDir(dataDir, ANONYMOUS_USER_ID), 'memory')
     const file = path.join(dir, 'memory.json')
     for (const content of ['{oops', '{"entries":{}}']) {
       mkdirSync(dir, { recursive: true })
@@ -701,7 +701,7 @@ test('端到端：文件坏了时聊天照常，系统提示词里没有「关�
     await withMemoryApp(
       upstream.url,
       async ({ app, dataDir }) => {
-        const dir = path.join(userDir(dataDir), 'memory')
+        const dir = path.join(userDir(dataDir, ANONYMOUS_USER_ID), 'memory')
         mkdirSync(dir, { recursive: true })
         writeFileSync(path.join(dir, 'memory.json'), '{oops')
 

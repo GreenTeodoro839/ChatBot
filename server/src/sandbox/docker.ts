@@ -15,8 +15,8 @@ export const SANDBOX_WORKDIR = '/workspace'
 export const TOOLS_PATH = '/opt/chatbot/tools.py'
 export const UPLOADS_PATH = `${SANDBOX_WORKDIR}/uploads`
 
-/** 容器名：chatbot-sb-<会话id> */
-export const containerName = (sessionId: string): string => `chatbot-sb-${sessionId}`
+/** 容器名：<前缀><会话id>。前缀是 chatbot-sb-<用户id>- 或根控制器的 chatbot-sb- */
+export const containerName = (prefix: string, sessionId: string): string => `${prefix}${sessionId}`
 
 /**
  * docker run 的参数。容器的主进程是 root 的 sleep infinity，但没有任何能力；
@@ -30,7 +30,7 @@ export const buildRunArgs = (sessionId: string, options: SandboxOptions): string
     '-d',
     '--init',
     '--name',
-    containerName(sessionId),
+    containerName(options.containerPrefix, sessionId),
     '--label',
     options.label,
     '--cap-drop',

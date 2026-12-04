@@ -19,6 +19,7 @@ import { loadConfig } from '../src/config.ts'
 import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry, type ModelRegistry } from '../src/providers/registry.ts'
+import { createUserStore } from '../src/users/store.ts'
 import {
   lastUserText,
   replyWithError,
@@ -245,8 +246,6 @@ before(async () => {
     `
 listen: 127.0.0.1:0
 dataDir: ./data
-auth:
-  password: title-secret
 providers:
   - id: deepseek
     name: ${providerName}
@@ -268,9 +267,13 @@ limits:
   assert.ok(baseTitle)
   titleImpl = baseTitle.generate
   turns = createTurnRegistry()
+  const users = createUserStore({ dataDir: config.dataDir })
+  const added = await users.add({ name: '甲', password: 'title-secret' })
+  assert.equal(added.ok, true)
   const app = createApp({
     config,
     registry,
+    users,
     turns,
     title: {
       modelName: baseTitle.modelName,
@@ -315,7 +318,6 @@ const resetTitle = (): void => {
       listen: { host: '127.0.0.1', port: 0 },
       dataDir: workDir,
       staticDir: null,
-      auth: null,
       providers: [],
       search: null,
       fetch: { provider: 'deepseek' },

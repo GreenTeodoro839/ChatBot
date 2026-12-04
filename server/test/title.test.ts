@@ -183,7 +183,6 @@ test('createTitleRuntime 没有配置或模型找不到时为 null', () => {
     listen: { host: '127.0.0.1', port: 0 },
     dataDir: '/tmp',
     staticDir: null,
-    auth: null,
     providers: [],
     search: null,
     fetch: { provider: 'deepseek' as const },

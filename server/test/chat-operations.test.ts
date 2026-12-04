@@ -20,6 +20,7 @@ import { createApp } from '../src/http/app.ts'
 import { createLogger } from '../src/log.ts'
 import { createModelRegistry } from '../src/providers/registry.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { createSessionStore, type SessionStore } from '../src/storage/sessions.ts'
 import { replyWithText, startFakeUpstream } from './fake-upstream.ts'
 
@@ -80,7 +81,7 @@ const settings = {
 
 const withStore = async (fn: (store: SessionStore) => void): Promise<void> => {
   const dir = mkdtempSync(path.join(tmpdir(), 'chatbot-operations-'))
-  const store = createSessionStore(userDir(dir))
+  const store = createSessionStore(userDir(dir, ANONYMOUS_USER_ID))
   try {
     fn(store)
   } finally {
@@ -371,7 +372,6 @@ const withApp = async (
     listen: { host: '127.0.0.1', port: 0 },
     dataDir,
     staticDir: null,
-    auth: null,
     providers: [
       {
         id: 'deepseek',
@@ -388,7 +388,7 @@ const withApp = async (
     limits: {},
   }
   const registry = await createModelRegistry(config)
-  const sessions = createSessionStore(userDir(dataDir))
+  const sessions = createSessionStore(userDir(dataDir, ANONYMOUS_USER_ID))
   const turns = createTurnRegistry()
   const app = createApp({
     config,

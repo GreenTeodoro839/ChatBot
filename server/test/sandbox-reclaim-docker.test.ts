@@ -17,6 +17,7 @@ import { runDocker } from '../src/sandbox/docker.ts'
 import { createSandboxManager, DEFAULT_SANDBOX_OPTIONS } from '../src/sandbox/manager.ts'
 import type { SandboxManager, SandboxState } from '../src/sandbox/types.ts'
 import { userDir } from '../src/storage/files.ts'
+import { ANONYMOUS_USER_ID } from '../src/users/ids.ts'
 import { SANDBOX_PROMPT } from '../src/tools/sandbox.ts'
 import {
   lastToolName,
@@ -253,7 +254,8 @@ before(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), 'chatbot-sandbox-reclaim-'))
   manager = createSandboxManager({
     ...DEFAULT_SANDBOX_OPTIONS,
-    userDir: userDir(dataDir),
+    containerPrefix: `chatbot-sb-${runId}-`,
+    userDir: userDir(dataDir, ANONYMOUS_USER_ID),
     uid,
     gid,
     network,
@@ -269,7 +271,6 @@ before(async () => {
     listen: { host: '127.0.0.1', port: 0 },
     dataDir,
     staticDir: null,
-    auth: null,
     providers: [
       {
         id: 'deepseek',
