@@ -126,6 +126,8 @@ class AppCoordinator(
             if (!status.authRequired || status.loggedIn) {
                 enterReady()
             } else {
+                // 服务器说当前令牌已失效：令牌和缓存都属于上一个人，一起清掉再要求口令。
+                clearTokenAndCacheQuietly()
                 _gate.value = AuthGateState.SetupLogin(
                     initialUrl = baseUrl,
                     needsPassword = true,
@@ -155,6 +157,8 @@ class AppCoordinator(
             enterReady()
             ProbeResult.Ready
         } else {
+            // 同一个服务器上令牌已失效：令牌和缓存一起清掉，离线冷启动不会再进入旧会话。
+            clearTokenAndCacheQuietly()
             ProbeResult.NeedsPassword(normalized)
         }
     }
@@ -170,9 +174,8 @@ class AppCoordinator(
             val response = api.login(password, normalized)
             val token = response.token?.takeIf { it.isNotBlank() }
                 ?: return LoginResult.Error("服务器没有返回登录凭证")
-            if (configStore.current.baseUrl != normalized) {
-                clearCacheQuietly()
-            }
+            // 登录成功可能是换了一个人：上一个人的会话缓存不能带进聊天页。
+            clearCacheQuietly()
             configStore.setServerUrl(normalized)
             configStore.setToken(token, response.expiresAt)
             enterReady()
@@ -201,7 +204,7 @@ class AppCoordinator(
             return
         }
         scope.launch {
-            clearTokenQuietly()
+            clearTokenAndCacheQuietly()
             onSessionReset()
             val baseUrl = configStore.current.baseUrl.orEmpty()
             _gate.value = AuthGateState.SetupLogin(
@@ -254,6 +257,12 @@ class AppCoordinator(
         } catch (e: Exception) {
             // 本地清不掉时仍然让界面回到登录页，下一次成功登录会覆盖令牌。
         }
+    }
+
+    /** 令牌没了，缓存也不能留：否则换人登录后、离线冷启动时会先显示上一个人的会话。 */
+    private suspend fun clearTokenAndCacheQuietly() {
+        clearTokenQuietly()
+        clearCacheQuietly()
     }
 
     private suspend fun clearAllQuietly() {

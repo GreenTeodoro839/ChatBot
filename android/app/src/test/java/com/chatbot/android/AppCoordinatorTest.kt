@@ -366,6 +366,109 @@ class AppCoordinatorTest {
         assertNull(store.current.baseUrl)
     }
 
+    @Test
+    fun `unauthorized clears token and the cached sessions`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("token")
+        val cache = cachedSessions()
+        val api = FakeApi(status = StatusResponse(authRequired = true, loggedIn = true))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            cache = cache,
+        )
+        coordinator.bootstrap()
+        advanceUntilIdle()
+
+        coordinator.handleUnauthorized()
+        advanceUntilIdle()
+
+        assertNull(store.current.token)
+        assertCacheCleared(cache)
+    }
+
+    @Test
+    fun `cold start with an invalid token clears the cached sessions`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("stale-token")
+        val cache = cachedSessions()
+        val api = FakeApi(status = StatusResponse(authRequired = true, loggedIn = false))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            cache = cache,
+        )
+
+        coordinator.bootstrap()
+        advanceUntilIdle()
+
+        assertEquals(
+            AuthGateState.SetupLogin(initialUrl = server, needsPassword = true),
+            coordinator.gate.value,
+        )
+        assertNull(store.current.token)
+        assertCacheCleared(cache)
+    }
+
+    @Test
+    fun `probing the same server with an invalid token clears the cached sessions`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("stale-token")
+        val cache = cachedSessions()
+        val api = FakeApi(status = StatusResponse(authRequired = true, loggedIn = false))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            cache = cache,
+        )
+
+        val result = coordinator.probeServer(server)
+
+        assertEquals(ProbeResult.NeedsPassword(server), result)
+        assertNull(store.current.token)
+        assertCacheCleared(cache)
+    }
+
+    @Test
+    fun `login on the same server clears the previous cached sessions`() = runTest {
+        val store = store()
+        store.setServerUrl(server)
+        store.setToken("old-token")
+        val cache = cachedSessions()
+        val api = FakeApi(loginResponse = LoginTokenResponse("new-token", null))
+        val coordinator = AppCoordinator(
+            configStore = store,
+            api = api,
+            scope = this,
+            cache = cache,
+        )
+
+        val result = coordinator.loginWithPassword(server, "another password")
+
+        assertEquals(LoginResult.Success, result)
+        assertEquals("new-token", store.current.token)
+        assertCacheCleared(cache)
+    }
+
+    private suspend fun cachedSessions(): InMemorySessionCache =
+        InMemorySessionCache().apply {
+            // clear() 会同时丢掉摘要和详情快照，两个都要预先放进去才能证明都清了。
+            replaceSummaries(listOf(SessionSummary("s1", "上一个人", 0, 1)))
+            saveSnapshot("s1", JsonObject(emptyMap()), 1L)
+        }
+
+    private suspend fun assertCacheCleared(cache: InMemorySessionCache) {
+        assertEquals(emptyList<SessionSummary>(), cache.getSummaries())
+        assertNull(cache.getSnapshot("s1"))
+        assertNull(cache.getMostRecentSessionId())
+    }
+
     private fun store(): ServerConfigStore =
         ServerConfigStore(FakePreferencesDataStore(), FakeSecretCipher())
 
