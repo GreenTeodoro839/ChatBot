@@ -142,6 +142,34 @@ test('startup 只停还在运行的容器，重启时不再重复记日志', { s
   assert.deepEqual(logs, [])
 })
 
+test('removeAll 按标签和名字前缀删掉这个管理器的全部容器', { skip }, async () => {
+  const scoped = createSandboxManager({
+    ...options(),
+    label: `${label}-remove-all`,
+    containerPrefix: `${containerPrefix}remove-all-`,
+  })
+  const containerOfScoped = (id: string): string => `${containerPrefix}remove-all-${id}`
+  try {
+    await scoped.ensure('rm-a')
+    await scoped.ensure('rm-b')
+    assert.equal(await inspectRunning(containerOfScoped('rm-a')), true)
+    assert.equal(await inspectRunning(containerOfScoped('rm-b')), true)
+    assert.ok(scoped.removeAll)
+    await scoped.removeAll()
+    assert.equal(await inspectRunning(containerOfScoped('rm-a')), null)
+    assert.equal(await inspectRunning(containerOfScoped('rm-b')), null)
+  } finally {
+    for (const id of ['rm-a', 'rm-b']) {
+      try {
+        await scoped.remove(id)
+      } catch {
+        // 已经删掉了
+      }
+    }
+    scoped.dispose()
+  }
+})
+
 test('exec：流式回调、退出码、stdout 和 stderr 合并', { skip }, async () => {
   const chunks: string[] = []
   const result = await manager.exec(
