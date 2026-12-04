@@ -177,24 +177,49 @@ export const createUserScopes = (options: UserScopesOptions): UserScopes => {
         throw new Error(`创建用户 ${userId} 的沙箱管理器失败：${messageOf(error)}`)
       }
     }
+
+    let sandboxFailure: Error | null = null
     if (sandbox !== null) {
       sandbox.dispose()
       if (sandbox.removeAll !== undefined) {
         try {
           await sandbox.removeAll()
         } catch (error) {
-          throw new Error(`删除用户 ${userId} 的沙箱容器失败：${messageOf(error)}`)
+          // Docker 是可选的：守护进程本身不可用时容器本来也起不来，跳过清理，
+          // 删用户照常成功。镜像缺失或别的 docker 报错仍然算这一步失败。
+          let dockerUnavailable = false
+          try {
+            const availability = await sandbox.availability()
+            dockerUnavailable = !availability.available && availability.reason === 'docker'
+          } catch {
+            dockerUnavailable = true
+          }
+          if (dockerUnavailable) {
+            log(`删除用户 ${userId} 时 Docker 不可用，跳过沙箱容器清理：${messageOf(error)}`)
+          } else {
+            sandboxFailure = new Error(`删除用户 ${userId} 的沙箱容器失败：${messageOf(error)}`)
+          }
         }
       }
     }
 
+    // 不管容器清没清掉，已经删掉的用户都不能再留在 openScopes 里，也不能占着 chat.db；
+    // 否则 30 分钟的自动记忆巡检会一直带着它，库句柄也永远不释放。
+    let closeFailure: Error | null = null
     if (scope !== undefined) {
       try {
         scope.sessions.close()
       } catch (error) {
-        throw new Error(`关闭用户 ${userId} 的会话数据库失败：${messageOf(error)}`)
+        closeFailure = new Error(`关闭用户 ${userId} 的会话数据库失败：${messageOf(error)}`)
       }
       openScopes.delete(userId)
+    }
+
+    if (sandboxFailure !== null) {
+      throw sandboxFailure
+    }
+    if (closeFailure !== null) {
+      throw closeFailure
     }
 
     try {

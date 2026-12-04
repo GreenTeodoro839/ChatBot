@@ -250,6 +250,10 @@ export const createApp = (deps: AppDeps): Hono<AppEnv> => {
   const now = deps.now ?? Date.now
   const limiter = createLoginLimiter({ now })
   const staticRoot = deps.staticRoot === undefined ? startupConfig.staticDir : deps.staticRoot
+  // 用户存储必须和管理后台共用一份；不然这里会另读一次 users.json，新建的用户聊天侧看不到。
+  if (deps.scopes !== undefined && deps.users === undefined) {
+    throw new Error('createApp 提供 scopes 时必须同时提供 users')
+  }
   // 根控制器只用来查 Docker 和镜像；每个用户的沙箱从 scopes 里取。
   const manager = deps.sandbox ?? null
   const users = deps.users ?? createUserStore({ dataDir: startupConfig.dataDir, now })

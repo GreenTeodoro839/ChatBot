@@ -705,3 +705,23 @@ test('没有用户时行为和改动前一致：不登录、共用匿名数据�
 
   await harness.close()
 })
+
+test('createApp 提供 scopes 时必须同时提供 users，不能另建一份只读的用户表', async () => {
+  const dataDir = makeDir()
+  const config: Config = {
+    path: '/tmp/config.yaml',
+    listen: { host: '127.0.0.1', port: 0 },
+    dataDir,
+    staticDir: null,
+    providers: [],
+    search: null,
+    fetch: { provider: 'deepseek' },
+    sandbox: { image: 'chatbot-sandbox:local', pidsLimit: 256, idleMs: 1_800_000 },
+    limits: {},
+  }
+  const registry = await createModelRegistry(config)
+  assert.throws(
+    () => createApp({ config, registry, scopes: {} as UserScopes }),
+    /createApp 提供 scopes 时必须同时提供 users/
+  )
+})

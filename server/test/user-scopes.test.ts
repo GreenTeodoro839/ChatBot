@@ -287,6 +287,74 @@ test('purge 失败时说明是哪一步，别的用户不受影响', async () =>
   assert.equal(existsSync(secondScope.userDir), true)
   secondScope.sessions.save(sessionOf('still-here', '乙照常'))
   assert.equal(secondScope.sessions.get('still-here')?.title, '乙照常')
+  // 失败的用户也不能留在 openScopes 里，库已经关掉
+  assert.deepEqual(
+    scopes.all().map((scope) => scope.id),
+    [second]
+  )
+  assert.throws(() => firstScope.sessions.list(), /not open|closed/i)
+  scopes.closeStores()
+})
+
+test('Docker 不可用时删用户照样成功：跳过容器清理、关库、删目录', async () => {
+  const dataDir = makeDir()
+  const users = createUserStore({ dataDir })
+  const id = await addUser(users, '甲', 'password-a')
+  const logs: string[] = []
+  const scopes = createUserScopes({
+    users,
+    dataDir,
+    createSandbox: (userId) => {
+      const manager = new FakeSandboxManager({
+        userDir: userDir(dataDir, userId),
+        availability: { available: false, reason: 'docker' },
+      })
+      manager.removeAll = async () => {
+        throw new Error('docker: command not found')
+      }
+      return manager
+    },
+    sandboxConfig,
+    log: (message) => logs.push(message),
+  })
+  const scope = scopes.get(id)
+  scope.sessions.save(sessionOf('dockerless', '甲'))
+  await users.remove(id)
+  await scopes.purge(id)
+  assert.deepEqual(scopes.all(), [])
+  assert.throws(() => scope.sessions.list(), /not open|closed/i)
+  assert.equal(existsSync(userDir(dataDir, id)), false)
+  assert.equal(
+    logs.some((line) => line.includes('Docker 不可用')),
+    true
+  )
+  scopes.closeStores()
+})
+
+test('Docker 正常时清容器失败：仍关库、退出 openScopes，报错指名这一步', async () => {
+  const dataDir = makeDir()
+  const users = createUserStore({ dataDir })
+  const id = await addUser(users, '甲', 'password-a')
+  const scopes = createUserScopes({
+    users,
+    dataDir,
+    createSandbox: (userId) => {
+      const manager = new FakeSandboxManager({ userDir: userDir(dataDir, userId) })
+      manager.removeAll = async () => {
+        throw new Error('docker rm 出错')
+      }
+      return manager
+    },
+    sandboxConfig,
+  })
+  const scope = scopes.get(id)
+  scope.sessions.save(sessionOf('kept', '甲'))
+  await users.remove(id)
+  await assert.rejects(scopes.purge(id), /删除用户 u_[0-9a-f]{12} 的沙箱容器失败：docker rm 出错/)
+  assert.deepEqual(scopes.all(), [])
+  assert.throws(() => scope.sessions.list(), /not open|closed/i)
+  // 清理失败时数据目录保留，交给管理员处理
+  assert.equal(existsSync(userDir(dataDir, id)), true)
   scopes.closeStores()
 })
 
