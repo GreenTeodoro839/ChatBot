@@ -6,6 +6,8 @@
 
 2026-11-30 起开源，公开仓库、CI 和沙箱镜像的发布见 [24-open-source.md](24-open-source.md)。
 
+2026-12-04 起支持多用户：登录时填的口令决定是谁，每个用户的数据在 `data/users/<用户id>/`，规则见 [29-multi-user.md](29-multi-user.md)。
+
 ```
 浏览器（chat-demo 前端，改造）
   │ 同源 /api/*：登录、读会话、用户操作、附件、SSE 聊天流、文件下载
@@ -25,12 +27,16 @@
 | 路径                    | 内容                                                         |
 | ----------------------- | ------------------------------------------------------------ |
 | `src/`                  | 前端（React 18.3、zustand、rspack），在 chat-demo 基础上改造 |
+| `admin/`                | 管理后台前端（React 18、rspack），构建到 `dist/admin/`       |
 | `shared/protocol.ts`    | 前后端共用的协议类型，只有类型                               |
 | `shared/session.ts`     | 会话、消息的类型和消息树的操作，前后端共用的纯函数           |
 | `shared/reply.ts`       | 把流式事件合并进回复、拼历史的纯函数，前后端共用             |
+| `shared/users.ts`       | 管理后台登录用户接口的类型                                   |
 | `server/`               | 后端                                                         |
 | `server/src/http/`      | Hono 应用、请求体、静态文件、SSE                             |
-| `server/src/auth.ts`    | 口令登录                                                     |
+| `server/src/auth.ts`    | 会话令牌、Cookie、登录限速                                   |
+| `server/src/users/`     | 登录用户（`users.json`）、每个用户的存储和沙箱               |
+| `server/src/admin/`     | 管理后台的鉴权、配置读写和 HTTP 接口                         |
 | `server/src/providers/` | 把配置里的供应商注册进 pi-ai                                 |
 | `server/src/chat/`      | 系统提示词、上下文构造、流式循环                             |
 | `server/src/tools/`     | 七个工具                                                     |
@@ -48,7 +54,7 @@
 
 ## 配置
 
-`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（登录口令、密钥等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、登录口令、模型供应商列表、搜索和读网页的后端及密钥、沙箱参数、各类上限。
+`server/config.example.yaml` 是模板。`server/config.local.yaml` 放本机的配置（密钥等），不进 git。配置只有一个文件，默认读它，可以用 `--config <路径>` 或环境变量 `CHATBOT_CONFIG` 指定别的文件；配置里的相对路径按配置文件所在的目录解析。内容包括：监听地址和端口、数据目录、模型供应商列表、搜索和读网页的后端及密钥、沙箱参数、各类上限。登录用户不在配置文件里，在管理后台的「安全」页添加；旧配置里的 `auth` 一节会让后端启动失败，见 [29-multi-user.md](29-multi-user.md)。
 
 每个供应商写明协议（pi-ai 的协议 id，例如 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`）、地址、密钥和模型列表。密钥有三种给法，只能写一种：直接写在配置里（`apiKey`）、读文件（`apiKeyFile`）、读环境变量（`apiKeyEnv`），写了不止一种就报错。搜索和读网页的密钥写法相同。2026-11-30 之前只认后两种，直接写会报错。
 

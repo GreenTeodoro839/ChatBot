@@ -20,7 +20,7 @@
 
 - `CHATBOT_LISTEN`、`CHATBOT_DATA_DIR`、`CHATBOT_STATIC_DIR` 一旦设置就覆盖 YAML 同名项；`CHATBOT_SANDBOX_IMAGE` 只作为兜底默认值。
 - 配置文件的选择：没有 `CHATBOT_DATA_DIR` 且存在 `server/config.local.yaml` 时用这份（老的本机开发方式）；否则用 `<dataDir>/config.yaml`。文件存在就读取；不存在就以空配置启动，不报错。
-- 空配置的默认值：没有登录、没有供应商和联网，自动记忆和自动标题关闭，读网页后端为 `deepseek`，沙箱镜像按 `CHATBOT_SANDBOX_IMAGE`，进程上限 1024，闲置 30 分钟。
+- 空配置的默认值：没有登录用户、没有供应商和联网，自动记忆和自动标题关闭，读网页后端为 `deepseek`，沙箱镜像按 `CHATBOT_SANDBOX_IMAGE`，进程上限 1024，闲置 30 分钟。登录用户不在 YAML 里，启动后在「安全」页添加；配置里留着 `auth` 会启动失败，见 [29-multi-user.md](29-multi-user.md)。
 - 零文件启动时日志会打印管理后台地址；没有管理员口令时还会打印「首次访问管理后台请设置管理员密码」。在 `/admin` 保存后写回启动时选中的配置文件；运行中的快照按 [28-admin-panel.md](28-admin-panel.md) 换掉，不用重启。
 - 管理后台口令：`ADMIN_PASSWORD` 非空时优先，否则读 `ADMIN_PASSWORD_FILE`；文件读不到或为空时启动报 `ConfigError`。都没有时等待首次访问 `/admin` 设置，scrypt 哈希存 `<dataDir>/admin.json`（权限 0600）。
 
@@ -65,7 +65,7 @@
 
 ## 检查配置
 
-`pnpm config:check` 走同一个 `loadStartupConfig`：打印配置文件路径和是否存在、环境变量覆盖、监听地址、数据目录、静态目录、登录是否启用、供应商和模型（密钥只显示「已配置 / 未配置」）、搜索和读网页、自动标题和自动记忆、沙箱参数。合法退出 0，`ConfigError` 退出 1；任何情况下不输出密钥和口令。需要指定配置时用 `node server/src/cli/config-check.ts --config <路径>`。
+`pnpm config:check` 走同一个 `loadStartupConfig`：打印配置文件路径和是否存在、环境变量覆盖、监听地址、数据目录、静态目录、登录用户数（从 `users.json` 读，见 [29-multi-user.md](29-multi-user.md)）、供应商和模型（密钥只显示「已配置 / 未配置」）、搜索和读网页、自动标题和自动记忆、沙箱参数。合法退出 0，`ConfigError` 退出 1；任何情况下不输出密钥和口令。需要指定配置时用 `node server/src/cli/config-check.ts --config <路径>`。
 
 ## 验证
 

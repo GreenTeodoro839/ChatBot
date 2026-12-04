@@ -4,7 +4,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A self-hosted chat site for several model providers. The interface comes from DeepSeek's open-source [chat-demo](https://github.com/deepseek-ai/chat-demo); the backend is new: a password to log in, conversations stored on the server, web search, a Docker sandbox per conversation where the model runs code to work with files, and a web admin panel.
+A self-hosted chat site for several model providers. The interface comes from DeepSeek's open-source [chat-demo](https://github.com/deepseek-ai/chat-demo); the backend is new: chat users with a password each, conversations stored on the server, web search, a Docker sandbox per conversation where the model runs code to work with files, and a web admin panel.
 
 > This site is meant for people you trust: the sandbox has network access by default, and nothing defends against prompt injection. Read the [security notes](#security-notes) before exposing it.
 
@@ -15,9 +15,10 @@ A self-hosted chat site for several model providers. The interface comes from De
 - **Web search and page reading**, using chat-demo's search steps, sources panel and citation markers. Search and page reading each have two backends to choose from.
 - **Working with files.** When code has to run (calculating, plotting, handling PDF or Office files, and the like), the model runs commands in a Docker sandbox that belongs to that conversation and processes the uploaded file with Python or Node. Commands and their output are shown in the reply; files it produces can be downloaded, and images it generates are displayed. Small text attachments are read into the context directly, without a sandbox.
 - **Conversations live on the server.** Log in from another device and continue where you left off. Close the browser and the reply in progress still finishes. Each conversation has its own address, `/s/<session id>`.
+- **Several people, separate data.** Add chat users in `/admin` → Security, one password each; the password entered at login decides who you are, and conversations, attachments, memory and sandboxes are kept per user. With no users added, the site needs no login and everyone shares the anonymous data.
 - **Manual memory.** Write a few facts about yourself in Settings; every conversation gets them.
 - **Conversation management.** Edit a question, regenerate, switch between message branches, rename and delete conversations, import and export history.
-- **Admin panel.** `/admin` has its own password and configures providers and models, the chat login, search, automatic titles and memory, limits and the sandbox. Changes apply without a restart.
+- **Admin panel.** `/admin` has its own password and configures providers and models, chat users, search, automatic titles and memory, limits and the sandbox. Changes apply without a restart.
 - **Interface.** Simplified Chinese and English, light and dark themes, mobile layouts, Markdown, syntax highlighting, KaTeX and Mermaid diagrams.
 
 ## How it works
@@ -33,8 +34,8 @@ Backend (Node.js 26 running TypeScript natively, no bundling)
   ├ Web        web_search / web_fetch
   ├ Sandbox    one Docker container per conversation: bash, list_dir, read_file, write_file
   ├ Memory     the entries written in Settings, added to the system prompt of every request
-  ├ Admin      /admin: providers, keys, search and sandbox settings; saves the config and reloads it in place
-  └ Storage    SQLite for conversations, the file system for attachments
+  ├ Admin      /admin: providers, keys, chat users, search and sandbox settings; saves the config and reloads it in place
+  └ Storage    SQLite for conversations (one database per user), the file system for attachments
 ```
 
 Full API keys are used inside the backend process only. The admin panel sees masked previews, and keys are never sent to the browser in full or put into the sandbox.
@@ -55,7 +56,7 @@ cp .env.example .env     # optional: set ADMIN_PASSWORD, HOST_DATA_DIR, PORT, PU
 docker compose up -d
 ```
 
-Open <http://127.0.0.1:8790/admin>. If neither `ADMIN_PASSWORD` nor `ADMIN_PASSWORD_FILE` is set, the first visit asks you to create the admin password. Add at least one model provider and its key, and set a chat login password if you want one; saving applies the configuration immediately. Then open <http://127.0.0.1:8790>. No YAML editing is needed on this route.
+Open <http://127.0.0.1:8790/admin>. If neither `ADMIN_PASSWORD` nor `ADMIN_PASSWORD_FILE` is set, the first visit asks you to create the admin password. Add at least one model provider and its key. If the site needs a login, add chat users under Security; saving applies the configuration immediately. Then open <http://127.0.0.1:8790>. No YAML editing is needed on this route.
 
 - The Compose file uses `ghcr.io/greenteodoro839/chatbot:latest` and restarts the container unless stopped.
 - Data lives in `/data` inside the container. Compose maps it from `HOST_DATA_DIR`, which defaults to `$PWD/data` under `deploy/`; set it to an absolute host path if you want the data elsewhere.
@@ -75,7 +76,7 @@ pnpm sandbox:pull     # fetch the sandbox image, see "Sandbox"
 pnpm start
 ```
 
-Open <http://127.0.0.1:8790/admin> and configure the site there; the file is saved to `server/data/config.yaml` by default. To configure through YAML instead, copy `server/config.example.yaml` to `server/config.local.yaml`, change the login password and add a model provider with its key, then start again. The backend uses that file when it exists. Open <http://127.0.0.1:8790> and log in if you set a chat password.
+Open <http://127.0.0.1:8790/admin> and configure the site there; the file is saved to `server/data/config.yaml` by default. To configure through YAML instead, copy `server/config.example.yaml` to `server/config.local.yaml`, add a model provider with its key, then start again. The backend uses that file when it exists. Chat users are not part of the YAML: add them in `/admin` → Security, and the frontend asks for a password only when at least one user exists.
 
 ## Configuration
 
@@ -95,7 +96,7 @@ Startup settings are separate from the rest of the configuration. The environmen
 - `--config <path>` or `CHATBOT_CONFIG` selects an explicit file; it must exist. In that mode the other startup overrides are not applied (only `CHATBOT_HOST_DATA_DIR` is still read).
 - Otherwise the backend reads `server/config.local.yaml` when it exists and `CHATBOT_DATA_DIR` is unset; if not, it reads `<dataDir>/config.yaml`. If neither exists, it starts with empty defaults and `/admin` writes `<dataDir>/config.yaml` on the first save.
 - Relative paths in the YAML are resolved against the file's own directory.
-- `pnpm config:check` validates the startup configuration and prints a summary without printing keys or passwords; it exits 0 when valid and 1 on a configuration error.
+- `pnpm config:check` validates the startup configuration and prints a summary, including the number of chat users, without printing keys, passwords or hashes; it exits 0 when valid and 1 on a configuration error.
 
 The Docker app image sets `CHATBOT_LISTEN`, `CHATBOT_DATA_DIR` and `CHATBOT_STATIC_DIR` to its container paths, and `CHATBOT_SANDBOX_IMAGE` to the published sandbox image; the defaults above are for a source install.
 
@@ -106,7 +107,6 @@ Every option is described in [`server/config.example.yaml`](server/config.exampl
 | `listen`    | Address and port to listen on                                                                                                                                                                                       |
 | `dataDir`   | Runtime data directory, see [Data and backups](#data-and-backups)                                                                                                                                                   |
 | `staticDir` | Directory with the built frontends. Without it the backend serves no frontend; the template uses `dist/`                                                                                                            |
-| `auth`      | The chat login password: one of `password`, `passwordFile`, `passwordEnv`. Leave the section out for no login                                                                                                       |
 | `providers` | Model providers: API protocol, base URL, key and the list of models                                                                                                                                                 |
 | `search`    | The web search backend and its key. Without it there is no web access                                                                                                                                               |
 | `fetch`     | The page reading backend. Left out, it uses DeepSeek's API with the key of `search`; if `search` does not use a DeepSeek key, give `fetch` its own                                                                  |
@@ -114,6 +114,8 @@ Every option is described in [`server/config.example.yaml`](server/config.exampl
 | `limits`    | Output limit per reply, model calls per turn (32 by default), and how long the upstream may stay silent (10 min)                                                                                                    |
 | `memory`    | Automatic memory distillation: the model and schedule. Left out, automatic distillation is off; manual memory and local history search remain                                                                       |
 | `title`     | Model used for automatic conversation titles. Left out, the title is the first line of the first question; otherwise it is generated once after the first turn, with the temporary title kept on failure or timeout |
+
+Chat users are not in the YAML: add them in `/admin` → Security. An `auth` section left in an old configuration file stops the backend at startup with an error that names it.
 
 A few rules:
 
@@ -128,7 +130,8 @@ The admin panel has its own password, separate from the chat login. Set it with 
 From the panel:
 
 - **Providers and models.** Start from a preset (DeepSeek through its Anthropic or OpenAI-compatible API, Anthropic, OpenAI, Google Gemini, OpenRouter, or a custom provider), add models from pi-ai's built-in catalog, discover models from the upstream `/models` endpoint, and test a model with a small request.
-- **Chat login and web access.** Turn the chat password on or off and choose `password`, `passwordFile` or `passwordEnv`; configure the search and page-reading backends and their keys.
+- **Chat users.** Under Security, add a user with a name and a password; at login the password decides who the user is. The list shows each user's id. Changing a password or deleting a user invalidates that user's sessions; deleting also removes all of that user's data. With no users, the chat needs no login.
+- **Web access.** Configure the search and page-reading backends and their keys.
 - **Automatic titles and memory.** Pick the model for each from the configured providers and adjust the memory schedule.
 - **Limits and sandbox.** Set the output, step and idle limits, the sandbox image and resource caps, and pull the image from the Overview page.
 
@@ -221,7 +224,7 @@ pnpm sandbox:build     # build it yourself, for when you change the Dockerfile o
 
 - **Resource limits.** Memory and CPU are unlimited by default, with at most 1024 processes. To tighten this, set `sandbox.memoryMb`, `sandbox.cpus` and `sandbox.pidsLimit`.
 - **Changing the image.** `sandbox/tools.py` is the tool the backend uses to read and write the workspace; its subcommands and exit codes are a contract between the backend and the image, so changing it means changing the backend too. Add any other packages and tools freely, then run `pnpm sandbox:build`.
-- **Existing containers are not updated.** A container is created only when it does not exist, so after a new image or new resource limits it keeps what it was created with until its conversation is deleted. To apply a change right away, remove the container (named `chatbot-sb-<session id>`); the backend recreates it from the current image on next use, and the files in the workspace stay.
+- **Existing containers are not updated.** A container is created only when it does not exist, so after a new image or new resource limits it keeps what it was created with until its conversation is deleted. To apply a change right away, remove the container (named `chatbot-sb-<user id>-<session id>`, or `chatbot-sb-default-<session id>` when no users are configured); the backend recreates it from the current image on next use, and the files in the workspace stay.
 
 ## Data and backups
 
@@ -229,7 +232,8 @@ pnpm sandbox:build     # build it yourself, for when you change the Dockerfile o
 <data directory>/
   config.yaml            configuration written by /admin when this is the startup file
   admin.json             the admin password hash (scrypt), mode 0600
-  users/default/
+  users.json             chat users: names and scrypt password hashes, mode 0600
+  users/<user id>/
     chat.db              conversations (SQLite)
     files/<file id>/     original attachments
     workspaces/<session>/  sandbox workspace: files/ is writable by the sandbox,
@@ -237,21 +241,21 @@ pnpm sandbox:build     # build it yourself, for when you change the Dockerfile o
     memory/memory.json   memory
 ```
 
-There is a single default user; there are no accounts. When the backend reads `server/config.local.yaml` or a file given with `--config` / `CHATBOT_CONFIG`, `/admin` writes back to that file instead; `admin.json` always stays in the data directory.
+Chat users are added in `/admin` → Security, and the password entered at login decides which `users/<user id>/` is used. With no users configured the site needs no login and everything lives in `users/default/`. When the backend reads `server/config.local.yaml` or a file given with `--config` / `CHATBOT_CONFIG`, `/admin` writes back to that file instead; `admin.json` and `users.json` always stay in the data directory.
 
 The conversation database runs in SQLite's WAL mode, so recent writes may still sit in the `-wal` file next to it, and copying `chat.db` while the backend runs can give you an incomplete copy. There are two ways to back up:
 
 - **Stop the service** and copy the whole data directory. This is the complete backup. If the config file is outside the data directory, copy it too.
-- **Keep it running** and export a consistent `chat.db` with `VACUUM INTO`, then copy `files/`, `memory/` and `workspaces/` as plain files. If someone uploads or deletes an attachment while you copy, that copy may not line up:
+- **Keep it running** and export a consistent `chat.db` with `VACUUM INTO`, then copy `files/`, `memory/` and `workspaces/` as plain files. If someone uploads or deletes an attachment while you copy, that copy may not line up. Run the export once per user:
 
   ```sh
-  sqlite3 <data directory>/users/default/chat.db "VACUUM INTO '/path/to/backup/chat.db'"
+  sqlite3 <data directory>/users/<user id>/chat.db "VACUUM INTO '/path/to/backup/chat.db'"
   ```
 
 ## Security notes
 
-- **Only for people you trust.** There is one shared chat password, and everyone sees the same conversations and memory. The admin panel has a separate password.
-- **Guard `/admin`.** It can change providers, keys, the chat login and the sandbox. Set an admin password (`ADMIN_PASSWORD` or `ADMIN_PASSWORD_FILE`) before exposing the site; otherwise the first visitor chooses it.
+- **Only for people you trust.** Chat users log in with a password, and each user's conversations, attachments, memory and sandboxes are separate; anyone who knows a user's password is that user. The admin panel has a separate password.
+- **Guard `/admin`.** It can change providers, keys, chat users and the sandbox. Set an admin password (`ADMIN_PASSWORD` or `ADMIN_PASSWORD_FILE`) before exposing the site; otherwise the first visitor chooses it.
 - **The sandbox has network access by default.** `pip install` and `curl` work out of the box, and it can reach your LAN. There is no switch for this; add a Docker network rule if you need isolation.
 - **No defense against prompt injection.** Page content can talk the model into running a command it should not. This is a known and accepted risk; the container is the only isolation.
 - **Run the backend as a regular user.** Commands in the sandbox run with the backend's uid, so running it as root gives up that layer.

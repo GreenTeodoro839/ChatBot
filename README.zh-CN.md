@@ -4,7 +4,7 @@
 
 [English](README.md) | 简体中文
 
-自托管的多模型聊天站。界面来自 DeepSeek 开源的 [chat-demo](https://github.com/deepseek-ai/chat-demo)，后端自己写：口令登录，聊天记录存在服务器上，模型能联网搜索，也能在对话专属的 Docker 沙箱里跑代码处理文件，`/admin` 是配置整站的管理后台。
+自托管的多模型聊天站。界面来自 DeepSeek 开源的 [chat-demo](https://github.com/deepseek-ai/chat-demo)，后端自己写：聊天用户各有一个登录口令，聊天记录存在服务器上，模型能联网搜索，也能在对话专属的 Docker 沙箱里跑代码处理文件，`/admin` 是配置整站的管理后台。
 
 > 这个站只给自己信任的人用：沙箱默认联网，也不防提示词注入。上线前请读一遍[安全须知](#安全须知)。
 
@@ -15,9 +15,10 @@
 - **联网搜索和读网页**，沿用 chat-demo 的搜索步骤、来源面板和引用角标。搜索和读网页各有两种后端可选。
 - **文件处理**。需要运行代码时（统计计算、画图、处理 PDF 或 Office 文件这类事），模型在这个对话专属的 Docker 沙箱里跑命令，用 Python 或 Node 处理上传的文件。命令和输出在回答里可见，产出的文件可以下载，生成的图片直接显示。简单的文本附件直接读进上下文，不启动沙箱。
 - **聊天记录存在服务器**。换一台设备登录就能接着聊；关掉浏览器，正在生成的回答照常跑完。每个对话有自己的地址 `/s/<会话 id>`。
+- **多人各用各的**。在 `/admin` 的「安全」页添加聊天用户，每人一个口令；登录时填的口令决定是谁，对话、附件、记忆和沙箱按用户分开。一个用户都没加时不需要登录，所有人共用匿名数据。
 - **手动记忆**。在设置里写几条关于自己的信息，每个对话都会带上。
 - **对话管理**。编辑提问、重新生成、切换消息分支、重命名和删除会话、历史导入导出。
-- **管理后台**。`/admin` 有独立口令，用来配置供应商和模型、聊天登录、联网、自动标题和记忆、各类上限以及沙箱；改完立即生效，不用重启。
+- **管理后台**。`/admin` 有独立口令，用来配置供应商和模型、聊天用户、联网、自动标题和记忆、各类上限以及沙箱；改完立即生效，不用重启。
 - **界面**。简体中文和英文、浅色和深色主题、移动端布局、Markdown、代码高亮、KaTeX 公式和 Mermaid 图表。
 
 ## 工作方式
@@ -32,8 +33,8 @@
   ├ 联网     web_search / web_fetch
   ├ 沙箱     每个对话一个 Docker 容器：bash、list_dir、read_file、write_file
   ├ 记忆     设置里手写的几条，每轮请求时放进系统提示词
-  ├ 管理     /admin：供应商、密钥、联网和沙箱设置；保存配置后在运行中换掉
-  └ 存储     SQLite 存会话，文件系统存附件
+  ├ 管理     /admin：供应商、密钥、聊天用户、联网和沙箱设置；保存配置后在运行中换掉
+  └ 存储     SQLite 按用户存会话，文件系统存附件
 ```
 
 完整的 API 密钥只在后端进程里使用，管理后台只看到掩码；密钥不下发到浏览器，也不进沙箱。
@@ -54,7 +55,7 @@ cp .env.example .env     # 可选：设置 ADMIN_PASSWORD、HOST_DATA_DIR、PORT
 docker compose up -d
 ```
 
-打开 <http://127.0.0.1:8790/admin>。`ADMIN_PASSWORD` 和 `ADMIN_PASSWORD_FILE` 都没设置时，第一次访问会让你创建管理员口令。至少加一个模型供应商和密钥，需要的话再设置聊天登录口令；保存后配置立即生效。然后打开 <http://127.0.0.1:8790>。这条路不需要编辑 YAML。
+打开 <http://127.0.0.1:8790/admin>。`ADMIN_PASSWORD` 和 `ADMIN_PASSWORD_FILE` 都没设置时，第一次访问会让你创建管理员口令。至少加一个模型供应商和密钥；需要登录就在「安全」页添加聊天用户，保存后配置立即生效。然后打开 <http://127.0.0.1:8790>。这条路不需要编辑 YAML。
 
 - Compose 用 `ghcr.io/greenteodoro839/chatbot:latest`，除非手动停止，否则自动重启。
 - 数据在容器里的 `/data`。Compose 从 `HOST_DATA_DIR` 映射，默认是 `deploy/` 下执行时的 `$PWD/data`；想放到别处就写宿主机的绝对路径。
@@ -74,7 +75,7 @@ pnpm sandbox:pull     # 拉取沙箱镜像，见「沙箱」
 pnpm start
 ```
 
-打开 <http://127.0.0.1:8790/admin> 直接配置，配置默认保存到 `server/data/config.yaml`。想用 YAML 配置，也可以把 `server/config.example.yaml` 复制成 `server/config.local.yaml`，改登录口令，至少配一个模型供应商和密钥，再重新启动；有这个文件时后端读它。打开 <http://127.0.0.1:8790>，设了聊天口令就登录。
+打开 <http://127.0.0.1:8790/admin> 直接配置，配置默认保存到 `server/data/config.yaml`。想用 YAML 配置，也可以把 `server/config.example.yaml` 复制成 `server/config.local.yaml`，至少配一个模型供应商和密钥，再重新启动；有这个文件时后端读它。聊天用户不在 YAML 里，启动后在 `/admin` 的「安全」页添加；加过用户后前台才要求登录。
 
 ## 配置
 
@@ -94,7 +95,7 @@ pnpm start
 - `--config <路径>` 或 `CHATBOT_CONFIG` 显式指定配置文件，文件必须存在。这种模式下其他启动覆盖都不生效，只有 `CHATBOT_HOST_DATA_DIR` 仍然读取。
 - 其余情况：没有设置 `CHATBOT_DATA_DIR` 且存在 `server/config.local.yaml` 时读它；否则读 `<dataDir>/config.yaml`。两个都不存在时以空配置启动，第一次在 `/admin` 保存时写入 `<dataDir>/config.yaml`。
 - YAML 里的相对路径按配置文件所在的目录解析。
-- `pnpm config:check` 校验启动配置并打印摘要，不打印密钥和口令；合法退出 0，配置错误退出 1。
+- `pnpm config:check` 校验启动配置并打印摘要，包含登录用户数，不打印密钥、口令和哈希；合法退出 0，配置错误退出 1。
 
 Docker 应用镜像自己设置了 `CHATBOT_LISTEN`、`CHATBOT_DATA_DIR` 和 `CHATBOT_STATIC_DIR` 的容器路径，`CHATBOT_SANDBOX_IMAGE` 指向发布的沙箱镜像；上面这些默认值适用于源码安装。
 
@@ -105,7 +106,6 @@ Docker 应用镜像自己设置了 `CHATBOT_LISTEN`、`CHATBOT_DATA_DIR` 和 `CH
 | `listen`    | 监听地址和端口                                                                                                   |
 | `dataDir`   | 运行数据目录，见[数据与备份](#数据与备份)                                                                        |
 | `staticDir` | 前端构建产物目录。不写时不提供前端，模板里是 `dist/`                                                             |
-| `auth`      | 聊天登录口令，`password`、`passwordFile`、`passwordEnv` 三选一。整节不写表示不需要登录                           |
 | `providers` | 模型供应商：接口协议、地址、密钥和模型列表                                                                       |
 | `search`    | 联网搜索的后端和密钥。不写就不提供联网                                                                           |
 | `fetch`     | 读网页的后端。不写时用 DeepSeek 的接口，密钥沿用 `search` 的；搜索用的不是 DeepSeek 的密钥时，要在这里单独给一个 |
@@ -113,6 +113,8 @@ Docker 应用镜像自己设置了 `CHATBOT_LISTEN`、`CHATBOT_DATA_DIR` 和 `CH
 | `limits`    | 单次回答的输出上限、一轮最多调用多少次模型（默认 32）、上游多久没有输出就中止（默认 10 分钟）                    |
 | `memory`    | 自动记忆蒸馏的模型和调度。不写时关闭自动蒸馏，保留手动记忆和本地历史检索                                         |
 | `title`     | 自动会话标题用的模型。不写时只用首条提问的第一行；写了就在首轮结束后生成一次，失败或超时保留临时标题             |
+
+聊天用户不在 YAML 里，在 `/admin` 的「安全」页添加。旧配置里还留着 `auth` 一节时，后端启动报错并指名这一节。
 
 几点约定：
 
@@ -127,7 +129,8 @@ Docker 应用镜像自己设置了 `CHATBOT_LISTEN`、`CHATBOT_DATA_DIR` 和 `CH
 后台能做的事：
 
 - **供应商和模型**。从预设开始（DeepSeek 的 Anthropic 或 OpenAI 兼容接口、Anthropic、OpenAI、Google Gemini、OpenRouter、自定义），从 pi-ai 内置目录添加模型，从上游的 `/models` 发现模型，还能对单个模型发一个小请求测试连接。
-- **聊天登录和联网**。开关聊天口令，在 `password`、`passwordFile`、`passwordEnv` 之间选；配置搜索和读网页的后端及密钥。
+- **聊天用户**。在「安全」页添加用户，填名称和口令；登录时填的口令决定是谁。列表里显示每个用户的 id。改口令或删除用户会让这个用户已登录的设备失效，删除还会删掉这个用户的全部数据。没有用户时前台不需要登录。
+- **联网**。配置搜索和读网页的后端及密钥。
 - **自动标题和记忆**。从已配置的模型里各选一个，并调整记忆的调度。
 - **上限和沙箱**。设置输出、步数和空闲上限，设置沙箱镜像与资源上限，并在概览页拉取镜像。
 
@@ -219,7 +222,7 @@ pnpm sandbox:build     # 自己构建，适合改了 Dockerfile 或 tools.py 的
 
 - **资源上限**。默认不限内存和 CPU，进程数上限 1024。要收紧时在配置里写 `sandbox.memoryMb`、`sandbox.cpus` 和 `sandbox.pidsLimit`。
 - **改镜像**。`sandbox/tools.py` 是后端读写工作区用的工具，它的子命令和退出码是后端和镜像之间的约定，改它要连后端一起改。其余的包和工具随便加，加完 `pnpm sandbox:build`。
-- **已有容器不会自动更新**。容器只在不存在时才创建，换了镜像或者改了资源上限，已有的容器还是创建时的样子，直到它的对话被删除。要马上生效，就删掉对应的容器（名字是 `chatbot-sb-<会话 id>`），下次用到时后端按新的镜像重建，工作区里的文件不受影响。
+- **已有容器不会自动更新**。容器只在不存在时才创建，换了镜像或者改了资源上限，已有的容器还是创建时的样子，直到它的对话被删除。要马上生效，就删掉对应的容器（名字是 `chatbot-sb-<用户 id>-<会话 id>`，没有登录用户时是 `chatbot-sb-default-<会话 id>`），下次用到时后端按新的镜像重建，工作区里的文件不受影响。
 
 ## 数据与备份
 
@@ -227,28 +230,29 @@ pnpm sandbox:build     # 自己构建，适合改了 Dockerfile 或 tools.py 的
 <数据目录>/
   config.yaml            启动文件是它时，/admin 保存的配置
   admin.json             管理员口令的 scrypt 哈希，权限 0600
-  users/default/
+  users.json             登录用户：名称和 scrypt 口令哈希，权限 0600
+  users/<用户 id>/
     chat.db                会话（SQLite）
     files/<文件 id>/       附件原件
     workspaces/<会话 id>/  沙箱工作区：files/ 沙箱可写，uploads/ 是上传的文件，只读
     memory/memory.json     记忆
 ```
 
-现在只有一个默认用户，没有账号体系。后端读的是 `server/config.local.yaml` 或用 `--config` / `CHATBOT_CONFIG` 指定的文件时，`/admin` 会写回那份文件；`admin.json` 始终在数据目录里。
+登录用户在 `/admin` 的「安全」页添加，登录时填的口令决定用哪个 `users/<用户 id>/`。一个用户都没有时不需要登录，数据都放在 `users/default/`。后端读的是 `server/config.local.yaml` 或用 `--config` / `CHATBOT_CONFIG` 指定的文件时，`/admin` 会写回那份文件；`admin.json` 和 `users.json` 始终在数据目录里。
 
 会话库用的是 SQLite 的 WAL 模式，刚写入的数据可能还在旁边的 `-wal` 文件里，所以运行中直接拷 `chat.db` 拿到的可能是不完整的副本。备份有两种做法：
 
 - **停服务**，拷走整个数据目录。这是完整的备份。配置文件在数据目录以外时，也把它一起拷走。
-- **不停服务**，用 `VACUUM INTO` 导出一份一致的 `chat.db`，再把 `files/`、`memory/` 和 `workspaces/` 直接拷走。它们是普通文件，拷贝期间有人上传或删除附件的话，副本可能对不上：
+- **不停服务**，用 `VACUUM INTO` 导出一份一致的 `chat.db`，再把 `files/`、`memory/` 和 `workspaces/` 直接拷走。它们是普通文件，拷贝期间有人上传或删除附件的话，副本可能对不上。每个用户各导一份：
 
   ```sh
-  sqlite3 <数据目录>/users/default/chat.db "VACUUM INTO '/备份路径/chat.db'"
+  sqlite3 <数据目录>/users/<用户 id>/chat.db "VACUUM INTO '/备份路径/chat.db'"
   ```
 
 ## 安全须知
 
-- **只给信任的人用。** 聊天只有一个共享口令，所有人看到的是同一份对话和记忆。管理后台另有独立口令。
-- **看住 `/admin`。** 后台能改供应商、密钥、聊天登录和沙箱。对外之前先设好管理员口令（`ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_FILE`），否则第一个访问的人会设定它。
+- **只给信任的人用。** 登录用户靠口令区分，每个用户的对话、附件、记忆和沙箱互相分开；知道某个用户口令的人就是这个用户。管理后台另有独立口令。
+- **看住 `/admin`。** 后台能改供应商、密钥、聊天用户和沙箱。对外之前先设好管理员口令（`ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_FILE`），否则第一个访问的人会设定它。
 - **沙箱默认联网**，`pip install`、`curl` 开箱能用，也能访问你所在的局域网。没有联网开关；需要隔离时自己加一条 Docker 网络规则。
 - **不防提示词注入。** 网页内容可能诱导模型跑出不该跑的命令，这是已知并接受的风险，隔离只靠容器。
 - **用普通用户运行后端。** 沙箱里的命令以后端进程的 uid 执行，用 root 运行就失去了这一层。

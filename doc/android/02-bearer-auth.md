@@ -2,9 +2,11 @@
 
 现有后端使用无状态签名 Cookie（`chatbot_session`，30 天有效，见 `server/src/auth.ts`）。为方便 Android 原生客户端统一管理登录态、SSE 长连接、Coil 图片加载和离线/多站切换，在**完全保持 Web Cookie 行为不变**的前提下，为后端补齐 `Authorization: Bearer <token>` 支持。
 
+2026-12-04 多用户合并后：令牌是四段 `用户id.过期时间.随机串.签名`，第一段的用户 id 决定用哪个用户的密钥（由口令哈希派生），App 仍然把它当成不透明字符串；`<dataDir>/users.json` 取代了 `config.auth`，改口令或删除用户只让这个用户的令牌失效，见 [../plan/29-multi-user.md](../plan/29-multi-user.md)。`AppCoordinator` 在 401、冷启动或重新探测时发现令牌已失效、登录成功这三种情况下清掉 Room 会话缓存。
+
 ## 设计原则
 
-- **复用同一套令牌算法**：继续用 `createSessionToken` / `verifySessionToken`（`过期时间戳.随机串.HMAC-SHA256`），无状态，后端重启后手机端仍保持登录，不新增数据库表或配置项。
+- **复用同一套令牌算法**：继续用 `createSessionToken` / `verifySessionToken`，无状态，后端重启后手机端仍保持登录，不新增数据库表或配置项。2026-12-04 起令牌是四段，带用户 id，见上面的说明。
 - **零破坏 Web 兼容**：浏览器侧不改一行代码；现有 `POST /api/auth/login`、`GET /api/status` 和全部测试行为逐字节保持一致。
 - **校验优先级清晰**：请求同时携带两种凭据时优先读 `Authorization: Bearer`，没有再回退读 Cookie。
 
@@ -21,8 +23,8 @@
     readBearerToken(c.req.header('authorization')) ??
     readCookie(c.req.header('cookie'), SESSION_COOKIE)
   ```
-- 校验逻辑完全沿用 `verifySessionToken(token, config.auth.password, now())`。
-- 没配登录口令时（`config.auth === null`），所有接口照旧放行，`GET /api/status` 返回 `{ authRequired: false, loggedIn: true }`。
+- 校验逻辑沿用 `verifySessionToken`；2026-12-04 起密钥按令牌第一段的用户 id 从 `users.json` 派生，见上面的说明。
+- 没有登录用户时（`users.json` 为空或不存在），所有接口照旧放行，`GET /api/status` 返回 `{ authRequired: false, loggedIn: true }`。
 
 ### 2. 登录接口（`POST /api/auth/login`）
 

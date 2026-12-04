@@ -2,7 +2,7 @@
 
 目标：上传附件后，模型能在对话专属的沙箱里跑命令处理文件。命令和输出在界面里可见，产出的文件可以下载。
 
-本文里的 docker 命令 2026-11-29 已在真实的 Docker（29.9.3）上逐条验证过，写的是验证后的样子，和最初的设计有出入的地方见文末的「实现后记」。下文的 `<数据目录>` 指 `data/users/<用户id>`，现在只有 `default` 一个用户。
+本文里的 docker 命令 2026-11-29 已在真实的 Docker（29.9.3）上逐条验证过，写的是验证后的样子，和最初的设计有出入的地方见文末的「实现后记」。下文的 `<数据目录>` 指 `data/users/<用户id>`；2026-12-04 起按登录用户分目录，没有用户时用 `default`，见 [29-multi-user.md](29-multi-user.md)。
 
 ## 沙箱镜像
 
@@ -32,10 +32,10 @@
 
 ## 容器
 
-每个对话一个容器，名字是 `chatbot-sb-<会话id>`，标签 `chatbot.sandbox=1`。提示模式下第一次用到沙箱工具（含 `create_sandbox`）时才启动；完整模式下容器本来就在运行，每轮调模型之前先确认一次并同步附件。
+每个对话一个容器，标签 `chatbot.sandbox=1`。2026-12-04 起名字是 `chatbot-sb-<用户id>-<会话id>`，没有用户时是 `chatbot-sb-default-<会话id>`，见 [29-multi-user.md](29-multi-user.md)；下面的命令跟着换了名字，其余仍是 2026-11-29 验证时的写法。提示模式下第一次用到沙箱工具（含 `create_sandbox`）时才启动；完整模式下容器本来就在运行，每轮调模型之前先确认一次并同步附件。
 
 ```
-docker run -d --init --name chatbot-sb-<会话id>
+docker run -d --init --name chatbot-sb-<用户id>-<会话id>
   --label chatbot.sandbox=1
   --cap-drop ALL --security-opt no-new-privileges
   --pids-limit 1024
