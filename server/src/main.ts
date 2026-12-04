@@ -242,6 +242,7 @@ const start = async (): Promise<void> => {
   const app = createApp({
     runtime,
     scopes,
+    users,
     sandbox: rootSandbox,
     ...(sandboxAvailability === undefined ? {} : { sandboxAvailability }),
     logger,
