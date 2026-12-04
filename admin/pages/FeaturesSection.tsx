@@ -5,7 +5,6 @@ import { fetchInheritsSearch, liveModelOptions } from '../draft.js'
 import { useAdminI18n } from '../i18n.js'
 import type {
   AdminConfigDraft,
-  AuthDraft,
   CatalogResponse,
   FetchDraft,
   MemoryDraft,
@@ -47,8 +46,6 @@ export const FeaturesSection = ({ draft, catalog, onChange }: FeaturesSectionPro
   const options = liveModelOptions(draft, catalog)
   const inherited = fetchInheritsSearch(draft)
 
-  const patchAuth = (values: Partial<AuthDraft>): void =>
-    onChange({ ...draft, auth: { ...draft.auth, ...values } })
   const patchSearch = (values: Partial<SearchDraft>): void =>
     onChange({ ...draft, search: { ...draft.search, ...values } })
   const patchFetch = (values: Partial<FetchDraft>): void =>
@@ -66,30 +63,6 @@ export const FeaturesSection = ({ draft, catalog, onChange }: FeaturesSectionPro
           <p className="page-subtitle">{t('features.subtitle')}</p>
         </div>
       </div>
-
-      <article className="card">
-        <div className="card-header">
-          <h2>{t('features.authTitle')}</h2>
-          <Toggle
-            id="auth-enabled"
-            checked={draft.auth.enabled}
-            label={t('features.authEnable')}
-            onChange={(checked) => patchAuth({ enabled: checked })}
-          />
-        </div>
-        <div className="card-body">
-          <p className="field-hint">{t('features.authNote')}</p>
-          <fieldset className="feature-fields" disabled={!draft.auth.enabled}>
-            <SecretField
-              id="auth-password"
-              label={t('features.authPassword')}
-              view={draft.auth.password}
-              value={draft.auth.passwordInput}
-              onChange={(value) => patchAuth({ passwordInput: value })}
-            />
-          </fieldset>
-        </div>
-      </article>
 
       <article className="card">
         <div className="card-header">

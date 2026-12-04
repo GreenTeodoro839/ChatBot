@@ -1,6 +1,5 @@
 import type { AdminTranslate } from './i18n.js'
 import type {
-  AdminAuthInput,
   AdminConfigDto,
   AdminConfigDraft,
   AdminConfigUpdateInput,
@@ -60,10 +59,6 @@ const modelDraftFromDto = (
 })
 
 export const createDraft = (config: AdminConfigDto): AdminConfigDraft => ({
-  auth: {
-    enabled: config.auth.enabled,
-    password: config.auth.password,
-  },
   providers: config.providers.map((provider) => ({
     key: nextKey('p'),
     previousId: provider.id,
@@ -331,12 +326,6 @@ export const providerTestInput = (
 }
 
 export const draftToUpdateInput = (draft: AdminConfigDraft): AdminConfigUpdateInput => {
-  const auth: AdminAuthInput = { enabled: draft.auth.enabled }
-  const authSecret = normalizeSecretInput(draft.auth.passwordInput)
-  if (authSecret !== undefined) {
-    auth.password = authSecret
-  }
-
   const search: AdminSearchInput = {
     enabled: draft.search.enabled,
     provider: draft.search.provider,
@@ -365,7 +354,6 @@ export const draftToUpdateInput = (draft: AdminConfigDraft): AdminConfigUpdateIn
   }
 
   return {
-    auth: draft.auth.enabled ? auth : null,
     providers: draft.providers.map(providerInputOf),
     search: draft.search.enabled ? search : null,
     fetch: fetchInput,
@@ -482,13 +470,6 @@ export const collectDraftErrors = (draft: AdminConfigDraft, t: AdminTranslate): 
       }
     })
   })
-
-  if (draft.auth.enabled) {
-    const hasSecret = draft.auth.password.configured || providesSecret(draft.auth.passwordInput)
-    if (!hasSecret) {
-      errors.push(t('error.authPasswordRequired'))
-    }
-  }
 
   if (draft.search.enabled) {
     requireText(

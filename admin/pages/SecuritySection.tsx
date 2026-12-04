@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { AdminApiError, adminApi } from '../api.js'
+import { UsersCard } from '../components/UsersCard.js'
 import { useAdminI18n } from '../i18n.js'
 import type { AdminStatus } from '../types.js'
 import { messageOf } from '../utils.js'
@@ -79,6 +80,8 @@ export const SecuritySection = ({ status, onLoggedOut, onToast }: SecuritySectio
           <p className="page-subtitle">{t('security.subtitle')}</p>
         </div>
       </div>
+
+      <UsersCard onToast={onToast} />
 
       <article className="card">
         <div className="card-header">

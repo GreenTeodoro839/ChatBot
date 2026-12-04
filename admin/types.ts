@@ -121,7 +121,6 @@ export type AdminLimitsDto = {
 }
 
 export type AdminConfigDto = {
-  auth: { enabled: boolean; password: SecretView }
   providers: AdminProviderDto[]
   search: AdminSearchDto
   fetch: AdminFetchDto
@@ -185,11 +184,6 @@ export type AdminProviderInput = {
   previousId?: string
 }
 
-export type AdminAuthInput = {
-  enabled: boolean
-  password?: SecretInput
-}
-
 export type AdminSearchInput = {
   enabled: boolean
   provider: SearchProviderKind
@@ -211,7 +205,6 @@ export type AdminTitleInput = AdminTitleDto
 export type AdminLimitsInput = AdminLimitsDto
 
 export type AdminConfigUpdateInput = {
-  auth?: AdminAuthInput | null
   providers: AdminProviderInput[]
   search?: AdminSearchInput | null
   fetch?: AdminFetchInput | null
@@ -332,12 +325,6 @@ export type ProviderDraft = {
   models: ModelDraft[]
 }
 
-export type AuthDraft = {
-  enabled: boolean
-  password: SecretView
-  passwordInput?: SecretInput
-}
-
 export type SearchDraft = {
   enabled: boolean
   provider: SearchProviderKind
@@ -362,7 +349,6 @@ export type TitleDraft = AdminTitleDto
 export type LimitsDraft = AdminLimitsDto
 
 export type AdminConfigDraft = {
-  auth: AuthDraft
   providers: ProviderDraft[]
   search: SearchDraft
   fetch: FetchDraft

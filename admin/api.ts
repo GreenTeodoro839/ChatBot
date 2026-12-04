@@ -1,3 +1,9 @@
+import type {
+  AddUserRequest,
+  RenameUserRequest,
+  SetUserPasswordRequest,
+  UsersResponse,
+} from '../shared/users.js'
 import { isRecord, messageOf } from './utils.js'
 import type {
   AdminConfigResponse,
@@ -24,7 +30,7 @@ export class AdminApiError extends Error {
 }
 
 type RequestOptions = {
-  method?: 'GET' | 'POST' | 'PUT'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
 }
 
@@ -125,4 +131,24 @@ export const adminApi = {
       method: 'POST',
       ...(image === undefined ? {} : { body: { image } }),
     }),
+
+  getUsers: (): Promise<UsersResponse> => request<UsersResponse>('/admin/api/users'),
+
+  addUser: (input: AddUserRequest): Promise<UsersResponse> =>
+    request<UsersResponse>('/admin/api/users', { method: 'POST', body: input }),
+
+  renameUser: (id: string, input: RenameUserRequest): Promise<UsersResponse> =>
+    request<UsersResponse>(`/admin/api/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: input,
+    }),
+
+  setUserPassword: (id: string, input: SetUserPasswordRequest): Promise<UsersResponse> =>
+    request<UsersResponse>(`/admin/api/users/${encodeURIComponent(id)}/password`, {
+      method: 'PUT',
+      body: input,
+    }),
+
+  deleteUser: (id: string): Promise<UsersResponse> =>
+    request<UsersResponse>(`/admin/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
