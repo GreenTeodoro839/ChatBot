@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { LoginRequest, StatusResponse } from '../../shared/protocol.js'
 import { postJson, request, setUnauthorizedHandler } from './api/client.js'
+import { resetChatForSignOut } from './chat/store.js'
 
 /** unknown 阶段由 App 展示加载状态，不在 status 里区分 */
 type AuthState = {
@@ -61,11 +62,14 @@ export const login = async (password: string): Promise<void> => {
 /** 退出后由 App 切回登录页；请求失败时保留当前登录状态，让用户重试。 */
 export const logout = async (): Promise<void> => {
   await request('/api/auth/logout', { method: 'POST' })
+  // 下一次登录可能是另一个人：上一个人的会话、草稿和地址都不能留着。
+  resetChatForSignOut()
   useAuth.setState({ loggedIn: false })
 }
 
 /** Cookie 过期或口令被换掉时，后续任意接口的 401 都会切回登录页。 */
 const markSignedOut = () => {
+  resetChatForSignOut()
   useAuth.setState({ authRequired: true, loggedIn: false })
 }
 

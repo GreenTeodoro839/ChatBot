@@ -108,6 +108,12 @@ let importId: string | null = null
 /** 已暂存会话里附件 id 到文件名的对应，暂存附件上传时查。 */
 const stagedNames = new Map<string, string>()
 
+/** 退出登录时丢弃进行中的导入，下一个人不会接着上一个人的暂存往下写。 */
+export const resetImportState = () => {
+  importId = null
+  stagedNames.clear()
+}
+
 const requireImport = (): string => {
   if (!importId) {
     throw new Error('No active history import')

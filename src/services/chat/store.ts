@@ -16,6 +16,7 @@ import {
 } from '../capabilities.js'
 import { useSettings } from '../settings.js'
 import { showToast } from '../../components/base/toastState.js'
+import { closeSettings } from '../../components/settings/settingsDialogState.js'
 import {
   appendBranch,
   getVisibleMessages,
@@ -85,7 +86,9 @@ type ActiveStream = {
 }
 
 const sessionAccess = new Map<string, number>()
-const deletingSessions = new Set<string>()
+/** 正在删除的会话及这次删除的标记；退出登录后下一个人可能用同一个 id 开始新的删除。 */
+const deletingSessions = new Map<string, number>()
+let deletionSequence = 0
 const deletionTasks = new Set<Promise<boolean>>()
 /** 每个会话同一时间只有一个观看中的流；一份 AbortController 覆盖断线重连。 */
 const activeStreams = new Map<string, ActiveStream>()
@@ -201,6 +204,39 @@ const dropSession = (sessionId: string) => {
   }
 }
 
+/**
+ * 退出登录或登录态失效时清空上一个人的本地状态：中止观看中的流、丢掉会话列表和
+ * 详情、草稿及其上传、进行中的导入，把地址退回 `/`。设备设置和模型列表不属于账号，保留。
+ * 异步读取带回的结果靠 historyEpoch 判断是否已经换了人，换人后一律不再写 store。
+ */
+export const resetChatForSignOut = () => {
+  for (const controller of Object.values(get().streaming)) {
+    controller.abort()
+  }
+  historyEpoch += 1
+  initTask = undefined
+  sessionLoads.clear()
+  sessionAccess.clear()
+  deletingSessions.clear()
+  deletionTasks.clear()
+  activeStreams.clear()
+  autoTitleLocked.clear()
+  set({
+    ready: false,
+    initError: false,
+    importingHistory: false,
+    sessions: [],
+    sessionCache: {},
+    sessionLoadErrors: {},
+    activeId: null,
+    streaming: {},
+  })
+  clearAllDrafts()
+  db.resetImportState()
+  closeSettings()
+  replaceSessionAddress(null)
+}
+
 /** 服务器上的摘要为准，但保留正在生成的本地会话（新会话可能刚建好还没到服务器）。 */
 const mergeSummaries = (server: SessionSummary[], state: ChatState): SessionSummary[] => {
   const ids = new Set(server.map((session) => session.id))
@@ -215,6 +251,7 @@ const refreshSessionSummaries = async () => {
   try {
     const summaries = await db.loadSessionSummaries()
     if (epoch === historyEpoch) {
+      // 读取期间退出登录：这份列表属于上一个人，不能写回来。
       set((state) => ({ sessions: mergeSummaries(summaries, state) }))
     }
   } catch (error) {
@@ -237,6 +274,7 @@ const refreshSession = async (sessionId: string): Promise<Session | null | undef
     return undefined
   }
   if (epoch !== historyEpoch) {
+    // 读取期间退出登录：这份会话属于上一个人，丢掉。
     return undefined
   }
   if (!loaded) {
@@ -375,6 +413,8 @@ const followTurn = async (
   command?: ChatCommand,
   onRejected?: RejectHandler
 ): Promise<void> => {
+  /** 开流时属于哪一位用户；退出登录会把它加一，之后这一轮的收尾不能再写 store。 */
+  const epoch = historyEpoch
   const controller = new AbortController()
   const stream: ActiveStream = { stopping: false, stopFailed: false }
   if (command !== undefined) {
@@ -399,7 +439,9 @@ const followTurn = async (
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
-    updateReply(sessionId, reply)
+    if (epoch === historyEpoch) {
+      updateReply(sessionId, reply)
+    }
   }
   const schedule = () => {
     frame ||= requestAnimationFrame(flush)
@@ -409,12 +451,18 @@ const followTurn = async (
     blockIndexes = new Map()
     cancelAnimationFrame(frame)
     frame = 0
-    updateReply(sessionId, reply)
+    if (epoch === historyEpoch) {
+      updateReply(sessionId, reply)
+    }
   }
 
   const consume = async (events: AsyncIterable<ChatEvent>): Promise<'finished' | 'cut'> => {
     autoTitle = null
     for await (const event of events) {
+      if (epoch !== historyEpoch) {
+        // 退出登录后才到的事件不能再写 store：两个人可能有相同的会话 id。
+        return 'cut'
+      }
       if (event.type === 'start') {
         started = true
         everStarted = true
@@ -513,56 +561,60 @@ const followTurn = async (
     }
   } finally {
     cancelAnimationFrame(frame)
-    if (outcome === 'rejected') {
-      if (!controller.signal.aborted) {
-        onRejected?.()
-      }
-    } else if (outcome === 'aborted') {
-      updateReply(sessionId, settleReply(reply, 'stopped', Date.now()))
-    } else {
-      // 流结束以后以服务器上的会话为准。
-      // refreshSession 在 404 时会 dropSession 并中止控制器，先记下此刻是不是用户中止的。
-      const wasAborted = controller.signal.aborted
-      const loaded = await refreshSession(sessionId)
-      // 操作刚开始就被切断、所有连接都没收到 start，重读后又找不到那条占位回复：
-      // 后端没有受理这次操作，撤掉本地改动并给出提示。
-      const replyId = command?.replyId
-      const unapplied =
-        replyId !== undefined &&
-        !everStarted &&
-        (outcome === 'missing' || outcome === 'cut') &&
-        !stream.stopping &&
-        !wasAborted
-      if (
-        unapplied &&
-        (loaded === null ||
-          (loaded !== undefined && !loaded.messages.some((message) => message.id === replyId)))
-      ) {
-        onRejected?.()
-      } else if (!loaded && getSession(sessionId)) {
-        if (terminal === 'error') {
-          // consume 已经写入了错误类型和文案，重读失败时保留它。
-          updateReply(sessionId, reply)
-        } else if (outcome === 'finished') {
-          updateReply(sessionId, settleReply(reply, 'done', Date.now()))
-        } else if (stream.stopping) {
-          updateReply(sessionId, settleReply(reply, 'stopped', Date.now()))
-        } else {
-          updateReply(
-            sessionId,
-            settleReply(reply, 'error', Date.now(), {
-              kind: 'disconnected',
-              message: 'The stream ended before the turn finished',
-            })
-          )
+    // 退出登录后才收尾的这一轮不能再写 store：两个人可能有相同的会话 id。
+    if (epoch === historyEpoch) {
+      if (outcome === 'rejected') {
+        if (!controller.signal.aborted) {
+          onRejected?.()
+        }
+      } else if (outcome === 'aborted') {
+        updateReply(sessionId, settleReply(reply, 'stopped', Date.now()))
+      } else {
+        // 流结束以后以服务器上的会话为准。
+        // refreshSession 在 404 时会 dropSession 并中止控制器，先记下此刻是不是用户中止的。
+        const wasAborted = controller.signal.aborted
+        const loaded = await refreshSession(sessionId)
+        // 操作刚开始就被切断、所有连接都没收到 start，重读后又找不到那条占位回复：
+        // 后端没有受理这次操作，撤掉本地改动并给出提示。
+        const replyId = command?.replyId
+        const unapplied =
+          replyId !== undefined &&
+          !everStarted &&
+          (outcome === 'missing' || outcome === 'cut') &&
+          !stream.stopping &&
+          !wasAborted
+        if (
+          unapplied &&
+          (loaded === null ||
+            (loaded !== undefined && !loaded.messages.some((message) => message.id === replyId)))
+        ) {
+          onRejected?.()
+        } else if (!loaded && getSession(sessionId)) {
+          if (terminal === 'error') {
+            // consume 已经写入了错误类型和文案，重读失败时保留它。
+            updateReply(sessionId, reply)
+          } else if (outcome === 'finished') {
+            updateReply(sessionId, settleReply(reply, 'done', Date.now()))
+          } else if (stream.stopping) {
+            updateReply(sessionId, settleReply(reply, 'stopped', Date.now()))
+          } else {
+            updateReply(
+              sessionId,
+              settleReply(reply, 'error', Date.now(), {
+                kind: 'disconnected',
+                message: 'The stream ended before the turn finished',
+              })
+            )
+          }
         }
       }
     }
+    // 只摘掉自己登记的那一条；退出登录后下一个人可能已经用同一个会话 id 开了新流。
     if (activeStreams.get(sessionId) === stream) {
       activeStreams.delete(sessionId)
+      set((state) => ({ streaming: omitKey(state.streaming, sessionId) }))
+      trimSessionCache()
     }
-    set((state) => ({ streaming: omitKey(state.streaming, sessionId) }))
-    trimSessionCache()
   }
 }
 
@@ -638,6 +690,7 @@ export const initChat = (): Promise<void> => {
     try {
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
+        // 读取期间退出登录：不能把上一个人的列表标成就绪。
         set({ ready: true, sessions: sortSessions(summaries) })
       }
     } catch (error) {
@@ -671,6 +724,7 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
     try {
       const stored = await db.loadSession(id)
       if (epoch !== historyEpoch || sessionLoads.get(id) !== load) {
+        // 读取期间退出登录（或已换了读取）：不能把上一个人的会话塞进缓存。
         return
       }
       const summary = get().sessions.find((session) => session.id === id)
@@ -708,23 +762,49 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     throw new Error('History replacement is already in progress')
   }
   set({ importingHistory: true })
+  // 开始时属于哪一位用户；中途退出登录就放弃这次替换，结果不能交给下一个人。
+  let epoch = historyEpoch
   try {
     for (const sessionId of Object.keys(get().streaming)) {
       await haltTurn(sessionId)
     }
+    if (epoch !== historyEpoch) {
+      // 停止生成期间退出登录：这次导入不再继续。
+      return 0
+    }
     // 已开始的单条删除先同步到内存，避免本次替换失败后列表残留已被删除的记录。
     await Promise.all(deletionTasks)
+    if (epoch !== historyEpoch) {
+      return 0
+    }
     historyEpoch += 1
     initTask = undefined
     sessionLoads.clear()
+    epoch = historyEpoch
     await waitForIdle()
+    if (epoch !== historyEpoch) {
+      return 0
+    }
     await db.clearStaging()
+    if (epoch !== historyEpoch) {
+      return 0
+    }
     let summaries: SessionSummary[]
     try {
       await write()
+      if (epoch !== historyEpoch) {
+        // 写入暂存期间退出登录：不提交，也不展示上一个人的导入结果。
+        return 0
+      }
       summaries = await db.commitStaging()
+      if (epoch !== historyEpoch) {
+        return 0
+      }
     } catch (error) {
-      await db.clearStaging().catch(db.reportStorageError('clear unfinished history replacement'))
+      // 已经换了人就不要再用旧身份开一次暂存。
+      if (epoch === historyEpoch) {
+        await db.clearStaging().catch(db.reportStorageError('clear unfinished history replacement'))
+      }
       throw error
     }
     sessionAccess.clear()
@@ -744,13 +824,16 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     }
     return summaries.length
   } finally {
-    set({ importingHistory: false })
-    const { activeId, ready } = get()
-    // 替换失败时恢复被取消的详情读取，原有记录继续可用。
-    if (activeId !== null) {
-      void ensureSessionLoaded(activeId)
-    } else if (!ready) {
-      void initChat()
+    // 退出登录时 resetChatForSignOut 已经解锁并清空状态，这里不能再碰下一个人的状态。
+    if (epoch === historyEpoch) {
+      set({ importingHistory: false })
+      const { activeId, ready } = get()
+      // 替换失败时恢复被取消的详情读取，原有记录继续可用。
+      if (activeId !== null) {
+        void ensureSessionLoaded(activeId)
+      } else if (!ready) {
+        void initChat()
+      }
     }
   }
 }
@@ -830,7 +913,12 @@ export const renameSession = (id: string, title: string) => {
       sessions: state.sessions.map((item) => (item.id === id ? { ...item, title } : item)),
     }))
   }
+  const epoch = historyEpoch
   void db.renameSession(id, title).catch((error: unknown) => {
+    if (epoch !== historyEpoch) {
+      // 改名失败回来时已经退出登录：不能改写下一个人同名会话的标题。
+      return
+    }
     const current = getSession(id)
     if (current && current.title === title) {
       updateSession(id, (item) => ({ ...item, title: previousTitle }))
@@ -860,16 +948,19 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     return false
   }
   const epoch = historyEpoch
-  deletingSessions.add(id)
+  const token = ++deletionSequence
+  deletingSessions.set(id, token)
   try {
     // 先断开这一轮的观看，后端删除时会中止并等它收尾。
     await haltTurn(id)
     await waitForIdle(id)
     if (epoch !== historyEpoch) {
+      // 等待停止期间退出登录：不再删除下一个人可能复用的同名会话。
       return false
     }
     await db.deleteSession(id)
     if (epoch !== historyEpoch) {
+      // 删除请求期间退出登录：服务器上的结果不能改写下一个人的列表。
       return true
     }
     sessionLoads.delete(id)
@@ -893,7 +984,10 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     db.reportStorageError('delete session')(error)
     return false
   } finally {
-    deletingSessions.delete(id)
+    // 只摘掉自己这一条；退出登录后下一个人可能已经用同一个 id 开始新的删除。
+    if (deletingSessions.get(id) === token) {
+      deletingSessions.delete(id)
+    }
   }
 }
 
@@ -1112,6 +1206,7 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
   void db.selectVersion(sessionId, messageId).then(
     (session) => {
       if (epoch !== historyEpoch) {
+        // 切换版本期间退出登录：结果不能写进下一个人的同名会话。
         return
       }
       const next = normalizeSession(session)
@@ -1128,6 +1223,7 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
     },
     (error: unknown) => {
       if (epoch !== historyEpoch) {
+        // 退出登录后失败回来：不能把上一个人的会话写回缓存。
         return
       }
       if (isMissing(error)) {
